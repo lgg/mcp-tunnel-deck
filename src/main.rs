@@ -463,11 +463,11 @@ impl eframe::App for Deck {
                     Page::Discovery=>{
                         ui.heading(catalog.get("discovery"));if ui.add_enabled(!snapshot.scanning,egui::Button::new(catalog.get("scan"))).clicked(){let _=self.controller.tx.send(Action::Scan);}
                         if snapshot.scanning{ui.spinner();}
-                        for found in &snapshot.found{ui.separator();ui.strong(&found.info.name);ui.small(format!("{} · {} · {}",found.endpoint,found.info.version,found.process));ui.horizontal(|ui|{
+                        for found in &snapshot.found{ui.separator();ui.strong(&found.info.name);ui.small(format!("{} · {} · {}{}",found.endpoint,found.info.version,found.process,found.pid.map(|pid|format!(" · PID {pid}")).unwrap_or_default()));ui.horizontal(|ui|{
                             if ui.button(catalog.get("inspect")).clicked(){let _=self.controller.tx.send(Action::Inspect(found.endpoint.clone()));}
                             if ui.add_enabled(!self.config.profiles.iter().any(|p|p.endpoint==found.endpoint&&p.tunnel.is_none()),egui::Button::new(catalog.get("add"))).clicked(){self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:found.info.name.clone(),endpoint:found.endpoint.clone(),..Default::default()});self.page=Page::Profiles;}
                         });}
-                        if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {} · {:?}",info.version,info.protocol_version,info.transport));if !info.metadata_complete{ui.small(catalog.get("metadata_partial"));}for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
+                        if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {} · {:?}",info.version,info.protocol_version,info.transport));ui.collapsing("Capabilities",|ui|{ui.monospace(serde_json::to_string_pretty(&info.capabilities).unwrap_or_default());});if !info.metadata_complete{ui.small(catalog.get("metadata_partial"));}for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
                     }
                     Page::Updates=>{
                         ui.heading(catalog.get("updates"));ui.small(catalog.get("apply_hint"));

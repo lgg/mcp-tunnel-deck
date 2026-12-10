@@ -22,6 +22,7 @@ pub struct Adapter {
 }
 impl Adapter {
     pub fn load(path: &Path) -> Result<Self> {
+        if !crate::sessions::plain_file(path){bail!("Adapter must be a regular file");}
         if std::fs::metadata(path)?.len() > 65536 { bail!("Adapter too large"); }
         let raw=std::fs::read_to_string(path)?;let a:Self=if path.extension().and_then(|s|s.to_str())==Some("toml"){toml::from_str(&raw)?}else{serde_json::from_str(&raw)?};
         if a.schema!=1 { bail!("Unsupported adapter schema"); }
@@ -35,10 +36,12 @@ impl Adapter {
 }
 pub fn load_directory(path:&Path)->Result<Vec<Adapter>> {
     if !path.exists() { return Ok(vec![]); }
+    if !crate::sessions::plain_directory(path){bail!("Invalid adapter directory");}
     let mut result=Vec::new();
     for entry in std::fs::read_dir(path)? {
         let p=entry?.path();
         if matches!(p.extension().and_then(|v|v.to_str()),Some("json"|"toml")) && p.is_file() {
+            if result.len()>=200{bail!("Too many adapter files");}
             result.push(Adapter::load(&p).with_context(||format!("Invalid adapter: {}",p.display()))?);
         }
     }

@@ -35,3 +35,7 @@ The develop/update-continuity-audit branch extends the v0.3.0 candidate with pro
 ## Verified v0.3.0 baseline
 
 Windows job 149122491115 in run 48538035769 passed the unit/integration suite, release build, portable preflight and multi-viewport GUI smoke. Only Cargo.lock changed in the final dependency pin. PR #20 merged at d909200e9d6011165205361b2a2698746af45d06, and recovery publication run 48541723814 published stable v0.3.0 with the verified artifact. The update-continuity branch now incorporates that baseline and prepares v0.3.1. The final gate uses a pre-pinned lockfile to avoid changing the PR head during publishing, and includes the isolated Windows update transaction fixture.
+
+## Discovery and local data follow-up
+
+Source-only audit on develop/discovery-vault-audit: saved endpoints are prioritized over opportunistic port candidates, known probes continue if listener enumeration is unavailable, individual health observations expire, and provider installation invalidates old health samples. Vault reads are bounded and non-regular local data files are rejected. Inspector displays discovered PID and capabilities. Added candidate priority, health expiry and malformed vault fixtures. These changes are not in the current v0.3.1 release run and have not yet been compiled. No extra CI triggered.
