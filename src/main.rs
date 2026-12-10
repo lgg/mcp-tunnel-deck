@@ -251,8 +251,9 @@ impl eframe::App for Deck {
                             ui.push_id(&rec.id,|ui|{
                                 ui.heading(&rec.name);
                                 ui.small(format!("{} · {}",rec.category,rec.transport));
-                                ui.horizontal_wrapped(|ui|{ui.hyperlink_to(catalog.get("official_install"),&rec.install);ui.hyperlink_to("GitHub",&rec.source);ui.hyperlink_to(catalog.get("releases"),&rec.releases);});
+                                ui.horizontal_wrapped(|ui|{ui.hyperlink_to(catalog.get("official_install"),&rec.install);ui.hyperlink_to("GitHub",&rec.source);ui.hyperlink_to(catalog.get("releases"),&rec.releases);if cfg!(windows)&&!rec.windows_download.is_empty(){ui.hyperlink_to(catalog.get("download_windows"),&rec.windows_download);}});
                                 ui.label(rec.platform_hint());ui.small(&rec.hint);
+                                if rec.transport=="gateway"{if ui.button(catalog.get("docker_inventory")).clicked(){let _=self.controller.tx.send(Action::DockerInventory);}if !snapshot.docker_status.is_empty(){ui.small(&snapshot.docker_status);}}
                                 if !rec.prerequisites.is_empty(){
                                     ui.horizontal_wrapped(|ui|{for p in &rec.prerequisites{ui.small(format!("{}: {}",p,catalog.get(if recommended::prerequisite_on_path(p){"path_found"}else{"path_missing"})));}});
                                 }

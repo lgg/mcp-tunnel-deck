@@ -13,7 +13,8 @@
     "endpoint": "http://127.0.0.1:9010/mcp",
     "transport": "http",
     "command": "",
-    "hint": "Use the actual URL shown by neo; 9010 is a TunnelDeck example, not an upstream default."
+    "hint": "Use the actual URL shown by neo; 9010 is a TunnelDeck example, not an upstream default.",
+    "windows_download": "https://cdn.browseros.com/download/BrowserOS_neo_installer.exe"
   },
   {
     "id": "mobile-mcp",
@@ -33,7 +34,8 @@
     "endpoint": "http://127.0.0.1:9020/mcp",
     "transport": "http",
     "command": "npx -y @mobilenext/mobile-mcp@latest --listen 9020",
-    "hint": "Review bind address and authentication before launch; never expose device control to the LAN."
+    "hint": "Review bind address and authentication before launch; never expose device control to the LAN.",
+    "windows_download": ""
   },
   {
     "id": "playwright",
@@ -52,7 +54,8 @@
     "endpoint": "http://127.0.0.1:8931/mcp",
     "transport": "http",
     "command": "npx -y @playwright/mcp@latest --host 127.0.0.1 --port 8931",
-    "hint": "Browser installation or download may be required."
+    "hint": "Browser installation or download may be required.",
+    "windows_download": ""
   },
   {
     "id": "chrome-devtools",
@@ -71,7 +74,8 @@
     "endpoint": "",
     "transport": "stdio",
     "command": "npx -y chrome-devtools-mcp@latest",
-    "hint": "STDIO requires a compatible client or explicitly configured local gateway. No HTTP port inferred."
+    "hint": "STDIO requires a compatible client or explicitly configured local gateway. No HTTP port inferred.",
+    "windows_download": ""
   },
   {
     "id": "docker-gateway",
@@ -89,7 +93,8 @@
     "endpoint": "",
     "transport": "gateway",
     "command": "docker mcp gateway run --profile <profile-id>",
-    "hint": "Use an explicitly selected profile. For HTTP see gateway docs; do not expose every enabled server automatically."
+    "hint": "Use an explicitly selected profile. For HTTP see gateway docs; do not expose every enabled server automatically.",
+    "windows_download": ""
   },
   {
     "id": "docker-hub",
@@ -107,7 +112,8 @@
     "endpoint": "",
     "transport": "gateway",
     "command": "",
-    "hint": "Docker CLI presence is not proof Docker Hub MCP is enabled. Check the actual selected gateway/profile."
+    "hint": "Docker CLI presence is not proof Docker Hub MCP is enabled. Check the actual selected gateway/profile.",
+    "windows_download": ""
   },
   {
     "id": "github",
@@ -125,7 +131,8 @@
     "endpoint": "",
     "transport": "stdio",
     "command": "",
-    "hint": "Choose least-privilege GitHub authentication. No credentials in launch command."
+    "hint": "Choose least-privilege GitHub authentication. No credentials in launch command.",
+    "windows_download": ""
   },
   {
     "id": "filesystem",
@@ -144,6 +151,7 @@
     "endpoint": "",
     "transport": "stdio",
     "command": "npx -y @modelcontextprotocol/server-filesystem <allowed-directory>",
-    "hint": "Do not grant access to entire disk or secret folders. Configure allowed directories explicitly."
+    "hint": "Do not grant access to entire disk or secret folders. Configure allowed directories explicitly.",
+    "windows_download": ""
   }
 ]

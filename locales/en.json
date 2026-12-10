@@ -152,5 +152,7 @@
   "session_stopped": "Stopped",
   "session_decision": "Suggested disposition",
   "session_saved": "Checkpoint saved",
-  "session_export": "Export handoff"
+  "session_export": "Export handoff",
+  "download_windows": "Windows x64 installer",
+  "docker_inventory": "Check Docker MCP Toolkit"
 }

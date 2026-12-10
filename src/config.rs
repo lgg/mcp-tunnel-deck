@@ -83,9 +83,11 @@ impl Config {
         let mut ids = BTreeSet::new();
         for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }
         for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
+        let mut endpoint_ports=BTreeSet::new();let mut endpoints=BTreeSet::new();
+        for p in &self.profiles { if p.tunnel.is_none()&&!p.endpoint.is_empty(){let url=crate::discovery::validate_endpoint(&p.endpoint)?;if !endpoints.insert(url.to_string()){bail!("Duplicate local MCP endpoint");}endpoint_ports.insert(url.port_or_known_default().context("Endpoint port missing")?);}}
         let mut health_ports=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();
         for p in &self.profiles { if let Some(t)=&p.tunnel {
-            if !health_ports.insert(t.health_port) { bail!("Duplicate tunnel health port"); }
+            if !health_ports.insert(t.health_port)||endpoint_ports.contains(&t.health_port)||(self.relay_enabled&&t.health_port==self.relay.port) { bail!("Conflicting tunnel health port"); }
             if !t.tunnel_id_secret.is_empty()&&!tunnel_ids.insert(t.tunnel_id_secret.to_ascii_lowercase()){bail!("Duplicate tunnel ID secret reference");}
             if let Some(f)=&t.profile_file{let key=f.to_string_lossy().to_ascii_lowercase();if !profile_files.insert(key){bail!("Duplicate imported tunnel profile");}}
         } }
@@ -108,6 +110,7 @@ impl Config {
     }
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() { return Ok(Self::default()); }
+        if fs::metadata(path)?.len()>4*1024*1024 {bail!("Config exceeds size limit");}
         let value: Self = serde_json::from_slice(&fs::read(path)?).context("Invalid config; original has not been changed")?;
         value.validate()?; Ok(value)
     }

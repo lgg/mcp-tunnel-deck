@@ -152,5 +152,7 @@
   "session_stopped": "Остановлено",
   "session_decision": "Рекомендуемое действие",
   "session_saved": "Контрольная точка сохранена",
-  "session_export": "Экспорт контекста"
+  "session_export": "Экспорт контекста",
+  "download_windows": "Установщик Windows x64",
+  "docker_inventory": "Проверить Docker MCP Toolkit"
 }
