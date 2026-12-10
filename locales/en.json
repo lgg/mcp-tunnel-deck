@@ -250,5 +250,8 @@
   "discard_draft": "Discard edits",
   "draft_discarded": "Draft discarded",
   "update_save_first": "Save or discard your settings changes before applying the update.",
-  "toggle_widget": "Toggle Mini View"
+  "toggle_widget": "Toggle Mini View",
+  "system_language": "System language",
+  "language_hint": "The language is previewed immediately. Save to apply it to the tray and future launches.",
+  "launch_mode": "Launch mode"
 }
