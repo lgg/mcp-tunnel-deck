@@ -53,7 +53,7 @@ impl SessionStore{
   report.validate(id,crate::relay::now())?;Ok(report)
  }
 }
-fn plain_file(path:&Path)->bool{std::fs::symlink_metadata(path).map(|m|m.file_type().is_file()&&!m.file_type().is_symlink()&&!reparse(&m)).unwrap_or(false)}
+pub(crate) fn plain_file(path:&Path)->bool{std::fs::symlink_metadata(path).map(|m|m.file_type().is_file()&&!m.file_type().is_symlink()&&!reparse(&m)).unwrap_or(false)}
 fn plain_directory(path:&Path)->bool{std::fs::symlink_metadata(path).map(|m|m.file_type().is_dir()&&!m.file_type().is_symlink()&&!reparse(&m)).unwrap_or(false)}
 #[cfg(windows)]fn reparse(m:&std::fs::Metadata)->bool{use std::os::windows::fs::MetadataExt;m.file_attributes()&0x400!=0}
 #[cfg(not(windows))]fn reparse(_:&std::fs::Metadata)->bool{false}

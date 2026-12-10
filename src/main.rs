@@ -10,7 +10,7 @@ fn main(){
         let text=format!("{error:#}");
         eprintln!("{text}");
         let args:Vec<_>=std::env::args_os().skip(1).collect();
-        let smoke=args.iter().any(|a|a=="--smoke-gui"||a=="--self-check"||a=="--apply-update");
+        let smoke=args.iter().any(|a|a=="--smoke-gui"||a=="--self-check"||a=="--apply-update"||a=="--bridge"||a=="--codex-runner");
         if let Ok(exe)=std::env::current_exe(){if let Some(dir)=exe.parent(){let path=dir.join("startup-error.txt");let safe=if text.starts_with("GUI failed:"){text.chars().take(2000).collect::<String>()}else{"Startup failed before GUI initialization. Check portable directory permissions, existing instance and configuration.".into()};let _=fs::write(path,safe);}}
         #[cfg(windows)]if !smoke{
             let message:Vec<u16>="TunnelDeck could not start. Check startup-error.txt beside the executable. Try --renderer glow if DirectX is unavailable.".encode_utf16().chain(Some(0)).collect();
@@ -28,6 +28,20 @@ fn run()->anyhow::Result<()> {
         Queue::open(&temp.path().join("relay.sqlite3"))?;
         #[cfg(windows)] {let vault=DpapiVault::new(temp.path().join("secrets"));vault.put("self-check",b"test")?;let value=vault.get("self-check")?;anyhow::ensure!(value.as_slice()==b"test","DPAPI roundtrip failed");}
         return Ok(());
+    }
+    if args.first().and_then(|s|s.to_str())==Some("--codex-runner"){
+        anyhow::ensure!(args.len()==3,"Use --codex-runner <absolute Codex executable> <session UUID or new>");
+        let mode=args[2].to_str().ok_or_else(||anyhow::anyhow!("Invalid session ID"))?;
+        let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        return rt.block_on(mcp_tunnel_deck::codex_adapter::run(Path::new(&args[1]),mode));
+    }
+    if args.first().and_then(|s|s.to_str())==Some("--bridge"){
+        anyhow::ensure!(args.len()==2,"Use --bridge <absolute settings JSON path>");
+        let path=Path::new(&args[1]);anyhow::ensure!(path.is_absolute(),"Bridge settings path must be absolute");
+        let settings=mcp_tunnel_deck::bridge::Settings::load(path)?;
+        let exe=std::env::current_exe()?;let portable=exe.parent().ok_or_else(||anyhow::anyhow!("Missing portable directory"))?;
+        let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        return rt.block_on(mcp_tunnel_deck::bridge::run(settings,&portable.join("data/secrets")));
     }
     if args.first().and_then(|s|s.to_str())==Some("--apply-update"){
         anyhow::ensure!(args.len()==4,"Invalid update arguments");
@@ -59,7 +73,7 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,smoke_frames:Option<u32>,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,smoke_frames:Option<u32>,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -69,8 +83,9 @@ impl Deck {
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         let exit=Arc::new(AtomicBool::new(false));
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
-        let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings:Default::default(),runner_confirm:false,backend:Default::default(),summary_preview:None,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},#[cfg(windows)] tray}
+        let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
+        let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -151,7 +166,7 @@ impl eframe::App for Deck {
                         for (i,p) in self.config.profiles.iter_mut().enumerate(){
                             ui.push_id(i,|ui|{
                                 egui::CollapsingHeader::new(&p.name).id_salt("profile").show(ui,|ui|{
-                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);field(ui,catalog.get("endpoint"),&mut p.endpoint);
+                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);field(ui,catalog.get("endpoint"),&mut p.endpoint);field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
                                     egui::ComboBox::from_id_salt("mode").selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
                                         ui.label(catalog.get("health_port"));ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535));
@@ -255,8 +270,8 @@ impl eframe::App for Deck {
                         for (id,name) in &self.session_list{
                             ui.horizontal_wrapped(|ui|{ui.label(name);if id==&self.session_id{ui.small(catalog.get("session_selected"));}else if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("session_load"))).clicked(){load_id=Some(id.clone());}});
                         }
-                        if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;}
-                        else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;},Err(e)=>self.message=e.to_string()}}
+                        if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.runner_settings=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();}
+                        else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.runner_settings=match runner::Settings::load(&self.root,&self.session_id){Ok(v)=>v,Err(e)=>{self.message=e.to_string();Default::default()}};self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();},Err(e)=>self.message=e.to_string()}}
                         ui.small(format!("ID: {}",self.session_id));
                         let cp=&mut self.checkpoint;
                         field(ui,catalog.get("session_project"),&mut cp.project);
@@ -266,7 +281,7 @@ impl eframe::App for Deck {
                         egui::ComboBox::from_id_salt("session_status").selected_text(catalog.get(cp.outcome.key())).show_ui(ui,|ui|{for outcome in checkpoint::Outcome::ALL{ui.selectable_value(&mut cp.outcome,outcome,catalog.get(outcome.key()));}});
                         ui.label(format!("{}: {:?}",catalog.get("session_decision"),cp.decision()));
                         ui.horizontal_wrapped(|ui|{
-                            if ui.button(catalog.get("save")).clicked(){self.message=match store.save(&self.session_id,cp){Ok(())=>{self.session_list=store.list().unwrap_or_default();catalog.get("session_saved").into()},Err(e)=>e.to_string()};}
+                            if ui.add_enabled(snapshot.runner_active.as_deref()!=Some(self.session_id.as_str()),egui::Button::new(catalog.get("save"))).clicked(){self.message=match store.save(&self.session_id,cp){Ok(())=>{self.session_list=store.list().unwrap_or_default();catalog.get("session_saved").into()},Err(e)=>e.to_string()};}
                             if ui.button(catalog.get("session_export")).clicked(){self.message=match store.handoff(&self.session_id,cp){Ok(path)=>format!("{}: {}",catalog.get("session_export"),path.display()),Err(e)=>e.to_string()};}
                         });
                         ui.separator();ui.heading(catalog.get("runner_report"));
@@ -275,21 +290,36 @@ impl eframe::App for Deck {
                         if let Some(report)=&self.runner_report{if report.validate(&self.session_id,mcp_tunnel_deck::relay::now()).is_ok(){ui.label(format!("{} · #{} · {:?}",catalog.get(report.outcome.key()),report.sequence,report.proposed_decision(cp)));}else{ui.small(catalog.get("runner_report_stale"));}}
                         ui.separator();ui.heading(catalog.get("local_runner"));
                         ui.small(catalog.get("local_runner_hint"));
+                        ui.collapsing("Codex CLI",|ui|{
+                            ui.small(catalog.get("codex_hint"));
+                            field(ui,catalog.get("codex_executable"),&mut self.codex_exe);
+                            field(ui,catalog.get("codex_thread"),&mut self.codex_thread);
+                            ui.horizontal_wrapped(|ui|{
+                                if ui.button(catalog.get("codex_saved")).clicked(){match mcp_tunnel_deck::codex_adapter::load_thread(&self.root,&self.session_id){Ok(Some(id))=>self.codex_thread=id,Ok(None)=>self.message=catalog.get("codex_no_thread").into(),Err(e)=>self.message=e.to_string()}}
+                                if ui.button(catalog.get("codex_new")).clicked(){self.codex_thread="new".into();}
+                            });
+                            let valid_mode=self.codex_thread=="new"||uuid::Uuid::parse_str(&self.codex_thread).is_ok();
+                            let path=PathBuf::from(&self.codex_exe);
+                            if ui.add_enabled(snapshot.runner_active.is_none()&&valid_mode&&path.is_absolute()&&path.is_file(),egui::Button::new(catalog.get("codex_configure"))).clicked(){
+                                match std::env::current_exe(){Ok(exe)=>{self.runner_settings.executable=exe;self.runner_settings.args=vec!["--codex-runner".into(),self.codex_exe.clone(),self.codex_thread.clone()];self.runner_settings.retry_limit=0;self.runner_confirm=false;},Err(e)=>self.message=e.to_string()}
+                            }
+                        });
                         let mut exe=self.runner_settings.executable.to_string_lossy().to_string();if field(ui,catalog.get("executable"),&mut exe){self.runner_settings.executable=PathBuf::from(exe);self.runner_confirm=false;}
                         let mut cwd=self.runner_settings.cwd.to_string_lossy().to_string();if field(ui,catalog.get("cwd"),&mut cwd){self.runner_settings.cwd=PathBuf::from(cwd);self.runner_confirm=false;}
-                        let before_args=self.runner_settings.args.clone();let args_valid=json_field(ui,catalog.get("args"),&mut self.runner_settings.args);if before_args!=self.runner_settings.args{self.runner_confirm=false;}
+                        let before_args=self.runner_settings.args.clone();let args_valid=ui.push_id(&self.session_id,|ui|json_field(ui,catalog.get("args"),&mut self.runner_settings.args)).inner;if before_args!=self.runner_settings.args{self.runner_confirm=false;}
                         ui.label(catalog.get("runner_timeout"));if ui.add(egui::DragValue::new(&mut self.runner_settings.timeout_seconds).range(5..=86400)).changed(){self.runner_confirm=false;}
                         ui.label(catalog.get("runner_retries"));if ui.add(egui::DragValue::new(&mut self.runner_settings.retry_limit).range(0..=5)).changed(){self.runner_confirm=false;}
                         if let Ok(Some(state))=runner::state(&self.root,&self.session_id){
                             ui.small(format!("{} · #{}",state.status,state.attempt+1));
-                            if (state.uncertain()||matches!(state.status.as_str(),"quota_limited"|"approval_required"|"context_full"))&&snapshot.runner_active.is_none()&&ui.button(catalog.get("runner_ack")).clicked(){self.message=match runner::acknowledge(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
+                            if (state.uncertain()||matches!(state.status.as_str(),"quota_limited"|"approval_required"|"context_full"|"completed"|"stopped"|"transient_failure"))&&snapshot.runner_active.is_none()&&ui.button(catalog.get("runner_ack")).clicked(){self.message=match runner::acknowledge(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
                         }
                         if let Some(id)=&snapshot.runner_active{ui.small(format!("{}: {id}",catalog.get("running")));if ui.button(catalog.get("stop")).clicked(){let _=self.controller.tx.send(Action::StopRunner);}}
                         else{
+                            if ui.add_enabled(args_valid,egui::Button::new(catalog.get("runner_save"))).clicked(){self.message=match self.runner_settings.save(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
                             ui.checkbox(&mut self.runner_confirm,catalog.get("runner_confirm"));
                             if ui.add_enabled(self.runner_confirm&&args_valid,egui::Button::new(catalog.get("runner_start"))).clicked(){
                                 self.runner_confirm=false;
-                                match self.runner_settings.validate().and_then(|_|store.save(&self.session_id,cp)){
+                                match self.runner_settings.validate().and_then(|_|store.save(&self.session_id,cp)).and_then(|_|self.runner_settings.save(&self.root,&self.session_id)){
                                     Ok(())=>{self.session_list=store.list().unwrap_or_default();let _=self.controller.tx.send(Action::StartRunner(self.session_id.clone(),self.runner_settings.clone()));},
                                     Err(e)=>self.message=e.to_string()
                                 }
@@ -320,7 +350,8 @@ impl eframe::App for Deck {
                     }
                     Page::Recommended=>{
                         ui.heading(catalog.get("recommended"));
-                        ui.small(catalog.get("rec_intro"));
+                        ui.small(catalog.get("rec_intro"));ui.small(catalog.get("rec_extensions"));
+                        if ui.button(catalog.get("refresh")).clicked(){match recommended::load_extensions(&self.root.join("catalog")){Ok(rows)=>self.recommendations=rows,Err(e)=>self.message=e.to_string()}}
                         ui.text_edit_singleline(&mut self.rec_search);
                         let query=self.rec_search.to_lowercase();
                         for rec in &self.recommendations{
@@ -364,7 +395,7 @@ impl eframe::App for Deck {
                             if ui.button(catalog.get("inspect")).clicked(){let _=self.controller.tx.send(Action::Inspect(found.endpoint.clone()));}
                             if ui.add_enabled(!self.config.profiles.iter().any(|p|p.endpoint==found.endpoint&&p.tunnel.is_none()),egui::Button::new(catalog.get("add"))).clicked(){self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:found.info.name.clone(),endpoint:found.endpoint.clone(),..Default::default()});self.page=Page::Profiles;}
                         });}
-                        if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {}",info.version,info.protocol_version));for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
+                        if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {} · {:?}",info.version,info.protocol_version,info.transport));if !info.metadata_complete{ui.small(catalog.get("metadata_partial"));}for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
                     }
                     Page::Updates=>{
                         ui.heading(catalog.get("updates"));ui.small(catalog.get("apply_hint"));
@@ -409,9 +440,12 @@ fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,l
     ui.label(label);
     // Retain editing text across frames, including invalid intermediate JSON.
     let id=ui.id().with(label);
-    let mut raw=ui.data_mut(|d|d.get_temp::<String>(id)).unwrap_or_else(||serde_json::to_string(value).unwrap_or_default());
-    if ui.text_edit_multiline(&mut raw).changed(){if let Ok(v)=serde_json::from_str(&raw){*value=v;}ui.data_mut(|d|d.insert_temp(id,raw.clone()));}
-    let valid=serde_json::from_str::<T>(&raw).is_ok();if !valid{ui.small("Invalid JSON — last valid value retained");}valid
+    let canonical=serde_json::to_string(value).unwrap_or_default();
+    let mut raw=ui.data_mut(|d|d.get_temp::<(String,String)>(id)).filter(|(_,previous)|previous==&canonical).map(|(raw,_)|raw).unwrap_or(canonical);
+    if ui.text_edit_multiline(&mut raw).changed(){if let Ok(v)=serde_json::from_str(&raw){*value=v;}}
+    let valid=serde_json::from_str::<T>(&raw).is_ok();
+    ui.data_mut(|d|d.insert_temp(id,(raw,serde_json::to_string(value).unwrap_or_default())));
+    if !valid{ui.small("Invalid JSON — last valid value retained");}valid
 }
 
 #[cfg(windows)]

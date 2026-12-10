@@ -10,17 +10,38 @@ pub struct Recommendation{
 }
 pub fn bundled()->Result<Vec<Recommendation>>{
  let rows:Vec<Recommendation>=serde_json::from_str(include_str!("../catalog/recommended.json"))?;
+ validate_rows(&rows)?;Ok(rows)
+}
+fn validate_rows(rows:&[Recommendation])->Result<()>{
  let mut ids=BTreeSet::new();
- for r in &rows{
-  if !ids.insert(&r.id)||r.id.is_empty()||r.name.is_empty(){bail!("Invalid catalog identity");}
+ for r in rows{
+  if !ids.insert(&r.id)||!safe_identifier(&r.id)||r.name.trim().is_empty()||r.name.len()>128{bail!("Invalid catalog identity");}
   for link in [&r.source,&r.install,&r.releases]{let u=reqwest::Url::parse(link)?;if u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.host_str().is_none(){bail!("Invalid catalog link");}}
   if !r.windows_download.is_empty(){let u=reqwest::Url::parse(&r.windows_download)?;if u.scheme()!="https"||u.host_str()!=Some("cdn.browseros.com")||!u.username().is_empty()||u.password().is_some(){bail!("Untrusted direct installer link");}}
   if !r.endpoint.is_empty(){crate::discovery::validate_endpoint(&r.endpoint)?;}
-  if !matches!(r.transport.as_str(),"http"|"stdio"|"gateway"){bail!("Unknown transport");}
-  if r.transport!="http"&&!r.endpoint.is_empty(){bail!("Do not infer HTTP for stdio");}
+  if !matches!(r.transport.as_str(),"http"|"sse"|"stdio"|"gateway"){bail!("Unknown transport");}
+  if !matches!(r.transport.as_str(),"http"|"sse")&&!r.endpoint.is_empty(){bail!("Do not infer HTTP for stdio");}
   if r.prerequisites.iter().any(|s|s.is_empty()||!s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')){bail!("Invalid prerequisite");}
  }
- Ok(rows)
+ Ok(())
+}
+/// Local user-authored files extend the bundled catalog without replacing built-in entries.
+pub fn load_extensions(directory:&std::path::Path)->Result<Vec<Recommendation>>{
+ let mut rows=bundled()?;
+ if !directory.exists(){return Ok(rows);}
+ let mut files=std::fs::read_dir(directory)?.collect::<std::io::Result<Vec<_>>>()?;
+ files.sort_by_key(|e|e.file_name());
+ if files.len()>200{bail!("Too many catalog extensions");}
+ for entry in files{
+  let path=entry.path();
+  if path.extension().and_then(|s|s.to_str())!=Some("json"){continue;}
+  if !crate::sessions::plain_file(&path)||std::fs::metadata(&path)?.len()>65536{bail!("Invalid catalog extension file");}
+  let row:Recommendation=serde_json::from_slice(&std::fs::read(path)?)?;
+  // Custom recommendations can link to instructions, never advertise a verified direct installer.
+  if !row.windows_download.is_empty(){bail!("Direct installer links are reserved for bundled entries");}
+  rows.push(row);
+ }
+ validate_rows(&rows)?;Ok(rows)
 }
 impl Recommendation{
  pub fn platform_hint(&self)->&str{if cfg!(windows){&self.windows}else if cfg!(target_os="macos"){&self.macos}else{&self.linux}}
@@ -119,3 +140,5 @@ pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
    Ok(DockerProbe{profile:id,server:name,tools})
  }).await.map_err(|_|anyhow::anyhow!("Docker Gateway did not respond within 30 seconds; inspect Docker Desktop and authentication"))?
 }
+
+#[cfg(test)]mod extension_tests{use super::*;#[test]fn extensions_are_data_only_and_reject_duplicates(){let dir=tempfile::tempdir().unwrap();let value:serde_json::Value=serde_json::from_str(include_str!("../catalog/recommended.json")).unwrap();let mut item=value.as_array().unwrap().iter().find(|r|r.get("id").and_then(|v|v.as_str())==Some("playwright")).unwrap().clone();item["id"]=serde_json::json!("custom-example");item["windows_download"]=serde_json::json!("");let path=dir.path().join("custom.json");std::fs::write(&path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).unwrap().iter().any(|r|r.id=="custom-example"));item["id"]=serde_json::json!("playwright");std::fs::write(path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).is_err());}}

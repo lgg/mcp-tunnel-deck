@@ -188,5 +188,17 @@
   "runner_retries": "Safe transient retries (0–5)",
   "runner_confirm": "I reviewed this executable and arguments, and authorize the bounded run.",
   "runner_start": "Save checkpoint and start runner",
-  "runner_ack": "Acknowledge uncertain run after manual inspection"
+  "runner_ack": "Acknowledge uncertain run after manual inspection",
+  "metadata_partial": "Metadata incomplete or paginated; handshake is not tool execution.",
+  "probe_auth": "Bearer probe vault reference (optional)",
+  "inspect_saved": "Inspect saved profile",
+  "runner_save": "Save runner settings",
+  "rec_extensions": "Add user-authored JSON entries under data/catalog; refresh to load. No automatic installation.",
+  "codex_hint": "Configure a single explicitly reviewed CLI turn. Existing thread UUID or deliberately new task; no automatic retry. Uses Codex authentication and sandbox permissions.",
+  "codex_executable": "Absolute Codex executable",
+  "codex_thread": "Thread UUID or new",
+  "codex_saved": "Use recorded thread",
+  "codex_no_thread": "No recorded Codex thread",
+  "codex_new": "Prepare new thread",
+  "codex_configure": "Fill runner settings (does not start)"
 }

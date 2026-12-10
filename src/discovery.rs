@@ -3,6 +3,8 @@ use rmcp::{ServiceExt,model::{ClientInfo,ClientCapabilities,Implementation},tran
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
 use std::{net::IpAddr,time::Duration};
+use rmcp::transport::{SseClientTransport,sse_client::{SseClient,SseClientConfig,SseTransportError},common::client_side_sse::BoxedSseResponse};
+use axum::http::Uri;
 pub fn validate_endpoint(input:&str)->Result<reqwest::Url>{
     let url=reqwest::Url::parse(input)?;
     if !matches!(url.scheme(),"http"|"https")||!url.username().is_empty()||url.password().is_some()||url.fragment().is_some()||url.query().is_some(){bail!("Invalid MCP endpoint");}
@@ -10,27 +12,64 @@ pub fn validate_endpoint(input:&str)->Result<reqwest::Url>{
     if !host.parse::<IpAddr>().map(|ip|ip.is_loopback()).unwrap_or(false){bail!("Use a literal loopback IP (127.0.0.1 or ::1)");}
     Ok(url)
 }
+#[derive(Clone)]
+struct LocalSse{http:reqwest::Client,origin:reqwest::Url,token:Option<std::sync::Arc<zeroize::Zeroizing<String>>>}
+#[derive(Debug)]
+struct LocalSseError;
+impl std::fmt::Display for LocalSseError{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("Local SSE request rejected or failed")}}
+impl std::error::Error for LocalSseError{}
+fn same_origin(base:&reqwest::Url,uri:&Uri)->bool{
+    reqwest::Url::parse(&uri.to_string()).map(|u|u.origin()==base.origin()&&u.username().is_empty()&&u.password().is_none()&&u.fragment().is_none()).unwrap_or(false)
+}
+impl SseClient for LocalSse{
+    type Error=LocalSseError;
+    async fn post_message(&self,uri:Uri,message:rmcp::model::ClientJsonRpcMessage,_auth:Option<String>)->std::result::Result<(),SseTransportError<Self::Error>>{
+        if !same_origin(&self.origin,&uri){return Err(SseTransportError::Client(LocalSseError));}
+        SseClient::post_message(&self.http,uri,message,self.token.as_ref().map(|s|s.as_str().to_owned())).await.map_err(|_|SseTransportError::Client(LocalSseError))
+    }
+    async fn get_stream(&self,uri:Uri,last:Option<String>,_auth:Option<String>)->std::result::Result<BoxedSseResponse,SseTransportError<Self::Error>>{
+        if !same_origin(&self.origin,&uri){return Err(SseTransportError::Client(LocalSseError));}
+        SseClient::get_stream(&self.http,uri,last,self.token.as_ref().map(|s|s.as_str().to_owned())).await.map_err(|_|SseTransportError::Client(LocalSseError))
+    }
+}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum TransportKind{Http,Sse}
 #[derive(Debug,Clone)]
-pub struct ServerInfo{pub name:String,pub version:String,pub protocol_version:String,pub capabilities:Value,pub tools:Vec<String>,pub resources:Vec<String>,pub prompts:Vec<String>}
-pub async fn probe(input:&str)->Result<ServerInfo>{connect(input,false).await}
-pub async fn inspect(input:&str)->Result<ServerInfo>{connect(input,true).await}
-async fn connect(input:&str,metadata:bool)->Result<ServerInfo>{
-    validate_endpoint(input)?;
+pub struct ServerInfo{pub name:String,pub version:String,pub protocol_version:String,pub capabilities:Value,pub tools:Vec<String>,pub resources:Vec<String>,pub prompts:Vec<String>,pub transport:TransportKind,pub metadata_complete:bool}
+pub async fn probe(input:&str)->Result<ServerInfo>{connect(input,false,None).await}
+pub async fn inspect(input:&str)->Result<ServerInfo>{connect(input,true,None).await}
+pub async fn with_token(input:&str,metadata:bool,token:&str)->Result<ServerInfo>{
+ if token.is_empty()||token.len()>4096||!token.bytes().all(|b|b.is_ascii_graphic()){bail!("Invalid MCP bearer token");}
+ connect(input,metadata,Some(token)).await
+}
+async fn connect(input:&str,metadata:bool,token:Option<&str>)->Result<ServerInfo>{
+    let origin=validate_endpoint(input)?;
+    let kind=if origin.path().trim_end_matches('/').ends_with("/sse"){TransportKind::Sse}else{TransportKind::Http};
     tokio::time::timeout(Duration::from_secs(if metadata{8}else{3}),async{
         let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
-        let transport=StreamableHttpClientTransport::with_client(http,StreamableHttpClientTransportConfig::with_uri(input.to_owned()));
         let info=ClientInfo{protocol_version:Default::default(),capabilities:ClientCapabilities::default(),client_info:Implementation::from_build_env()};
-        let client=info.serve(transport).await?;
+        let client=match kind{
+            TransportKind::Http=>{
+                let mut config=StreamableHttpClientTransportConfig::with_uri(input.to_owned());if let Some(token)=token{config=config.auth_header(token);}
+                let transport=StreamableHttpClientTransport::with_client(http,config);
+                info.serve(transport).await.map_err(|_|anyhow::anyhow!("Streamable HTTP initialize failed; check endpoint, server and authorization"))?
+            },
+            TransportKind::Sse=>{
+                let token=token.map(|s|std::sync::Arc::new(zeroize::Zeroizing::new(s.to_owned())));
+                let transport=SseClientTransport::start_with_client(LocalSse{http,origin,token},SseClientConfig{sse_endpoint:input.into(),retry_policy:std::sync::Arc::new(rmcp::transport::common::client_side_sse::FixedInterval{max_times:Some(1),duration:Duration::from_secs(1)}),..Default::default()}).await.map_err(|_|anyhow::anyhow!("SSE endpoint connection failed"))?;
+                info.serve(transport).await.map_err(|_|anyhow::anyhow!("Legacy SSE initialize failed"))?
+            }
+        };
         let info=client.peer_info().context("No server initialize response")?;
-        let mut result=ServerInfo{name:info.server_info.name.clone(),version:info.server_info.version.clone(),protocol_version:serde_json::to_value(&info.protocol_version)?.as_str().unwrap_or("unknown").to_owned(),capabilities:serde_json::to_value(&info.capabilities)?,tools:vec![],resources:vec![],prompts:vec![]};
+        let mut result=ServerInfo{name:info.server_info.name.chars().take(128).collect(),version:info.server_info.version.chars().take(64).collect(),protocol_version:serde_json::to_value(&info.protocol_version)?.as_str().unwrap_or("unknown").to_owned(),capabilities:serde_json::to_value(&info.capabilities)?,tools:vec![],resources:vec![],prompts:vec![],transport:kind,metadata_complete:metadata};
         if metadata{
-            if info.capabilities.tools.is_some(){if let Ok(items)=client.list_tools(Default::default()).await{result.tools=items.tools.iter().take(100).map(|t|t.name.to_string()).collect();}}
-            if info.capabilities.resources.is_some(){if let Ok(items)=client.list_resources(Default::default()).await{result.resources=items.resources.iter().take(100).map(|t|t.name.clone()).collect();}}
-            if info.capabilities.prompts.is_some(){if let Ok(items)=client.list_prompts(Default::default()).await{result.prompts=items.prompts.iter().take(100).map(|t|t.name.clone()).collect();}}
+            if info.capabilities.tools.is_some(){match client.list_tools(Default::default()).await{Ok(items)=>{result.metadata_complete&=items.next_cursor.is_none()&&items.tools.len()<=100;result.tools=items.tools.iter().take(100).map(|t|t.name.chars().take(128).collect()).collect();},Err(_)=>result.metadata_complete=false}}
+            if info.capabilities.resources.is_some(){match client.list_resources(Default::default()).await{Ok(items)=>{result.metadata_complete&=items.next_cursor.is_none()&&items.resources.len()<=100;result.resources=items.resources.iter().take(100).map(|t|t.name.chars().take(128).collect()).collect();},Err(_)=>result.metadata_complete=false}}
+            if info.capabilities.prompts.is_some(){match client.list_prompts(Default::default()).await{Ok(items)=>{result.metadata_complete&=items.next_cursor.is_none()&&items.prompts.len()<=100;result.prompts=items.prompts.iter().take(100).map(|t|t.name.chars().take(128).collect()).collect();},Err(_)=>result.metadata_complete=false}}
         }
         let _=tokio::time::timeout(Duration::from_millis(500),client.cancel()).await;
         Ok(result)
-    }).await?
+    }).await.map_err(|_|anyhow::anyhow!("MCP probe timed out"))?
 }
 #[derive(Clone,Debug,Deserialize,Serialize)]
 #[serde(rename_all="PascalCase")]
@@ -60,8 +99,7 @@ pub async fn scan(explicit:Vec<String>)->Result<Vec<Found>>{
     let listeners=listeners().await?;
     for l in listeners.into_iter().filter(|l|l.local_port>=1024).take(64){
         let host=if matches!(l.local_address.as_str(),"::"|"::1"){"[::1]"}else{"127.0.0.1"};
-        let url=format!("http://{host}:{}/mcp",l.local_port);
-        candidates.insert(url,(Some(l.owning_process),l.process_name));
+        for path in ["mcp","sse"]{let url=format!("http://{host}:{}/{path}",l.local_port);candidates.insert(url,(Some(l.owning_process),l.process_name.clone()));}
     }
     let limit=std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks=tokio::task::JoinSet::new();
@@ -72,3 +110,43 @@ pub async fn scan(explicit:Vec<String>)->Result<Vec<Found>>{
     found.sort_by(|a,b|a.endpoint.cmp(&b.endpoint));Ok(found)
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn rejects_external_and_credentials(){for url in ["https://example.com/mcp","http://127.0.0.1.evil.example/mcp","http://user:pass@127.0.0.1/mcp","http://127.0.0.1/mcp?token=secret"]{assert!(validate_endpoint(url).is_err());}assert!(validate_endpoint("http://[::1]:9030/mcp").is_ok());}}
+
+#[cfg(test)]mod sse_security_tests{use super::*;#[test]fn sse_post_is_same_origin_only(){let base=reqwest::Url::parse("http://127.0.0.1:8080/sse").unwrap();assert!(same_origin(&base,&"http://127.0.0.1:8080/messages?session_id=123".parse().unwrap()));for bad in ["http://127.0.0.1:8081/messages","https://127.0.0.1:8080/messages","http://example.com/messages"]{assert!(!same_origin(&base,&bad.parse().unwrap()));}}}
+
+#[cfg(test)]
+mod protocol_integration_tests{
+ use super::*;
+ #[derive(Clone)]struct Mock;
+ impl rmcp::ServerHandler for Mock{}
+ #[tokio::test]
+ async fn actual_legacy_sse_roundtrip(){
+  use rmcp::transport::sse_server::{SseServer,SseServerConfig};
+  let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let bind=listener.local_addr().unwrap();
+  let (server,router)=SseServer::new(SseServerConfig{bind,sse_path:"/sse".into(),post_path:"/message".into(),ct:tokio_util::sync::CancellationToken::new(),sse_keep_alive:None});
+  let router=router.layer(axum::middleware::from_fn(|req:axum::extract::Request,next:axum::middleware::Next|async move{use axum::response::IntoResponse;if req.headers().get("authorization").and_then(|v|v.to_str().ok())!=Some("Bearer test-sse-token"){return axum::http::StatusCode::UNAUTHORIZED.into_response();}next.run(req).await}));
+  let ct=server.with_service(||Mock);
+  let task=tokio::spawn(async move{let _=axum::serve(listener,router).await;});
+  assert!(inspect(&format!("http://{bind}/sse")).await.is_err());
+  let info=with_token(&format!("http://{bind}/sse"),true,"test-sse-token").await.unwrap();
+  assert_eq!(info.transport,TransportKind::Sse);assert!(info.metadata_complete);
+  ct.cancel();task.abort();let _=task.await;
+ }
+ #[tokio::test]
+ async fn malicious_sse_endpoint_cannot_post_to_another_port(){
+  use axum::{Router,routing::{get,post},http::header::CONTENT_TYPE};
+  use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+  let foreign=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let addr=foreign.local_addr().unwrap();
+  let count=Arc::new(AtomicUsize::new(0));let calls=count.clone();
+  let router=Router::new().route("/message",post(move||{let calls=calls.clone();async move{calls.fetch_add(1,Ordering::SeqCst);"received"}}));
+  let foreign_task=tokio::spawn(async move{let _=axum::serve(foreign,router).await;});
+  let local=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let origin=local.local_addr().unwrap();
+  let data=format!("event: endpoint\ndata: http://{addr}/message\n\n");
+  let router=Router::new().route("/sse",get(move||{let data=data.clone();async move{([(CONTENT_TYPE,"text/event-stream")],data)}}));
+  let local_task=tokio::spawn(async move{let _=axum::serve(local,router).await;});
+  assert!(probe(&format!("http://{origin}/sse")).await.is_err());
+  assert_eq!(count.load(Ordering::SeqCst),0);
+  local_task.abort();foreign_task.abort();
+ }
+}

@@ -15,10 +15,10 @@ pub struct Snapshot{
     pub config_revision:u64,pub saved_config:Option<Config>,pub docker_status:String,pub docker_inventory:Option<crate::recommended::DockerInventory>,pub docker_probe:Option<crate::recommended::DockerProbe>,pub docker_probe_busy:bool,pub docker_probe_error:String,pub handoff_busy:bool,pub handoff_result:Option<String>,pub handoff_error:String,pub handoff_owner:String,pub runner_active:Option<String>,pub runner_message:String,
 }
 impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],config_revision:0,saved_config:None,docker_status:String::new(),docker_inventory:None,docker_probe:None,docker_probe_busy:false,docker_probe_error:String::new(),handoff_busy:false,handoff_result:None,handoff_error:String::new(),handoff_owner:String::new(),runner_active:None,runner_message:String::new()}}}
-pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),DockerInventory,DockerProbe(String),Summarize(String,crate::handoff_backend::Settings,String),StartRunner(String,crate::runner::Settings),StopRunner,Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ExportDiagnostics,Shutdown}
+pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),InspectProfile(String),DockerInventory,DockerProbe(String),Summarize(String,crate::handoff_backend::Settings,String),StartRunner(String,crate::runner::Settings),StopRunner,Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ExportDiagnostics,Shutdown}
 enum ResultEvent{
     Gate(Gate,u64,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
-    Inspect(anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<crate::recommended::DockerInventory>),DockerProbe(u64,anyhow::Result<crate::recommended::DockerProbe>),Summary(anyhow::Result<String>),Runner(u64,anyhow::Result<crate::runner::RunState>),Doctor(anyhow::Result<String>),
+    Inspect(u64,anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<crate::recommended::DockerInventory>),DockerProbe(u64,anyhow::Result<crate::recommended::DockerProbe>),Summary(anyhow::Result<String>),Runner(u64,anyhow::Result<crate::runner::RunState>),Doctor(anyhow::Result<String>),
     ClientCheck(anyhow::Result<updates::Release>),Version(anyhow::Result<String>),
     ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<(PathBuf,String)>),
 }
@@ -57,12 +57,18 @@ fn save_config(previous:&Config,next:&Config,root:&Path)->anyhow::Result<()>{
     if let Err(e)=next.save(&root.join("config.json")){if changed{let _=platform::set_startup(previous.start_with_windows,&exe);}return Err(e);}
     Ok(())
 }
-async fn health_batch(config:Config)->(BTreeMap<String,bool>,BTreeMap<String,bool>){
+async fn inspect_profile(profile:&crate::config::Profile,root:&std::path::Path,metadata:bool)->anyhow::Result<discovery::ServerInfo>{
+    if profile.probe_auth_secret.is_empty(){return if metadata{discovery::inspect(&profile.endpoint).await}else{discovery::probe(&profile.endpoint).await};}
+    let vault=DpapiVault::new(root.join("secrets"));
+    let token=vault.get(&profile.probe_auth_secret).map_err(|_|anyhow::anyhow!("MCP probe secret unavailable"))?;
+    discovery::with_token(&profile.endpoint,metadata,std::str::from_utf8(&token)?).await
+}
+async fn health_batch(config:Config,root:PathBuf)->(BTreeMap<String,bool>,BTreeMap<String,bool>){
     let limit=Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks=tokio::task::JoinSet::new();
-    for p in config.profiles{if p.endpoint.is_empty(){continue;}let limit=limit.clone();tasks.spawn(async move{
+    for p in config.profiles{if p.endpoint.is_empty(){continue;}let limit=limit.clone();let root=root.clone();tasks.spawn(async move{
         let _permit=limit.acquire_owned().await.ok()?;
-        let mcp=discovery::probe(&p.endpoint).await.is_ok();
+        let mcp=inspect_profile(&p,&root,false).await.is_ok();
         let ready=match p.tunnel{Some(t)=>Some(tunnel::health(&t).await.unwrap_or(false)),None=>None};
         Some((p.id,mcp,ready))
     });}
@@ -83,7 +89,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut generation=0_u64;
     let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
     let mut update=UpdateView::default();let mut staged:Option<(PathBuf,String)>=None;
-    let mut found=vec![];let mut scanning=false;let mut inspector=None;let mut docker_status=String::new();let mut docker_pending=false;let mut docker_inventory=None;let mut docker_probe=None;let mut docker_probe_busy=false;let mut docker_probe_error=String::new();let mut docker_probe_epoch=0_u64;let mut docker_probe_task:Option<tokio::task::JoinHandle<()>>=None;let mut handoff_busy=false;let mut handoff_result=None;let mut handoff_error=String::new();let mut handoff_owner=String::new();let mut runner_active:Option<String>=None;let mut runner_message=String::new();let mut runner_epoch=0_u64;let mut runner_task:Option<tokio::task::JoinHandle<()>>=None;
+    let mut found=vec![];let mut scanning=false;let mut inspector=None;let mut inspect_epoch=0_u64;let mut docker_status=String::new();let mut docker_pending=false;let mut docker_inventory=None;let mut docker_probe=None;let mut docker_probe_busy=false;let mut docker_probe_error=String::new();let mut docker_probe_epoch=0_u64;let mut docker_probe_task:Option<tokio::task::JoinHandle<()>>=None;let mut handoff_busy=false;let mut handoff_result=None;let mut handoff_error=String::new();let mut handoff_owner=String::new();let mut runner_active:Option<String>=None;let mut runner_message=String::new();let mut runner_epoch=0_u64;let mut runner_task:Option<tokio::task::JoinHandle<()>>=None;
     let mut events=EventLog::new(&portable.join("logs"));let mut previous_states=BTreeMap::new();
     loop{
         tokio::select!{biased;
@@ -108,7 +114,13 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         }}
                     }
                     Some(Action::Scan)=>{if !scanning{scanning=true;let tx=results_tx.clone();let endpoints=config.profiles.iter().map(|p|p.endpoint.clone()).collect();tokio::spawn(async move{let _=tx.send(ResultEvent::Scan(discovery::scan(endpoints).await));});}}
-                    Some(Action::Inspect(url))=>{inspector=None;message="Inspecting MCP endpoint…".into();let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::Inspect(discovery::inspect(&url).await));});}
+                    Some(Action::Inspect(url))=>{inspector=None;inspect_epoch=inspect_epoch.wrapping_add(1);let epoch=inspect_epoch;message="Inspecting MCP endpoint…".into();let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::Inspect(epoch,discovery::inspect(&url).await));});}
+                    Some(Action::InspectProfile(id))=>{
+                        if let Some(p)=config.profiles.iter().find(|p|p.id==id).cloned(){
+                            inspector=None;inspect_epoch=inspect_epoch.wrapping_add(1);let epoch=inspect_epoch;message="Inspecting saved MCP profile…".into();let tx=results_tx.clone();let root=root.clone();
+                            tokio::spawn(async move{let _=tx.send(ResultEvent::Inspect(epoch,inspect_profile(&p,&root,true).await));});
+                        }
+                    },
                     Some(Action::DockerInventory)=>{if !docker_pending{docker_pending=true;docker_inventory=None;docker_status="Checking Docker MCP profiles…".into();let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::DockerInventory(crate::recommended::docker_inventory().await));});}},
                     Some(Action::DockerProbe(id))=>{
                         let known=docker_inventory.as_ref().map(|v:&crate::recommended::DockerInventory|v.profiles.iter().any(|p|p.id==id)).unwrap_or(false);
@@ -176,7 +188,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(ResultEvent::Gate(value,g,e)) if g==generation&&e==gate_epoch=>{gate=value;gate_time=Some(Instant::now());gate_pending=false;},
                     Some(ResultEvent::Health(h,t,g)) if g==generation=>{health=h;tunnel_health=t;health_time=Some(Instant::now());health_pending=false;},
                     Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("Found {} MCP endpoints",found.len());},Err(e)=>message=e.to_string(),}},
-                    Some(ResultEvent::Inspect(r))=>match r{Ok(v)=>{inspector=Some(v);message="MCP handshake succeeded; tool execution not tested".into();},Err(e)=>{inspector=None;message=e.to_string();}},
+                    Some(ResultEvent::Inspect(epoch,r)) if epoch==inspect_epoch=>match r{Ok(v)=>{message=if v.metadata_complete{"MCP handshake and metadata succeeded; tool execution not tested"}else{"MCP handshake succeeded; metadata incomplete or paginated"}.into();inspector=Some(v);},Err(e)=>{inspector=None;message=e.to_string();}},
                     Some(ResultEvent::DockerInventory(r))=>{docker_pending=false;match r{Ok(v)=>{docker_status=format!("{} configured profile(s); runtime not verified",v.profiles.len());docker_inventory=Some(v);},Err(e)=>{docker_status=e.to_string();docker_inventory=None;}}},
                     Some(ResultEvent::DockerProbe(epoch,r)) if epoch==docker_probe_epoch=>{docker_probe_busy=false;docker_probe_task=None;match r{Ok(v)=>docker_probe=Some(v),Err(e)=>docker_probe_error=e.to_string()}},
                     Some(ResultEvent::Summary(r))=>{handoff_busy=false;match r{Ok(v)=>handoff_result=Some(v),Err(e)=>handoff_error=e.to_string()}},
@@ -207,7 +219,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                 if relay_desired&&relay.is_none()&&fresh_gate.permits_start()&&!update.busy{
                     match RelayRuntime::start(config.relay.clone(),&db_path,true).await{Ok(r)=>{relay=Some(r);relay_error.clear();},Err(e)=>{relay_desired=false;relay_error=format!("{e:#}");}}
                 }
-                if !health_pending&&health_time.map(|t|t.elapsed()>=Duration::from_secs(8)).unwrap_or(true){health_pending=true;let tx=results_tx.clone();let c=config.clone();let g=generation;tokio::spawn(async move{let(h,t)=health_batch(c).await;let _=tx.send(ResultEvent::Health(h,t,g));});}
+                if !health_pending&&health_time.map(|t|t.elapsed()>=Duration::from_secs(8)).unwrap_or(true){health_pending=true;let tx=results_tx.clone();let c=config.clone();let g=generation;let root=root.clone();tokio::spawn(async move{let(h,t)=health_batch(c,root).await;let _=tx.send(ResultEvent::Health(h,t,g));});}
                 for id in config.start_order().unwrap_or_default(){
                     let Some(s)=all.get(&id)else{continue;};
                     let ready=s.profile.depends_on.iter().all(|dep|all.get(dep).map(|d|if d.profile.tunnel.is_some(){tunnel_health.get(dep)==Some(&true)}else if d.profile.endpoint.is_empty(){d.state==State::Running}else{health.get(dep)==Some(&true)}).unwrap_or(false))&&(s.profile.tunnel.is_none()||health.get(&id)==Some(&true));

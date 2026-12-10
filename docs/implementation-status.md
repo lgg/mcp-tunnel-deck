@@ -13,3 +13,17 @@ Initial Windows CI [run 48516521149](https://github.com/lgg/mcp-tunnel-deck/acti
 ## Third pass
 
 Windows CI 48518878833 passed tests, release compilation, archive creation and executable self-check, but failed early GUI launch (exit 1). The root cause was not visible in logs. Added a GUI startup diagnostic file, switched default renderer to wgpu (DirectX 12 on Windows, optional Glow via --renderer glow), and require explicit three-frame smoke marker/clean exit. The new code has not been built yet. Extended Docker inventory and explicit STDIO handshake, multiple sessions, bounded local runner with safe retry result protocol, and explicit script/Ollama/OpenAI/DeepSeek handoff summarization. No published prior version; integrated into first candidate. Native API/CLI agent-specific adapters, general STDIO-to-HTTP bridge, actual machine acceptance remain open. Do not equate static changes with successful release.
+
+## Protocol audit follow-up
+
+Branch develop/protocol-audit adds same-origin legacy SSE, partial/paginated metadata reporting, request generation fencing for inspector results, vault-backed HTTP bearer probes, and a tools-only loopback STDIO bridge with explicit allowlist and authentication policy. Terminal runner states now require manual review before a repeat. These are source changes only; no new Windows verification has run yet. Native agent-specific recovery adapters, authenticated legacy SSE and forwarding of prompts/resources/sampling are not implemented. Existing v0.1.0 CI 48521395114 checks a different immutable head (676467c); do not claim these follow-up changes passed that build.
+
+Additional protocol follow-up: persistent per-session runner settings, durable bridge dispatch marker, JSON catalog extensions and real local protocol regression fixtures (legacy SSE roundtrip, blocked cross-origin SSE endpoint, bearer and Origin/Host policy). New tests are authored, not yet run. No additional CI was launched during the in-progress v0.1.0 workflow.
+
+Further static review added same-origin authenticated SSE, a bounded SSE reconnect policy, per-session JSON editor synchronization, and opt-in IP stop-on-mismatch while a local runner is executing. Added authenticated SSE fixture. Changes remain uncompiled on the follow-up branch.
+
+Added an explicit Codex CLI adapter using documented noninteractive JSONL and explicit thread resume. It consumes a reviewed local checkpoint, saves only thread identity/outcome, and does not retry failed agent turns or bypass provider limits. Fixture tests authored; actual Windows/CLI acceptance still required.
+
+## Verified publication of v0.1.0
+
+The Windows job and publish job of run 48521395114 completed successfully. PR #13 merged into master at bf85cbce7cab483af24e618b2dac160c1859112e; v0.1.0 is published with Windows x64 ZIP and SHA-256. Prior sections describe historical development states, not the current publication status. Follow-up PR #18 targets v0.2.0 and requires a separate build. Full real-machine MCP/tunnel/VPN, provider acceptance, UX/resource measurements and richer bridge capabilities remain open. No claim that every issue is closed. #12 stays roadmap.

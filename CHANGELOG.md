@@ -1,16 +1,17 @@
 # Changelog
 
-## v0.1.0 — release candidate
+## v0.2.0 — release candidate
 
-- Windows x64 portable Rust dashboard and tray, compact view, EN/RU catalogs.
-- Owned process supervision, dependency ordering, IP allowlist, observation-only profiles and official tunnel-client lifecycle.
-- Loopback MCP discovery and inspector, optional durable Relay, current-user DPAPI vault, redacted diagnostic events and verified release updates.
-- See Windows acceptance checklist for migration and outstanding real-machine checks.
+- Legacy SSE and authenticated Streamable HTTP/SSE probing; same-origin restrictions and accurate incomplete metadata.
+- Opt-in local STDIO-to-HTTP tools bridge with explicit allowlist, vault token, persistent uncertainty marker and no automatic tunneling.
+- Per-session runner settings and safe terminal replay checks, opt-in stop on IP mismatch, isolated JSON editing.
+- User-authored JSON catalog extensions; explicit Codex CLI new/resume setup, durable thread ID and conservative JSONL turn verification.
+- Additional protocol, authorization, persistence and parser regression fixtures. Subject to new Windows build and real-machine acceptance.
 
-- Added searchable recommended MCP catalog, official installation links, PATH evidence, explicit Docker profile inventory and observe-only import.
-- Added script-first session checkpoint and manual handoff export; automated recovery and optional model providers are planned, not shipped as complete.
-- Fixed initial Windows CI test handler signature and hardened duplicate endpoints and health-port conflicts.
+## v0.1.0 — published
 
-- Added isolated session checkpoints, reviewed optional handoff model providers, and a bounded explicit local runner protocol.
-- Added Docker profile/server inventory and local STDIO probe with explicit approval.
-- Added startup diagnostics and DirectX-capable rendering path; GUI smoke requires actual frames.
+- Windows x64 portable Rust dashboard, tray and compact view; monochrome EN/RU UI.
+- IP-gated process supervision, existing tunnel profiles and official tunnel-client management; discovery, Relay and DPAPI.
+- Recommended MCP catalog, Docker profile inventory and opt-in local STDIO probe; multiple checkpoints, bounded local runner and reviewed optional handoff model providers.
+- Verified update staging, diagnostic export, DirectX-capable rendering and portable GUI smoke.
+- Published after passing Windows automated tests, release build, portable preflight and GUI smoke: https://github.com/lgg/mcp-tunnel-deck/releases/tag/v0.1.0.

@@ -1,0 +1,151 @@
+//! Explicit opt-in local tools-only STDIO to Streamable HTTP adapter.
+use anyhow::{bail,Context,Result};
+use serde::Deserialize;
+use std::{collections::BTreeSet,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicBool,Ordering}},time::Duration};
+use axum::{Router,extract::{Request,State},http::StatusCode,middleware::{self,Next},response::{IntoResponse,Response}};
+use rmcp::{ServiceExt,ServerHandler,Peer,RoleClient,RoleServer,ErrorData as McpError,service::RequestContext,model::*,transport::{TokioChildProcess,streamable_http_server::{StreamableHttpService,session::local::LocalSessionManager}}};
+use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
+use crate::{gate::{IpPolicy,HttpsIpProvider},vault::{DpapiVault,SecretProvider}};
+use sha2::{Digest,Sha256};
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings{
+ pub executable:PathBuf,pub args:Vec<String>,pub cwd:PathBuf,pub port:u16,
+ pub allowed_tools:BTreeSet<String>,#[serde(default)]pub token_secret_ref:String,
+ #[serde(default)]pub allow_unauthenticated_local:bool,
+ #[serde(default)]pub ip:IpPolicy,
+}
+impl Settings{
+ pub fn validate(&self)->Result<()>{
+  if !self.executable.is_absolute()||!self.executable.is_file()||!self.cwd.is_absolute()||!self.cwd.is_dir(){bail!("Bridge requires an existing absolute executable and working directory");}
+  #[cfg(windows)]if !self.executable.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe")){bail!("Choose an EXE; invoke scripts via an explicitly selected interpreter");}
+  if self.port<1024||self.args.len()>100||self.args.iter().any(|a|a.len()>4096||a.contains('\0'))||self.allowed_tools.is_empty()||self.allowed_tools.len()>100||self.allowed_tools.iter().any(|t|t.is_empty()||t.len()>128||t.chars().any(char::is_control)){bail!("Invalid bridge port, arguments or explicit tool allowlist");}
+  if self.allow_unauthenticated_local==!self.token_secret_ref.is_empty(){bail!("Choose exactly one authentication policy: vault token or explicit local unauthenticated access");}
+  self.ip.validate()
+ }
+ pub fn load(path:&Path)->Result<Self>{if std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
+}
+#[derive(Clone)]
+struct Bridge{peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,marker:PathBuf,ip:IpPolicy}
+impl ServerHandler for Bridge{
+ fn get_info(&self)->ServerInfo{ServerInfo{capabilities:ServerCapabilities::builder().enable_tools().build(),..Default::default()}}
+ async fn list_tools(&self,_request:Option<PaginatedRequestParam>,_ctx:RequestContext<RoleServer>)->std::result::Result<ListToolsResult,McpError>{
+  let mut result=ListToolsResult::default();result.tools=self.tools.as_ref().clone();Ok(result)
+ }
+ async fn call_tool(&self,request:CallToolRequestParam,ctx:RequestContext<RoleServer>)->std::result::Result<CallToolResult,McpError>{
+  if !self.allowed.contains(request.name.as_ref()){return Err(McpError::invalid_params("Tool not explicitly allowed",None));}
+  if serde_json::to_vec(&request).map(|v|v.len()>256*1024).unwrap_or(true){return Err(McpError::invalid_params("Tool request too large",None));}
+  let _serial=self.serial.try_lock().map_err(|_|McpError::internal_error("Bridge busy; inspect prior result before retry",None))?;
+  if !self.ip.check(&HttpsIpProvider::new(self.ip.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("IP guard blocked tool forwarding",None));}
+  if self.uncertain.load(Ordering::Acquire){return Err(McpError::internal_error("Previous upstream result uncertain; inspect and explicitly restart bridge",None));}
+  // Set before dispatch. Dropping this future on cancellation must not permit replay.
+  if begin_dispatch(&self.marker).is_err(){return Err(McpError::internal_error("Cannot persist dispatch state; inspect bridge marker",None));}
+  self.uncertain.store(true,Ordering::Release);
+  let result=tokio::select!{
+    _=ctx.ct.cancelled()=>Err(McpError::internal_error("Caller cancelled; upstream side effect may be uncertain",None)),
+    res=tokio::time::timeout(Duration::from_secs(60),self.peer.call_tool(request))=>match res{Ok(Ok(v))=>Ok(v),_=>Err(McpError::internal_error("Upstream failed or timed out; inspect outcome, do not blindly retry",None))}
+  }?;
+  if serde_json::to_vec(&result).map(|v|v.len()>4*1024*1024).unwrap_or(true){return Err(McpError::internal_error("Upstream result too large; operation may already have executed",None));}
+  if std::fs::remove_file(&self.marker).is_err(){return Err(McpError::internal_error("Cannot clear dispatch marker; inspect upstream outcome",None));}
+  self.uncertain.store(false,Ordering::Release);
+  Ok(result)
+ }
+}
+#[derive(Clone)]
+struct Auth{port:u16,token_hash:Option<[u8;32]>}
+async fn local_request(State(auth):State<Auth>,req:Request,next:Next)->Response{
+ if req.headers().contains_key("origin"){return StatusCode::FORBIDDEN.into_response();}
+ let expected=format!("127.0.0.1:{}",auth.port);
+ let host=req.headers().get("host").and_then(|v|v.to_str().ok()).or_else(||req.uri().authority().map(|a|a.as_str()));
+ if host!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
+ if let Some(expected)=auth.token_hash{
+  let Some(token)=req.headers().get("authorization").and_then(|v|v.to_str().ok()).and_then(|v|v.strip_prefix("Bearer "))else{return StatusCode::UNAUTHORIZED.into_response();};
+  let actual:[u8;32]=Sha256::digest(token.as_bytes()).into();
+  if actual.iter().zip(expected).fold(0u8,|a,(x,y)|a|(*x^y))!=0{return StatusCode::UNAUTHORIZED.into_response();}
+ }
+ next.run(req).await
+}
+fn tool_subset(tools:Vec<Tool>,allowed:&BTreeSet<String>)->Result<Vec<Tool>>{
+ let mut seen=BTreeSet::new();let out:Vec<_>=tools.into_iter().filter(|t|allowed.contains(t.name.as_ref())).collect();
+ for t in &out{if !seen.insert(t.name.to_string()){bail!("Duplicate upstream tool");}}
+ if &seen!=allowed{bail!("An explicitly allowed tool is missing upstream");}Ok(out)
+}
+fn begin_dispatch(marker:&Path)->Result<()>{
+ use std::io::Write;
+ let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(marker)?;
+ f.write_all(b"An upstream dispatch may have occurred. Inspect before clearing.\n")?;
+ f.sync_all()?;Ok(())
+}
+pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
+ settings.validate()?;
+ if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks bridge startup");}
+ let token_hash=if settings.allow_unauthenticated_local{None}else{
+  let value=DpapiVault::new(vault_root).get(&settings.token_secret_ref)?;
+  let text=std::str::from_utf8(&value)?;
+  if text.len()<32||text.len()>512||!text.bytes().all(|b|b.is_ascii_graphic()){bail!("Bridge token must be 32–512 printable ASCII characters without spaces");}
+  Some(Sha256::digest(text.as_bytes()).into())
+ };
+ let listener=tokio::net::TcpListener::bind(("127.0.0.1",settings.port)).await.context("Bridge port unavailable")?;
+ let state_root=vault_root.parent().context("Missing portable data directory")?.join("bridge-state");
+ std::fs::create_dir_all(&state_root)?;
+ let marker=state_root.join(format!("{}.pending",settings.port));
+ // The listener has already been bound; a second instance cannot own this port.
+ match std::fs::symlink_metadata(&marker){
+  Ok(_)=>bail!("Bridge dispatch marker exists; manually inspect prior outcome before clearing it"),
+  Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+  Err(e)=>return Err(e.into()),
+ }
+ let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).kill_on_drop(true);
+ let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
+ #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
+ #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
+ let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Bridge child launch failed")?;
+ let client=tokio::time::timeout(Duration::from_secs(20),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
+ let tools=tokio::time::timeout(Duration::from_secs(15),async{
+  let mut tools=Vec::new();let mut cursor=None;let mut seen=BTreeSet::new();
+  for _ in 0..10{
+   let page=client.list_tools(cursor.take().map(|cursor|PaginatedRequestParam{cursor:Some(cursor)})).await.map_err(|_|anyhow::anyhow!("Bridge upstream tools/list failed"))?;
+   if tools.len()+page.tools.len()>1000{bail!("Too many upstream tools");}tools.extend(page.tools);
+   match page.next_cursor{None=>return Ok(tools),Some(next) if seen.insert(next.clone())=>cursor=Some(next),_=>bail!("Repeated upstream page cursor")}
+  }bail!("Upstream tool list exceeds page limit")
+ }).await??;
+ let tools=tool_subset(tools,&settings.allowed_tools)?;
+ let bridge=Bridge{peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),uncertain:Arc::new(AtomicBool::new(false)),marker,ip:settings.ip};
+ let service=StreamableHttpService::new(move||Ok(bridge.clone()),LocalSessionManager::default().into(),Default::default());
+ let router=Router::new().nest_service("/mcp",service).layer(middleware::from_fn_with_state(Auth{port:settings.port,token_hash},local_request));
+ tokio::select!{
+  result=async{axum::serve(listener,router).await}=>{result?;Ok(())},
+  _=client.waiting()=>bail!("Bridge upstream session ended")
+ }
+}
+#[cfg(test)]mod tests{
+ use super::*;
+ #[test]fn marker_survives_restart_and_refuses_duplicate_dispatch(){
+  let d=tempfile::tempdir().unwrap();let p=d.path().join("9040.pending");
+  begin_dispatch(&p).unwrap();assert!(begin_dispatch(&p).is_err());
+  std::fs::remove_file(&p).unwrap();begin_dispatch(&p).unwrap();
+ }
+ #[test]fn allowlist_requires_existing_tool(){let allowed=BTreeSet::from(["example".into()]);assert!(tool_subset(vec![],&allowed).is_err());}
+}
+
+#[cfg(test)]
+mod auth_tests{
+ use super::*;
+ #[tokio::test]
+ async fn local_http_auth_rejects_browser_origin_and_missing_token(){
+  let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let addr=listener.local_addr().unwrap();
+  let token="test-token-not-a-real-credential-123456";
+  let hash:[u8;32]=Sha256::digest(token.as_bytes()).into();
+  let router=Router::new().route("/mcp",axum::routing::get(||async{StatusCode::OK})).layer(middleware::from_fn_with_state(Auth{port:addr.port(),token_hash:Some(hash)},local_request));
+  let task=tokio::spawn(async move{let _=axum::serve(listener,router).await;});
+  let http=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+  let url=format!("http://{addr}/mcp");
+  assert_eq!(http.get(&url).send().await.unwrap().status(),StatusCode::UNAUTHORIZED);
+  assert_eq!(http.get(&url).bearer_auth("wrong").send().await.unwrap().status(),StatusCode::UNAUTHORIZED);
+  assert_eq!(http.get(&url).bearer_auth(token).header("Origin","https://example.com").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+  assert_eq!(http.get(&url).bearer_auth(token).header("Host","example.com").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+  assert_eq!(http.get(&url).bearer_auth(token).send().await.unwrap().status(),StatusCode::OK);
+  task.abort();let _=task.await;
+ }
+}
