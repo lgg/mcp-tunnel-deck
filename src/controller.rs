@@ -138,7 +138,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                 match result{
                     Some(ResultEvent::Gate(value,g)) if g==generation=>{gate=value;gate_time=Some(Instant::now());gate_pending=false;},
                     Some(ResultEvent::Health(h,t,g)) if g==generation=>{health=h;tunnel_health=t;health_time=Some(Instant::now());health_pending=false;},
-                    Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("Found {} MCP endpoints",found.len());},Err(e)=>message=e.to_string();}},
+                    Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("Found {} MCP endpoints",found.len());},Err(e)=>message=e.to_string(),}},
                     Some(ResultEvent::Inspect(r))=>match r{Ok(v)=>inspector=Some(v),Err(e)=>{inspector=None;message=e.to_string();}},
                     Some(ResultEvent::Doctor(r))=>message=r.unwrap_or_else(|e|format!("Doctor failed: {e}")),
                     Some(ResultEvent::ClientCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Official client release {}",v.tag_name);update.latest_client=Some(v);},Err(e)=>update.message=e.to_string()}},

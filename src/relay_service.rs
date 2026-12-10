@@ -112,7 +112,7 @@ const PROBE:&str="const pages = await browser.pages.list(); return {status:'succ
 fn chat_code(t:&Target)->Result<String>{Ok(format!("const target = {};\nconst message = {};\nconst dryRun = {};\n{}",serde_json::to_string(&t.url)?,serde_json::to_string(&t.message)?,t.dry_run,include_str!("relay_chat.js")))}
 async fn process_chat(config:&RelayConfig,item:&Claimed)->(&'static str,&'static str){
     let Some(target)=config.targets.get(&item.job.target)else{return("blocked","local_target_configuration_changed");};
-    if !config.chat_enabled||target.fingerprint().ok().as_deref()!=Some(&item.fingerprint){return("blocked","local_target_configuration_changed");}
+    if !config.chat_enabled||target.fingerprint().ok().as_deref()!=Some(item.fingerprint.as_str()){return("blocked","local_target_configuration_changed");}
     match chat_code(target){Ok(code)=>dispatch(&config.neo_url,&code,false).await,Err(_)=>("blocked","local_target_configuration_changed")}
 }
 async fn dispatch(url:&str,code:&str,probe:bool)->(&'static str,&'static str){

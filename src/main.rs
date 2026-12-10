@@ -1,35 +1,56 @@
 #![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
 use eframe::egui;
 use mcp_tunnel_deck::{adapter,config::{Config,LaunchMode,Profile},controller::{Action,Controller},gate::Gate,i18n::Catalog,supervisor::State,vault::{DpapiVault,SecretProvider}};
-use std::{fs,path::PathBuf,time::Duration};
+use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,Ordering}}};
+use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n};
 use zeroize::Zeroizing;
 
 fn main()->anyhow::Result<()> {
+    let args:Vec<_>=std::env::args_os().skip(1).collect();
+    if args.first().and_then(|s|s.to_str())==Some("--self-check"){
+        Config::default().validate()?;
+        let temp=tempfile::tempdir()?;
+        Queue::open(&temp.path().join("relay.sqlite3"))?;
+        #[cfg(windows)] {let vault=DpapiVault::new(temp.path().join("secrets"));vault.put("self-check",b"test")?;let value=vault.get("self-check")?;anyhow::ensure!(value.as_slice()==b"test","DPAPI roundtrip failed");}
+        return Ok(());
+    }
+    if args.first().and_then(|s|s.to_str())==Some("--apply-update"){
+        anyhow::ensure!(args.len()==4,"Invalid update arguments");
+        return replace_app::apply(Path::new(&args[1]),Path::new(&args[2]),args[3].to_str().ok_or_else(||anyhow::anyhow!("Invalid digest"))?);
+    }
+    let post_update=if args.first().and_then(|s|s.to_str())==Some("--post-update"){args.get(1).and_then(|s|s.to_str()).map(str::to_owned)}else{None};
+    let autostart=args.first().and_then(|s|s.to_str())==Some("--autostart");
     let portable=std::env::current_exe()?.parent().ok_or_else(||anyhow::anyhow!("No executable directory"))?.to_path_buf();
     let root=portable.join("data");
     fs::create_dir_all(&root)?;
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("instance.lock"))?;
     if fs2::FileExt::try_lock_exclusive(&lock).is_err(){anyhow::bail!("TunnelDeck is already running");}
+    replace_app::cleanup_helpers(&root);
     let config=Config::load(&root.join("config.json"))?;
     if !root.join("config.json").exists(){config.save(&root.join("config.json"))?;}
     let controller=Controller::launch(config.clone(),root.clone())?;
     let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([900.,600.]).with_min_inner_size([420.,330.]),..Default::default()};
-    eframe::run_native("TunnelDeck",options,Box::new(move|_|Ok(Box::new(Deck::new(config,controller,root,portable,lock))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
+    eframe::run_native("TunnelDeck",options,Box::new(move|cc|Ok(Box::new(Deck::new(config,controller,root,portable,lock,&cc.egui_ctx,autostart,post_update))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
     Ok(())
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Page {Overview,Profiles,Settings,Relay,Diagnostics}
+enum Page {Overview,Profiles,Discovery,Settings,Relay,Diagnostics,Updates}
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
+    imports:Vec<tunnel::ImportedProfile>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
+    #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
-    fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File)->Self {
+    fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File,ctx:&egui::Context,autostart:bool,post_update:Option<String>)->Self {
         let locale=if config.locale=="system"{system_locale()}else{config.locale.clone()};
         let catalog=Catalog::load(&locale,&portable.join("locales")).unwrap_or_else(|_|Catalog::load("en",std::path::Path::new(".")).expect("embedded English"));
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new()}
+        let exit=Arc::new(AtomicBool::new(false));
+        #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),imports:vec![],seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
     }
+    fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
         match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input).and_then(|ips|{self.config.ip.allowed=ips;self.config.validate()}) {
             Ok(())=>{let _=self.controller.tx.send(Action::Apply(self.config.clone()));let locale=if self.config.locale=="system"{system_locale()}else{self.config.locale.clone()};if let Ok(c)=Catalog::load(&locale,&self.portable.join("locales")){self.catalog=c;}self.message.clear();}
@@ -37,12 +58,14 @@ impl Deck {
         }
     }
 }
-fn system_locale()->String{
-    // Environment fallback; native Windows locale adapter is still required.
-    std::env::var("LANG").ok().and_then(|s|s.split(['_','-','.']).next().map(str::to_owned)).unwrap_or_else(||"en".into())
-}
+fn system_locale()->String{platform::system_locale()}
 impl eframe::App for Deck {
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
+        let snapshot=self.controller.snapshot.lock().map(|s|s.clone()).unwrap_or_default();
+        if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");}}
+        if snapshot.updates.exit_for_update{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
+        if self.hide_first{self.hide_first=false;if self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}
+        if ctx.input(|i|i.viewport().close_requested())&&self.config.close_to_tray&&self.tray_available()&&!self.exit.load(Ordering::SeqCst){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}
         let mut visuals=if self.config.dark{egui::Visuals::dark()}else{egui::Visuals::light()};
         let color=if self.config.dark{egui::Color32::from_gray(211)}else{egui::Color32::from_gray(35)};
         visuals.override_text_color=Some(color);
@@ -52,17 +75,17 @@ impl eframe::App for Deck {
         visuals.hyperlink_color=color;
         ctx.set_visuals(visuals);
         ctx.request_repaint_after(Duration::from_millis(700));
-        let snapshot=self.controller.snapshot.lock().map(|s|s.clone()).unwrap_or_default();
         let mut save=false;
         let catalog=&self.catalog;
         egui::TopBottomPanel::top("top").show(ctx,|ui|{
             ui.add_space(5.);
             ui.horizontal(|ui|{
                 ui.heading("TunnelDeck");
-                ui.label(catalog.get("dev_build"));
+                ui.small(concat!("v",env!("CARGO_PKG_VERSION")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button(catalog.get(if self.compact{"full_view"}else{"show_widget"})).clicked(){
                         self.compact=!self.compact;self.page=Page::Overview;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.compact&&self.config.widget_always_on_top{egui::WindowLevel::AlwaysOnTop}else{egui::WindowLevel::Normal}));
                         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(if self.compact{egui::vec2(460.,340.)}else{egui::vec2(900.,600.)}));
                     }
                 });
@@ -70,7 +93,7 @@ impl eframe::App for Deck {
         });
         if !self.compact {egui::SidePanel::left("nav").default_width(150.).show(ctx,|ui|{
             ui.add_space(12.);
-            for (p,key) in [(Page::Overview,"overview"),(Page::Profiles,"profiles"),(Page::Relay,"relay"),(Page::Diagnostics,"diagnostics"),(Page::Settings,"settings")] {
+            for (p,key) in [(Page::Overview,"overview"),(Page::Profiles,"profiles"),(Page::Discovery,"discovery"),(Page::Relay,"relay"),(Page::Diagnostics,"diagnostics"),(Page::Settings,"settings"),(Page::Updates,"updates")] {
                 ui.selectable_value(&mut self.page,p,catalog.get(key));ui.add_space(6.);
             }
         });}
@@ -94,6 +117,7 @@ impl eframe::App for Deck {
                                     ui.small(catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"}));
                                 });
                             });
+                            if let Some(ready)=entry.tunnel_ready{ui.small(format!("{}: {}",catalog.get("tunnel"),catalog.get(if ready{"running"}else{"unreachable"})));}
                             if !entry.detail.is_empty(){ui.small(&entry.detail);}
                             ui.separator();
                         }
@@ -106,8 +130,13 @@ impl eframe::App for Deck {
                             ui.push_id(i,|ui|{
                                 egui::CollapsingHeader::new(&p.name).id_salt("profile").show(ui,|ui|{
                                     field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);field(ui,catalog.get("endpoint"),&mut p.endpoint);
-                                    egui::ComboBox::from_id_salt("mode").selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
-                                    if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);json_field(ui,catalog.get("args"),&mut p.args);}
+                                    egui::ComboBox::from_id_salt("mode").selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
+                                    if let Some(t)=&mut p.tunnel{
+                                        ui.label(catalog.get("health_port"));ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535));
+                                        let mut file=t.profile_file.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
+                                        if field(ui,catalog.get("profile_file"),&mut file){t.profile_file=if file.is_empty(){None}else{Some(PathBuf::from(file))};}
+                                        if p.mode==LaunchMode::Direct{field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
+                                    }else if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);json_field(ui,catalog.get("args"),&mut p.args);}
                                     if matches!(p.mode,LaunchMode::Cmd|LaunchMode::PowerShell){field(ui,catalog.get("shell_command"),&mut p.shell_command);}
                                     if p.mode!=LaunchMode::Observe{
                                         let mut cwd=p.cwd.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
@@ -122,6 +151,9 @@ impl eframe::App for Deck {
                         }
                         if let Some(i)=remove{self.config.profiles.remove(i);}
                         if ui.button(catalog.get("add")).clicked(){self.config.profiles.push(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Profile::default()});}
+                        if ui.button(catalog.get("add_tunnel")).clicked(){let used:Vec<_>=self.config.profiles.iter().filter_map(|p|p.tunnel.as_ref().map(|t|t.health_port)).collect();if let Some(port)=(8080..=65535).find(|port|!used.contains(port)){self.config.profiles.push(Profile{id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:"Tunnel".into(),endpoint:"http://127.0.0.1:9010/mcp".into(),tunnel:Some(tunnel::Binding{health_port:port,..Default::default()}),restart:true,..Default::default()});}}
+                        if ui.button(catalog.get("import_tunnels")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}
+                        for imported in &self.imports{ui.horizontal(|ui|{ui.label(&imported.name);if ui.button(catalog.get("add")).clicked(){match imported.observed(){Ok(p) if !self.config.profiles.iter().any(|v|v.id==p.id)=>self.config.profiles.push(p),Ok(_)=>{},Err(e)=>self.message=e.to_string()}}});}
                         ui.separator();
                         if let Ok(adapters)=adapter::load_directory(&self.portable.join("adapters")){
                             for a in adapters{if !self.config.profiles.iter().any(|p|p.id==a.id)&&ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.profile(){self.config.profiles.push(p);}}}
@@ -131,10 +163,18 @@ impl eframe::App for Deck {
                     Page::Settings=>{
                         ui.heading(catalog.get("settings"));
                         ui.checkbox(&mut self.config.dark,catalog.get("theme"));
-                        egui::ComboBox::from_id_salt("language").selected_text(&self.config.locale).show_ui(ui,|ui|{for code in ["system","en","ru"]{ui.selectable_value(&mut self.config.locale,code.into(),code);}});
+                        egui::ComboBox::from_id_salt("language").selected_text(&self.config.locale).show_ui(ui,|ui|{for code in i18n::available(&self.portable.join("locales")){ui.selectable_value(&mut self.config.locale,code.clone(),code);}});
+                        ui.checkbox(&mut self.config.start_with_windows,catalog.get("windows_start"));
+                        ui.checkbox(&mut self.config.close_to_tray,catalog.get("close_tray"));
+                        ui.checkbox(&mut self.config.widget_always_on_top,catalog.get("always_top"));
                         ui.separator();ui.checkbox(&mut self.config.ip.enabled,catalog.get("ip_guard"));
                         field(ui,catalog.get("allowed_ips"),&mut self.ip_input);field(ui,catalog.get("lookup_url"),&mut self.config.ip.lookup_url);
                         ui.checkbox(&mut self.config.ip.stop_on_mismatch,catalog.get("stop_mismatch"));
+                        ui.separator();ui.heading(catalog.get("tunnel_client"));
+                        ui.horizontal(|ui|{ui.selectable_value(&mut self.config.tunnel_client.mode,tunnel::ClientMode::External,catalog.get("external"));ui.selectable_value(&mut self.config.tunnel_client.mode,tunnel::ClientMode::Managed,catalog.get("managed"));});
+                        if self.config.tunnel_client.mode==tunnel::ClientMode::External{let mut exe=self.config.tunnel_client.external_exe.to_string_lossy().into_owned();if field(ui,catalog.get("executable"),&mut exe){self.config.tunnel_client.external_exe=PathBuf::from(exe);}}
+                        else{field(ui,catalog.get("managed_version"),&mut self.config.tunnel_client.managed_version);}
+                        field(ui,catalog.get("github_ref"),&mut self.config.github_token_secret);
                         if ui.button(catalog.get("save")).clicked(){save=true;}
                         ui.separator();field(ui,catalog.get("secret_name"),&mut self.secret_id);
                         ui.label(catalog.get("secret_value"));ui.add(egui::TextEdit::singleline(&mut *self.secret_value).password(true));
@@ -182,15 +222,41 @@ impl eframe::App for Deck {
                             if ui.button(catalog.get("save")).clicked(){save=true;}
                         });
                     }
+                    Page::Discovery=>{
+                        ui.heading(catalog.get("discovery"));if ui.add_enabled(!snapshot.scanning,egui::Button::new(catalog.get("scan"))).clicked(){let _=self.controller.tx.send(Action::Scan);}
+                        if snapshot.scanning{ui.spinner();}
+                        for found in &snapshot.found{ui.separator();ui.strong(&found.info.name);ui.small(format!("{} · {} · {}",found.endpoint,found.info.version,found.process));ui.horizontal(|ui|{
+                            if ui.button(catalog.get("inspect")).clicked(){let _=self.controller.tx.send(Action::Inspect(found.endpoint.clone()));}
+                            if ui.add_enabled(!self.config.profiles.iter().any(|p|p.endpoint==found.endpoint&&p.tunnel.is_none()),egui::Button::new(catalog.get("add"))).clicked(){self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:found.info.name.clone(),endpoint:found.endpoint.clone(),..Default::default()});self.page=Page::Profiles;}
+                        });}
+                        if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {}",info.version,info.protocol_version));for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
+                    }
+                    Page::Updates=>{
+                        ui.heading(catalog.get("updates"));ui.small(catalog.get("apply_hint"));
+                        ui.heading(catalog.get("tunnel_client"));ui.label(format!("{}: {}",catalog.get("installed"),snapshot.updates.version));
+                        ui.horizontal(|ui|{
+                            if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_version"))).clicked(){let _=self.controller.tx.send(Action::CheckClientVersion);}
+                            if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_updates"))).clicked(){let _=self.controller.tx.send(Action::CheckClient);}
+                        });
+                        if let Some(release)=&snapshot.updates.latest_client{ui.label(&release.tag_name);if ui.add_enabled(!snapshot.updates.busy&&self.config.tunnel_client.mode==tunnel::ClientMode::Managed,egui::Button::new(catalog.get("install_client"))).clicked(){let _=self.controller.tx.send(Action::InstallClient);}}
+                        ui.separator();ui.heading("TunnelDeck");ui.small(catalog.get("private_token_hint"));
+                        if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_updates"))).clicked(){let _=self.controller.tx.send(Action::CheckApp);}
+                        if let Some(release)=&snapshot.updates.latest_app{ui.label(&release.tag_name);if let Some(body)=&release.body{ui.collapsing(catalog.get("release_notes"),|ui|{ui.label(body.chars().take(4000).collect::<String>());});}if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("stage_update"))).clicked(){let _=self.controller.tx.send(Action::StageApp);}}
+                        if snapshot.updates.staged&&ui.button(catalog.get("apply_update")).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}
+                        if snapshot.updates.busy{ui.spinner();}ui.label(&snapshot.updates.message);
+                    }
                     Page::Diagnostics=>{
                         ui.heading(catalog.get("diagnostics"));
-                        for entry in &snapshot.entries{ui.strong(&entry.name);ui.label(format!("PID: {}",entry.pid.map(|v|v.to_string()).unwrap_or_else(||"—".into())));ui.label(catalog.get(state_key(entry.state)));if !entry.detail.is_empty(){ui.label(&entry.detail);}ui.separator();}
+                        if ui.button(catalog.get("export_diagnostics")).clicked(){let _=self.controller.tx.send(Action::ExportDiagnostics);}
+                        for entry in &snapshot.entries{ui.strong(&entry.name);ui.label(format!("PID: {} · {}: {}",entry.pid.map(|v|v.to_string()).unwrap_or_else(||"—".into()),catalog.get("failures"),entry.failures));ui.label(catalog.get(state_key(entry.state)));if !entry.detail.is_empty(){ui.label(&entry.detail);}if entry.tunnel_ready.is_some()&&entry.mode==LaunchMode::Direct&&ui.button(catalog.get("doctor")).clicked(){let _=self.controller.tx.send(Action::Doctor(entry.id.clone()));}ui.separator();}
+                        ui.heading(catalog.get("events"));for event in snapshot.events.iter().rev(){let date=chrono::DateTime::from_timestamp(event.at,0).map(|d|d.format("%Y-%m-%d %H:%M:%S UTC").to_string()).unwrap_or_default();ui.small(format!("{} · {} · {}",date,event.profile,event.state));}
                     }
                 }
                 if !snapshot.message.is_empty(){ui.label(&snapshot.message);}if !self.message.is_empty(){ui.label(&self.message);}
             });
         });
         if save{self.save();}
+        if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}
@@ -203,4 +269,26 @@ fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,l
     let mut raw=ui.data_mut(|d|d.get_temp::<String>(id)).unwrap_or_else(||serde_json::to_string(value).unwrap_or_default());
     if ui.text_edit_multiline(&mut raw).changed(){if let Ok(v)=serde_json::from_str(&raw){*value=v;}ui.data_mut(|d|d.insert_temp(id,raw.clone()));}
     if serde_json::from_str::<T>(&raw).is_err(){ui.small("Invalid JSON — last valid value retained");}
+}
+
+#[cfg(windows)]
+fn make_tray(ctx:&egui::Context,tx:tokio::sync::mpsc::UnboundedSender<Action>,exit:Arc<AtomicBool>,catalog:&Catalog)->anyhow::Result<tray_icon::TrayIcon>{
+    use tray_icon::{Icon,TrayIconBuilder,menu::{Menu,MenuItem,MenuEvent}};
+    let menu=Menu::new();
+    let open=MenuItem::new(catalog.get("open_window"),true,None);
+    let start=MenuItem::new(catalog.get("start_all"),true,None);
+    let stop=MenuItem::new(catalog.get("stop_all"),true,None);
+    let quit=MenuItem::new(catalog.get("exit"),true,None);
+    menu.append_items(&[&open,&start,&stop,&quit])?;
+    let (a,b,c,d)=(open.id().clone(),start.id().clone(),stop.id().clone(),quit.id().clone());
+    let ctx=ctx.clone();
+    MenuEvent::set_event_handler(Some(move|event:MenuEvent|{
+        if event.id==a{ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}
+        else if event.id==b{let _=tx.send(Action::StartAll);}
+        else if event.id==c{let _=tx.send(Action::StopAll);}
+        else if event.id==d{exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
+        ctx.request_repaint();
+    }));
+    let mut rgba=vec![0;32*32*4];for y in 0..32{for x in 0..32{let i=(y*32+x)*4;let on=(6..26).contains(&x)&&((7..11).contains(&y)||(14..18).contains(&y)||(21..25).contains(&y));if on{rgba[i..i+4].copy_from_slice(&[200,200,200,255]);}}}
+    Ok(TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("TunnelDeck").with_icon(Icon::from_rgba(rgba,32,32)?).build()?)
 }
