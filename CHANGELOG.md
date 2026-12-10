@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — lifecycle follow-up
+
+- Time-limited IP authorizations with actual observation timestamps, sleep/clock-change invalidation, per-launch freshness and independent Relay dispatch checks.
+- Single-flight diagnostics fenced against config and updates, bounded diagnostic subprocess output, immediate Relay revocation on stop.
+- LF checkout for lockfile and automation sources to avoid cross-platform publication mismatch.
+- Follow-up fixtures added; final Windows verification pending.
+
 ## v0.3.1 — update continuity and migration
 
 - Discovery prioritizes saved endpoints, expires stale health samples, reports process ID and capabilities. Bounded vault reads and regular-file validation.

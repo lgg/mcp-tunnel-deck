@@ -130,10 +130,27 @@ pub(crate) async fn health_openai(binding:&Binding)->Result<bool>{
     let ready=client.get(format!("{url}/readyz")).send().await?.status().is_success();
     Ok(live&&ready)
 }
+/// Collect a bounded amount of output concurrently. The child is owned by this
+/// future and killed on timeout, cancellation or excessive output.
+async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Duration)->Result<std::process::Output>{
+    use tokio::io::AsyncReadExt;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut child=cmd.spawn().context("Diagnostic process failed to start")?;
+    let out=child.stdout.take().context("Missing stdout pipe")?;let err=child.stderr.take().context("Missing stderr pipe")?;
+    async fn read_cap(reader:impl tokio::io::AsyncRead+Unpin,limit:usize)->Result<Vec<u8>>{
+        let mut bytes=Vec::new();reader.take((limit+1) as u64).read_to_end(&mut bytes).await?;
+        if bytes.len()>limit{bail!("Diagnostic output exceeds size limit");}Ok(bytes)
+    }
+    tokio::time::timeout(timeout,async{
+        let (stdout,stderr,status)=tokio::try_join!(read_cap(out,limit),read_cap(err,limit),async{Ok::<_,anyhow::Error>(child.wait().await?)})?;
+        Ok(std::process::Output{status,stdout,stderr})
+    }).await?
+}
 pub async fn version(binary:&Path)->Result<String>{
     let mut cmd=tokio::process::Command::new(binary);cmd.arg("--version").kill_on_drop(true);
     #[cfg(windows)]cmd.creation_flags(0x08000000);
-    let output=tokio::time::timeout(Duration::from_secs(5),cmd.output()).await??;
+    let output=bounded_output(cmd,1024,Duration::from_secs(5)).await?;
     if !output.status.success()||output.stdout.len()>1024{bail!("Unable to query tunnel-client version");}
     let s=String::from_utf8_lossy(&output.stdout);
     let version=s.split_whitespace().find_map(|s|semver::Version::parse(s.trim_start_matches('v')).ok()).context("Unrecognized tunnel-client version")?;
@@ -149,7 +166,7 @@ pub(crate) async fn doctor_openai(profile:&Profile,vault:&dyn SecretProvider)->R
     for(key,id)in &p.secret_env{let secret=vault.get(id)?;cmd.env(key,std::str::from_utf8(&secret)?);}
     #[cfg(windows)]cmd.creation_flags(0x08000000);
     // Doctor is read-only. Only fixed diagnostic classifications leave the process.
-    let output=tokio::time::timeout(Duration::from_secs(30),cmd.output()).await??;
+    let output=bounded_output(cmd,256*1024,Duration::from_secs(30)).await?;
     if output.status.success(){return Ok("Tunnel doctor passed".into());}
     let combined=format!("{} {}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr)).to_ascii_lowercase();
     Ok(format!("Tunnel doctor failed: {} · {}",output.status,crate::supervisor::classify_output(&combined).unwrap_or("Check profile, credentials, permissions and endpoint")))
@@ -188,5 +205,13 @@ pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
   let d=tempfile::tempdir().unwrap();let path=d.path().join("neo.yaml");std::fs::write(&path,"health:\n  listen_addr: 127.0.0.1:8080\nmcp:\n  server_url: http://127.0.0.1:9010/mcp\n").unwrap();
   let imported=inventory(d.path()).unwrap().remove(0);let mut c=crate::config::Config::default();assert!(add_observed(&mut c,&imported).unwrap());assert!(!add_observed(&mut c,&imported).unwrap());assert_eq!(c.profiles.len(),3);assert_eq!(c.profiles[2].mode,LaunchMode::Observe);assert_eq!(c.profiles[2].depends_on,vec!["browser-neo"]);
   let bad=ImportedProfile{name:"other".into(),path:d.path().join("other.yaml"),health_address:Some("127.0.0.1:8080".into()),endpoint:Some("http://127.0.0.1:9020/mcp".into())};std::fs::write(&bad.path,"fixture").unwrap();assert!(add_observed(&mut c,&bad).is_err());assert_eq!(c.profiles.len(),3);
+ }
+}
+
+#[cfg(all(test,windows))]mod bounded_output_tests{use super::*;
+ #[tokio::test]async fn diagnostic_output_and_timeout_are_bounded(){
+  let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+  let mut cmd=tokio::process::Command::new(&exe);cmd.args(["/d","/c","echo 123456789"]);assert!(bounded_output(cmd,4,Duration::from_secs(5)).await.is_err());
+  let mut cmd=tokio::process::Command::new(&exe);cmd.args(["/d","/c","echo ok"]);let out=bounded_output(cmd,64,Duration::from_secs(5)).await.unwrap();assert!(out.status.success());assert!(String::from_utf8_lossy(&out.stdout).contains("ok"));
  }
 }

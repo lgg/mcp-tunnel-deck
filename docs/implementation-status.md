@@ -51,3 +51,5 @@ Source-only audit of current release candidate found a queued IP result could be
 Relay's permission is also an expiring lease shared with its independent worker. It is checked before job claim and again immediately before the tool call after MCP initialization. A stale/blocked lease allows only a pre-dispatch retry; it never replays an uncertain dispatch. Added a fixture verifying expiry without a controller refresh. These follow-up changes remain unverified until the next combined gate.
 
 Provider diagnostic tasks are now single-flight and tracked. They cannot overlap config replacement or an app/client update; stop-all and shutdown cancel them. Relay authorization is refreshed/revoked on controller events rather than only timer ticks.
+
+The follow-up additionally revokes Relay authorization at the beginning of stop/restart/shutdown, retries a startup whose lease expired while preparing the queue, and limits diagnostic process stdout/stderr and execution time. Windows diagnostic output regression fixture added.
