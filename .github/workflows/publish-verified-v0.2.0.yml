@@ -7,6 +7,7 @@ on:
 permissions:
   contents: write
   actions: read
+  pull-requests: read
 concurrency:
   group: tunneldeck-recover-v0.2.0
   cancel-in-progress: false
@@ -31,7 +32,7 @@ jobs:
           test "$(gh api repos/lgg/mcp-tunnel-deck/actions/jobs/149078310750 --jq .conclusion)" = success
           test "$(gh api repos/lgg/mcp-tunnel-deck/actions/artifacts/16398202873 --jq .name)" = windows-portable-verified
           test "$(gh api repos/lgg/mcp-tunnel-deck/actions/artifacts/16398202873 --jq .expired)" = false
-          test "$(gh pr view 18 --json mergeCommit --jq .mergeCommit.oid)" = "c229e62f8cbd637045892cde12722e77d4fb6e3c"
+          test "$(gh api repos/lgg/mcp-tunnel-deck/pulls/18 --jq .merge_commit_sha)" = "c229e62f8cbd637045892cde12722e77d4fb6e3c"
           test "$(gh api repos/lgg/mcp-tunnel-deck/branches/master --jq .commit.sha)" = "c229e62f8cbd637045892cde12722e77d4fb6e3c"
           if gh release view v0.2.0 >/dev/null 2>&1; then echo 'Release exists; refusing overwrite'; exit 1; fi
       - uses: actions/download-artifact@v4
