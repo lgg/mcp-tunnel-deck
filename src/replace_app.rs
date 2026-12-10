@@ -69,6 +69,7 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     let helper=std::env::current_exe()?.canonicalize()?;
     if helper.parent()!=Some(root.join("data").canonicalize()?.as_path())||!helper.file_name().and_then(|s|s.to_str()).map(|s|s.starts_with("update-helper-")&&s.ends_with(".exe")).unwrap_or(false){bail!("Update helper must run from the portable data folder");}
     let staged=validate_staged(&root,staged)?;
+    if !crate::sessions::plain_file(&staged){bail!("Invalid staged executable");}
     if expected.len()!=64||crate::updates::digest_file(&staged)?!=expected{bail!("Staged executable digest changed");}
     let data=root.join("data");let _transaction=transaction_lock(&data)?;
     let journal=data.join(JOURNAL);if journal.exists(){bail!("Previous update transaction exists; inspect before retry");}
@@ -81,6 +82,7 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     let marker=data.join(format!("update-started-{nonce}"));
     if marker.exists(){bail!("Unexpected preexisting startup marker; manual recovery required");}
     let current=root.join("TunnelDeck.exe");
+    if !crate::sessions::plain_file(&current){bail!("Current executable is missing or unsafe");}
     let backup=root.join("data/backups").join(format!("TunnelDeck-{}.exe",uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(backup.parent().context("Backup directory")?)?;
     let swap=root.join("TunnelDeck.update.tmp");
@@ -126,7 +128,7 @@ fn verified_copy(from:&Path,to:&Path,expected:&str)->Result<()>{
 }
 fn wait_started(child:&mut Child,marker:&Path)->bool{
     let start=Instant::now();
-    while start.elapsed()<Duration::from_secs(20){
+    while start.elapsed()<Duration::from_secs(45){
         if !matches!(child.try_wait(),Ok(None)){return false;}
         if crate::sessions::plain_file(marker)&&fs::metadata(marker).map(|m|m.len()==5).unwrap_or(false)&&fs::read(marker).ok().as_deref()==Some(b"ready"){return true;}
         std::thread::sleep(Duration::from_millis(200));

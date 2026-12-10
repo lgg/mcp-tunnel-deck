@@ -241,5 +241,8 @@
   "import_exists": "This tunnel is already imported",
   "handover_hint": "Stop the original tunnel process yourself before starting its managed profile. An occupied health port blocks launch.",
   "staged_version": "Verified staged version:",
-  "edit_profile": "Edit profile"
+  "edit_profile": "Edit profile",
+  "invalid_json": "Invalid JSON — correct the profile fields before saving",
+  "save_requested": "Save requested; see controller status",
+  "controller_unavailable": "Controller is unavailable"
 }

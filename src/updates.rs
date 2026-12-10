@@ -20,7 +20,7 @@ pub async fn latest(repo:&str,token:Option<&str>)->Result<Release>{
     allowed_repo(repo)?;if repo==CLIENT_REPO&&token.is_some(){bail!("Do not send private credentials to the public client repository");}
     let client=http()?;let mut req=client.get(format!("{API}/repos/{repo}/releases/latest")).header("Accept","application/vnd.github+json");
     if let Some(token)=token{req=req.bearer_auth(token);}
-    let mut res=req.send().await?.error_for_status()?;let mut bytes=Vec::new();
+    let mut res=req.send().await.map_err(|_|anyhow::anyhow!("Release metadata request failed"))?.error_for_status().map_err(|e|anyhow::anyhow!("Release metadata HTTP status: {}",e.status().map(|s|s.as_u16()).unwrap_or(0)))?;let mut bytes=Vec::new();
     while let Some(chunk)=res.chunk().await?{if bytes.len()+chunk.len()>2*1024*1024{bail!("Release metadata too large");}bytes.extend_from_slice(&chunk);}
     let release:Release=serde_json::from_slice(&bytes)?;parse_tag(&release.tag_name)?;
     if release.draft||release.prerelease{bail!("Release is not stable");}Ok(release)
@@ -46,11 +46,11 @@ pub async fn download(repo:&str,release:&Release,token:Option<&str>,directory:&P
         let host=url.host_str().unwrap_or("");
         if url.scheme()!="https"||!url.username().is_empty()||url.password().is_some()||!matches!(host,"release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"){bail!("Unexpected release download redirect");}
         // Never forward the authorization header to the CDN.
-        response=client.get(url).send().await?;
+        response=client.get(url).send().await.map_err(|_|anyhow::anyhow!("Release asset CDN request failed"))?;
     }
-    let mut response=response.error_for_status()?;
+    let mut response=response.error_for_status().map_err(|e|anyhow::anyhow!("Release asset HTTP status: {}",e.status().map(|s|s.as_u16()).unwrap_or(0)))?;
     let mut tmp=tempfile::NamedTempFile::new_in(directory)?;let mut hash=Sha256::new();let mut count=0_u64;
-    while let Some(chunk)=response.chunk().await?{count=count.saturating_add(chunk.len() as u64);if count>asset.size{bail!("Release asset exceeds expected size");}hash.update(&chunk);tmp.write_all(&chunk)?;}
+    while let Some(chunk)=response.chunk().await.map_err(|_|anyhow::anyhow!("Release asset stream interrupted"))?{count=count.saturating_add(chunk.len() as u64);if count>asset.size{bail!("Release asset exceeds expected size");}hash.update(&chunk);tmp.write_all(&chunk)?;}
     if count!=asset.size||format!("{:x}",hash.finalize())!=expected.to_ascii_lowercase(){bail!("Release asset digest or size mismatch");}
     tmp.as_file().sync_all()?;let dest=directory.join(&asset.name);tmp.persist(&dest).map_err(|e|e.error)?;Ok(dest)
 }

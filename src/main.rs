@@ -99,7 +99,7 @@ impl Deck {
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
         match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input).and_then(|ips|{self.config.ip.allowed=ips;self.config.validate()}) {
-            Ok(())=>{let _=self.controller.tx.send(Action::Apply(self.config.clone()));let locale=if self.config.locale=="system"{system_locale()}else{self.config.locale.clone()};if let Ok(c)=Catalog::load_portable(&locale,&self.portable,&self.root){self.catalog=c;}self.message.clear();}
+            Ok(())=>{match self.controller.tx.send(Action::Apply(self.config.clone())){Ok(())=>self.message=self.catalog.get("save_requested").into(),Err(_)=>self.message=self.catalog.get("controller_unavailable").into()}}
             Err(e)=>self.message=e.to_string()
         }
     }
@@ -109,7 +109,7 @@ impl eframe::App for Deck {
     fn clear_color(&self,_:&egui::Visuals)->[f32;4]{[0.,0.,0.,0.]}
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         let snapshot=self.controller.snapshot.lock().map(|s|s.clone()).unwrap_or_default();
-        if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");}}
+        if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");let locale=if c.locale=="system"{system_locale()}else{c.locale.clone()};match Catalog::load_portable(&locale,&self.portable,&self.root){Ok(catalog)=>{self.catalog=catalog;self.message.clear();},Err(e)=>self.message=e.to_string()}}}
         if snapshot.updates.exit_for_update{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
         if self.hide_first{self.hide_first=false;if self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}
         if ctx.input(|i|i.key_pressed(egui::Key::Escape))&&self.tray_panel{self.tray_panel=false;}
@@ -133,7 +133,7 @@ impl eframe::App for Deck {
                 ui.small(concat!("v",env!("CARGO_PKG_VERSION")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button(catalog.get(if self.compact{"full_view"}else{"show_widget"})).clicked(){
-                        self.compact=true;self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));
+                        self.compact=!self.compact;if self.compact{self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));}else{self.widget_seed=None;}
                     }
                 });
             });ui.add_space(5.);
@@ -529,7 +529,6 @@ impl eframe::App for Deck {
             self.tray_focused=focused;
             if action!=0{self.tray_panel=false;match action{1=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},2=>{self.compact=!self.compact;if self.compact{self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));}else{ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}},3=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));},4=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},_=>{}}}
         }
-        if save&&valid_json{self.save();}else if save{self.message="Invalid JSON — correct the profile fields before saving".into();}
         if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
         if let Some(frames)=self.smoke_frames.as_mut(){
             *frames+=1;
@@ -556,6 +555,8 @@ impl eframe::App for Deck {
                 }
             }
         }
+        // Finish borrowing catalog and drawing before mutating the entire application.
+        if save&&valid_json{self.save();}else if save{self.message=self.catalog.get("invalid_json").into();}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}

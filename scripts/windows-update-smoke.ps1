@@ -31,7 +31,7 @@ function Invoke-Fixture([bool]$Rollback) {
         Set-Content -LiteralPath (Join-Path $data 'sentinel.txt') -Value 'preserve user data' -Encoding ascii
          $arguments = "--apply-update `"$root`" `"$next`" $newDigest $nonce"
         $proc = Start-Process -FilePath $helper -ArgumentList $arguments -PassThru
-        if (!$proc.WaitForExit(60000)) { throw 'Update helper timed out' }
+        if (!$proc.WaitForExit(100000)) { throw 'Update helper timed out' }
         $proc.Refresh()
         if ($Rollback) {
             if ($proc.ExitCode -eq 0) { throw 'Invalid binary did not trigger rollback' }

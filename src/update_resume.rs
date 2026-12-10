@@ -17,7 +17,7 @@ impl Plan{
  fn validate(&self,root:&Path,config:&Config)->Result<()>{
   let age=chrono::Utc::now().timestamp().saturating_sub(self.created);
   if self.schema!=1||self.target_digest.len()!=64||!self.target_digest.bytes().all(|b|b.is_ascii_hexdigit())||!valid_nonce(&self.nonce)||!(0..=1800).contains(&age)||self.profiles.len()>100{bail!("Invalid or expired update resume intent");}
-  if self.config_digest!=crate::updates::digest_file(&root.join("config.json"))?{bail!("Configuration changed since update was approved");}
+  if !crate::sessions::plain_file(&root.join("config.json"))||self.config_digest!=crate::updates::digest_file(&root.join("config.json"))?{bail!("Configuration changed since update was approved");}
   let mut seen=BTreeSet::new();
   for id in &self.profiles{if !seen.insert(id)||!config.profiles.iter().any(|p|p.id==*id&&p.mode!=LaunchMode::Observe){bail!("Invalid managed profile in update resume intent");}}
   Ok(())
