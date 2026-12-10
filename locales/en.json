@@ -231,5 +231,13 @@
   "hide_view": "Hide",
   "update_restart_hint": "Apply stops only owned managed profiles and restores their requested state after successful GUI startup. Stop Relay and finish active jobs first.",
   "update_interrupted": "An interrupted update exists. Check the version and backup. Acknowledgement preserves verified binaries; auto-start stays disabled until you manually start profiles.",
-  "update_discard": "Clear intent (manual startup)"
+  "update_discard": "Clear intent (manual startup)",
+  "add_tunnel_for_mcp": "Add tunnel for this MCP",
+  "import_observe_hint": "Import is read-only. Save to observe the existing tunnel; no process will be started.",
+  "import_all_observe": "Import all valid profiles (observe)",
+  "import_observe": "Add as observed",
+  "import_added": "Imported",
+  "import_skipped": "Invalid or conflicting",
+  "import_exists": "This tunnel is already imported",
+  "handover_hint": "Stop the original tunnel process yourself before starting its managed profile. An occupied health port blocks launch."
 }

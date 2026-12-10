@@ -76,7 +76,9 @@ async fn health_batch(config:Config,root:PathBuf)->(BTreeMap<String,bool>,BTreeM
     while let Some(Ok(result))=tasks.join_next().await{if let Some((id,mcp,ready))=result{health.insert(id.clone(),mcp);if let Some(v)=ready{tunnels.insert(id,v);}}}
     (health,tunnels)
 }
+fn safe_while_starting(action:&Action)->bool{matches!(action,Action::Shutdown|Action::ResumeStartup(_)|Action::DiscardUpdateIntent|Action::ExportDiagnostics|Action::Scan|Action::Inspect(_)|Action::InspectProfile(_)|Action::StopAll|Action::Stop(_)|Action::StopRunner|Action::RelayStop)}
 async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Action>,shared:Arc<Mutex<Snapshot>>,defer_start:bool){
+    let mut startup_pending=defer_start;
     let portable=root.parent().unwrap_or(&root).to_path_buf();
     let vault=DpapiVault::new(root.join("secrets"));let mut all=make_supervisors(&config,&portable);
     if !defer_start{let initial:Vec<_>=config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect();for id in initial{request_with_dependencies(&id,&mut all);}}
@@ -84,7 +86,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut relay:Option<RelayRuntime>=None;let mut relay_desired=config.relay_enabled&&!defer_start;let mut relay_error=String::new();
     let mut tick=tokio::time::interval(Duration::from_secs(1));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let(mut health,mut tunnel_health)=(BTreeMap::new(),BTreeMap::new());
-    let mut message=String::new();let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
+    let mut message=if defer_start{"Waiting for update verification or interruption acknowledgement".into()}else{String::new()};let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
     let mut gate_time:Option<Instant>=None;let mut gate_pending=false;let mut gate_epoch=0_u64;let mut health_pending=false;let mut health_time:Option<Instant>=None;
     let mut generation=0_u64;
     let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
@@ -95,6 +97,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
         tokio::select!{biased;
             action=rx.recv()=>{
                 match action{
+                    Some(a) if (startup_pending||update.exit_for_update)&&!safe_while_starting(&a)=>{message="Startup is held until the update transaction is resolved".into();},
                     Some(Action::Start(id))=>{if !update.busy{request_with_dependencies(&id,&mut all);if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
                     Some(Action::StartAll)=>{if !update.busy{let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}}
                     Some(Action::Stop(id))=>{if let Some(s)=all.get_mut(&id){s.stop().await;}},
@@ -174,7 +177,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     });}}}
                     Some(Action::ApplyStaged)=>{
                         // Do not interrupt a scheduled tool dispatch or active runner. Only owned processes are stopped.
-                        if !update.busy&&!crate::replace_app::interrupted(&root)&&!relay_desired&&relay.is_none()&&!docker_probe_busy&&runner_active.is_none()&&!handoff_busy{
+                        if !update.busy&&!crate::replace_app::interrupted(&root)&&!scanning&&!relay_desired&&relay.is_none()&&!docker_probe_busy&&runner_active.is_none()&&!handoff_busy{
                             if let Some((path,digest))=&staged{
                                 let desired=all.values().filter(|s|s.profile.mode!=LaunchMode::Observe&&(s.desired||s.pid().is_some())).map(|s|s.profile.id.clone()).collect::<Vec<_>>();
                                 match crate::update_resume::Plan::create(&root,&config,desired.clone()).and_then(|p|{p.save(&root)?;Ok(p)}){
@@ -192,12 +195,14 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         }else{update.message="Stop Relay and finish active runner, inspection or handoff tasks before updating".into();}
                     }
                     Some(Action::ResumeStartup(ids))=>{
+                        if !startup_pending||update.exit_for_update||crate::replace_app::interrupted(&root)||crate::replace_app::helper_active(&root){message="Resume request rejected: update is not resolved".into();continue;}
+                        startup_pending=false;message="Update verified; requested profiles will start through the IP gate".into();
                         let defaults=ids.is_none();let ids=ids.unwrap_or_else(||config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect());
                         for id in ids{request_with_dependencies(&id,&mut all);}
                         if defaults{relay_desired=config.relay_enabled;}
                         gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);
                     }
-                    Some(Action::DiscardUpdateIntent)=>{if !update.busy{message=match crate::replace_app::acknowledge_interrupted(&root){Ok(())=>"Interrupted update intent cleared; start profiles manually".into(),Err(e)=>e.to_string()};}}
+                    Some(Action::DiscardUpdateIntent)=>{if !update.busy{message=match crate::replace_app::acknowledge_interrupted(&root){Ok(())=>{startup_pending=false;"Interrupted update intent cleared; start profiles manually".into()},Err(e)=>e.to_string()};}}
 
                     Some(Action::ExportDiagnostics)=>{
                         let payload=serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"events":events.recent(),"profiles":all.values().map(|s|serde_json::json!({"id":s.profile.id,"state":format!("{:?}",s.state),"pid":s.pid(),"restart_count":s.failures})).collect::<Vec<_>>(),"relay_running":relay.is_some(),"ip_guard_enabled":config.ip.enabled});
@@ -262,3 +267,5 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
         if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),events:events.recent(),config_revision:generation,saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),docker_probe:docker_probe.clone(),docker_probe_busy,docker_probe_error:docker_probe_error.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone(),runner_active:runner_active.clone(),runner_message:runner_message.clone()};}
     }
 }
+
+#[cfg(test)]mod startup_tests{use super::*;#[test]fn startup_fence_prevents_process_and_task_launches(){assert!(!safe_while_starting(&Action::StartAll));assert!(!safe_while_starting(&Action::RelayStart));assert!(!safe_while_starting(&Action::Apply(Config::default())));assert!(!safe_while_starting(&Action::ApplyStaged));assert!(safe_while_starting(&Action::Shutdown));assert!(safe_while_starting(&Action::DiscardUpdateIntent));}}

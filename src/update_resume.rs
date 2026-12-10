@@ -10,6 +10,8 @@ pub fn valid_nonce(v:&str)->bool{v.len()==32&&v.bytes().all(|b|b.is_ascii_hexdig
 fn file(root:&Path)->std::path::PathBuf{root.join("update-resume.json")}
 impl Plan{
  pub fn create(root:&Path,config:&Config,profiles:Vec<String>)->Result<Self>{
+  let disk=Config::load(&root.join("config.json"))?;
+  if serde_json::to_value(&disk)?!=serde_json::to_value(config)?{bail!("Saved configuration differs from the active configuration; reload before updating");}
   let p=Self{schema:1,nonce:uuid::Uuid::new_v4().simple().to_string(),config_digest:crate::updates::digest_file(&root.join("config.json"))?,created:chrono::Utc::now().timestamp(),profiles};p.validate(root,config)?;Ok(p)
  }
  fn validate(&self,root:&Path,config:&Config)->Result<()>{

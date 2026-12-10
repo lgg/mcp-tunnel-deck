@@ -169,7 +169,7 @@ impl eframe::App for Deck {
                     }
                     Page::Profiles=>{
                         ui.heading(catalog.get("profiles"));ui.small(catalog.get("apply_hint"));
-                        let mut remove=None;
+                        let mut remove=None;let mut add_for=None;
                         for (i,p) in self.config.profiles.iter_mut().enumerate(){
                             ui.push_id(i,|ui|{
                                 egui::CollapsingHeader::new(&p.name).id_salt("profile").show(ui,|ui|{
@@ -192,7 +192,7 @@ impl eframe::App for Deck {
                                             if field(ui,catalog.get("profile_file"),&mut file){t.profile_file=if file.is_empty(){None}else{Some(PathBuf::from(file))};t.external_route_ack=false;}
                                         }
                                         if t.provider==Kind::OpenAi{
-                                            if p.mode==LaunchMode::Direct{field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
+                                            if p.mode==LaunchMode::Direct{ui.small(catalog.get("handover_hint"));field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
                                         }else{
                                             ui.small(catalog.get("provider_external_hint"));
                                             if t.provider==Kind::Ngrok{if field(ui,catalog.get("provider_name"),&mut t.provider_name){t.external_route_ack=false;}}
@@ -205,6 +205,7 @@ impl eframe::App for Deck {
                                         }
                                     }else{
                                         if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);valid_json &= json_field(ui,catalog.get("args"),&mut p.args);}
+                                        if !p.endpoint.is_empty()&&ui.button(catalog.get("add_tunnel_for_mcp")).clicked(){add_for=Some(p.id.clone());}
                                         if !p.endpoint.is_empty()&&ui.button(catalog.get("gemini_export")).clicked(){match mcp_tunnel_deck::tunnel_provider::gemini_config(p){Ok(s)=>{ctx.copy_text(s);self.message=catalog.get("gemini_copied").into();},Err(e)=>self.message=e.to_string()}}
                                         ui.hyperlink_to("Gemini CLI MCP","https://geminicli.com/docs/tools/mcp-server/");
                                     }
@@ -222,10 +223,18 @@ impl eframe::App for Deck {
                             });
                         }
                         if let Some(i)=remove{self.config.profiles.remove(i);}
+                        if let Some(id)=add_for{match tunnel::new_binding(&self.config,Some(&id)){Ok(p)=>self.config.profiles.push(p),Err(e)=>self.message=e.to_string()}}
                         if ui.button(catalog.get("add")).clicked(){self.config.profiles.push(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Profile::default()});}
-                        if ui.button(catalog.get("add_tunnel")).clicked(){let used:Vec<_>=self.config.profiles.iter().filter_map(|p|p.tunnel.as_ref().map(|t|t.health_port)).collect();if let Some(port)=(8080..=65535).find(|port|!used.contains(port)){self.config.profiles.push(Profile{id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:"Tunnel".into(),endpoint:"http://127.0.0.1:9010/mcp".into(),tunnel:Some(tunnel::Binding{health_port:port,..Default::default()}),restart:true,..Default::default()});}}
+                        if ui.button(catalog.get("add_tunnel")).clicked(){match tunnel::new_binding(&self.config,None){Ok(p)=>self.config.profiles.push(p),Err(e)=>self.message=e.to_string()}}
                         if ui.button(catalog.get("import_openai")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}
-                        for imported in &self.imports{ui.horizontal(|ui|{ui.label(&imported.name);if ui.button(catalog.get("add")).clicked(){match imported.observed(){Ok(p) if !self.config.profiles.iter().any(|v|v.id==p.id)=>self.config.profiles.push(p),Ok(_)=>{},Err(e)=>self.message=e.to_string()}}});}
+                        if !self.imports.is_empty(){
+                            ui.small(catalog.get("import_observe_hint"));
+                            if ui.button(catalog.get("import_all_observe")).clicked(){let mut n=0;let mut failures=0;for item in &self.imports{match tunnel::add_observed(&mut self.config,item){Ok(true)=>n+=1,Ok(false)=>{},Err(_)=>failures+=1}}self.message=format!("{}: {n} · {}: {failures}",catalog.get("import_added"),catalog.get("import_skipped"));}
+                        }
+                        for (index,imported) in self.imports.iter().enumerate(){ui.push_id(("import",index),|ui|{ui_design::section(ui,&imported.name,"",|ui|{
+                            ui.small(imported.endpoint.as_deref().unwrap_or("—"));ui.small(imported.health_address.as_deref().unwrap_or("—"));
+                            if ui.button(catalog.get("import_observe")).clicked(){match tunnel::add_observed(&mut self.config,imported){Ok(true)=>self.message=catalog.get("import_added").into(),Ok(false)=>self.message=catalog.get("import_exists").into(),Err(e)=>self.message=e.to_string()}}
+                        });});}
                         ui.separator();
                         if let Ok(adapters)=adapter::portable_adapters(&self.portable,&self.root){
                             for a in adapters{if !self.config.profiles.iter().any(|p|p.id==a.id){ui.horizontal(|ui|{if ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.profile(){self.config.profiles.push(p);}}if !a.setup_hint.is_empty(){ui.small(&a.setup_hint);}});}}
