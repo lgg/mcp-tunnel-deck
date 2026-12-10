@@ -43,14 +43,20 @@ pub fn prepare(profile:&Profile,settings:&ClientSettings,portable:&Path)->Result
     p.args=vec!["run".into()];
     if let Some(path)=&t.profile_file{
         if !path.is_file(){bail!("Imported tunnel profile not found");}
-        p.args.extend(["--profile-file".into(),path.to_string_lossy().to_string()]);
+        p.args.extend(["--profile-file".into(),path.to_string_lossy().to_string(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
+        let raw=std::fs::read(path)?;
+        if raw.len()>1024*1024{bail!("Imported profile too large");}
+        let config:Value=serde_yaml::from_slice(&raw)?;
+        if config.get("health").and_then(|v|v.get("unix_socket")).and_then(Value::as_str).map(|s|!s.is_empty()).unwrap_or(false){bail!("Imported profile uses a Unix health socket");}
+        let endpoint=config.get("mcp").and_then(|v|v.get("server_urls")).and_then(Value::as_sequence).and_then(|items|items.iter().find(|item|item.get("channel").and_then(Value::as_str)==Some("main"))).and_then(|item|item.get("url")).and_then(Value::as_str).or_else(||config.get("mcp").and_then(|v|v.get("server_url")).and_then(Value::as_str));
+        if endpoint!=Some(p.endpoint.as_str()){bail!("Imported profile MCP endpoint does not match the configured endpoint");}
     }else{
         crate::discovery::validate_endpoint(&p.endpoint)?;
         p.args.extend(["--mcp.server-url".into(),p.endpoint.clone(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
     }
     // Only the child receives credentials. No secret values in argv or generated files.
     for(key,id)in [("CONTROL_PLANE_TUNNEL_ID",&t.tunnel_id_secret),("CONTROL_PLANE_API_KEY",&t.api_key_secret)]{
-        if !id.is_empty(){p.env.remove(key);p.secret_env.insert(key.into(),id.clone());}
+        if !id.is_empty(){p.env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.insert(key.into(),id.clone());}
     }
     p.hide_console=true;Ok(p)
 }

@@ -39,7 +39,8 @@ impl Profile {
             _ => {}
         }
         if self.env.keys().any(|k| { let key=k.to_ascii_uppercase(); key.ends_with("_TOKEN")||key.ends_with("_API_KEY")||key.ends_with("_SECRET")||key.ends_with("_PASSWORD")||matches!(key.as_str(),"TOKEN"|"PASSWORD"|"SECRET"|"API_KEY"|"AUTHORIZATION"|"CONTROL_PLANE_TUNNEL_ID") }) { bail!("Sensitive environment variables must use secret references"); }
-        if self.env.keys().any(|k| self.secret_env.contains_key(k)) { bail!("Duplicate plain/secret environment key"); }
+        let mut names=BTreeSet::new();
+        if self.env.keys().chain(self.secret_env.keys()).any(|k|!names.insert(k.to_ascii_uppercase())) { bail!("Duplicate environment key (case insensitive)"); }
         for k in self.env.keys().chain(self.secret_env.keys()) {
             if k.is_empty() || k.contains('=') || k.contains('\0') { bail!("Invalid environment key"); }
         }
@@ -82,8 +83,12 @@ impl Config {
         let mut ids = BTreeSet::new();
         for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }
         for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
-        let mut health_ports=BTreeSet::new();
-        for p in &self.profiles { if let Some(t)=&p.tunnel { if !health_ports.insert(t.health_port) { bail!("Duplicate tunnel health port"); } } }
+        let mut health_ports=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();
+        for p in &self.profiles { if let Some(t)=&p.tunnel {
+            if !health_ports.insert(t.health_port) { bail!("Duplicate tunnel health port"); }
+            if !t.tunnel_id_secret.is_empty()&&!tunnel_ids.insert(t.tunnel_id_secret.to_ascii_lowercase()){bail!("Duplicate tunnel ID secret reference");}
+            if let Some(f)=&t.profile_file{let key=f.to_string_lossy().to_ascii_lowercase();if !profile_files.insert(key){bail!("Duplicate imported tunnel profile");}}
+        } }
         self.start_order()?;
         Ok(())
     }

@@ -20,7 +20,7 @@ enum ResultEvent{
     Gate(Gate,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
     Inspect(anyhow::Result<discovery::ServerInfo>),Doctor(anyhow::Result<String>),
     ClientCheck(anyhow::Result<updates::Release>),Version(anyhow::Result<String>),
-    ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<PathBuf>),
+    ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<(PathBuf,String)>),
 }
 pub struct Controller{pub tx:mpsc::UnboundedSender<Action>,pub snapshot:Arc<Mutex<Snapshot>>,thread:Option<std::thread::JoinHandle<()>>}
 impl Controller{
@@ -82,7 +82,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut gate_time:Option<Instant>=None;let mut gate_pending=false;let mut health_pending=false;let mut health_time:Option<Instant>=None;
     let mut generation=0_u64;
     let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
-    let mut update=UpdateView::default();let mut staged:Option<PathBuf>=None;
+    let mut update=UpdateView::default();let mut staged:Option<(PathBuf,String)>=None;
     let mut found=vec![];let mut scanning=false;let mut inspector=None;
     let mut events=EventLog::new(&portable.join("logs"));let mut previous_states=BTreeMap::new();
     loop{
@@ -107,7 +107,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     }
                     Some(Action::Scan)=>{if !scanning{scanning=true;let tx=results_tx.clone();let endpoints=config.profiles.iter().map(|p|p.endpoint.clone()).collect();tokio::spawn(async move{let _=tx.send(ResultEvent::Scan(discovery::scan(endpoints).await));});}}
                     Some(Action::Inspect(url))=>{let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::Inspect(discovery::inspect(&url).await));});}
-                    Some(Action::Doctor(id))=>{if let Some(s)=all.get(&id){let p=s.profile.clone();let tx=results_tx.clone();let root=root.clone();tokio::spawn(async move{let v=DpapiVault::new(root.join("secrets"));let _=tx.send(ResultEvent::Doctor(tunnel::doctor(&p,&v).await));});}}
+                    Some(Action::Doctor(id))=>{if !gate.permits_start(){message="IP guard blocks doctor subprocess".into();}else if let Some(s)=all.get(&id){let p=s.profile.clone();let tx=results_tx.clone();let root=root.clone();tokio::spawn(async move{let v=DpapiVault::new(root.join("secrets"));let _=tx.send(ResultEvent::Doctor(tunnel::doctor(&p,&v).await));});}}
                     Some(Action::CheckClient)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::ClientCheck(updates::latest(updates::CLIENT_REPO,None).await));});}}
                     Some(Action::CheckClientVersion)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();let path=config.tunnel_client.binary(&portable);tokio::spawn(async move{let r=match path{Ok(p)=>tunnel::version(&p).await,Err(e)=>Err(e)};let _=tx.send(ResultEvent::Version(r));});}}
                     Some(Action::InstallClient)=>{
@@ -124,7 +124,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         let _=tx.send(ResultEvent::AppStage(result));
                     });}}}
                     Some(Action::ApplyStaged)=>{
-                        if !update.busy&&idle(&all,relay_desired,&relay){if let Some(path)=&staged{match crate::replace_app::spawn_helper(&portable,path){Ok(())=>update.exit_for_update=true,Err(e)=>update.message=e.to_string()}}}
+                        if !update.busy&&idle(&all,relay_desired,&relay){if let Some((path,digest))=&staged{match crate::replace_app::spawn_helper(&portable,path,digest){Ok(())=>update.exit_for_update=true,Err(e)=>update.message=e.to_string()}}}
                         else{update.message="Stop all managed workloads before replacing the executable".into();}
                     }
                     Some(Action::ExportDiagnostics)=>{

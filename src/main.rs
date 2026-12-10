@@ -75,7 +75,7 @@ impl eframe::App for Deck {
         visuals.hyperlink_color=color;
         ctx.set_visuals(visuals);
         ctx.request_repaint_after(Duration::from_millis(700));
-        let mut save=false;
+        let mut save=false;let mut valid_json=true;
         let catalog=&self.catalog;
         egui::TopBottomPanel::top("top").show(ctx,|ui|{
             ui.add_space(5.);
@@ -136,12 +136,12 @@ impl eframe::App for Deck {
                                         let mut file=t.profile_file.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
                                         if field(ui,catalog.get("profile_file"),&mut file){t.profile_file=if file.is_empty(){None}else{Some(PathBuf::from(file))};}
                                         if p.mode==LaunchMode::Direct{field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
-                                    }else if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);json_field(ui,catalog.get("args"),&mut p.args);}
+                                    }else if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);valid_json &= json_field(ui,catalog.get("args"),&mut p.args);}
                                     if matches!(p.mode,LaunchMode::Cmd|LaunchMode::PowerShell){field(ui,catalog.get("shell_command"),&mut p.shell_command);}
                                     if p.mode!=LaunchMode::Observe{
                                         let mut cwd=p.cwd.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
                                         if field(ui,catalog.get("cwd"),&mut cwd){p.cwd=if cwd.is_empty(){None}else{Some(PathBuf::from(cwd))};}
-                                        json_field(ui,catalog.get("environment"),&mut p.env);json_field(ui,catalog.get("secret_environment"),&mut p.secret_env);
+                                        valid_json &= json_field(ui,catalog.get("environment"),&mut p.env);valid_json &= json_field(ui,catalog.get("secret_environment"),&mut p.secret_env);
                                         let mut deps=p.depends_on.join(", ");if field(ui,catalog.get("deps"),&mut deps){p.depends_on=deps.split(',').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect();}
                                         ui.checkbox(&mut p.auto_start,catalog.get("autostart"));ui.checkbox(&mut p.restart,catalog.get("restart"));ui.checkbox(&mut p.hide_console,catalog.get("hide_console"));
                                     }
@@ -255,20 +255,20 @@ impl eframe::App for Deck {
                 if !snapshot.message.is_empty(){ui.label(&snapshot.message);}if !self.message.is_empty(){ui.label(&self.message);}
             });
         });
-        if save{self.save();}
+        if save&&valid_json{self.save();}else if save{self.message="Invalid JSON — correct the profile fields before saving".into();}
         if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}
 fn mode_key(mode:&LaunchMode)->&'static str{match mode{LaunchMode::Observe=>"external",LaunchMode::Direct=>"direct",LaunchMode::Cmd=>"cmd",LaunchMode::PowerShell=>"powershell"}}
 fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{ui.label(label);ui.text_edit_singleline(value).changed()}
-fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,label:&str,value:&mut T){
+fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,label:&str,value:&mut T)->bool{
     ui.label(label);
     // Retain editing text across frames, including invalid intermediate JSON.
     let id=ui.id().with(label);
     let mut raw=ui.data_mut(|d|d.get_temp::<String>(id)).unwrap_or_else(||serde_json::to_string(value).unwrap_or_default());
     if ui.text_edit_multiline(&mut raw).changed(){if let Ok(v)=serde_json::from_str(&raw){*value=v;}ui.data_mut(|d|d.insert_temp(id,raw.clone()));}
-    if serde_json::from_str::<T>(&raw).is_err(){ui.small("Invalid JSON — last valid value retained");}
+    let valid=serde_json::from_str::<T>(&raw).is_ok();if !valid{ui.small("Invalid JSON — last valid value retained");}valid
 }
 
 #[cfg(windows)]

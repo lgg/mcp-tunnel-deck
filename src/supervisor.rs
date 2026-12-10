@@ -138,3 +138,18 @@ pub fn classify_output(s:&str)->Option<&'static str>{
     else{None}
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn backoff_bounded(){assert_eq!(retry_delay(1),Duration::from_secs(1));assert_eq!(retry_delay(u32::MAX),Duration::from_secs(30));}#[test]fn diagnostic_does_not_return_input(){assert_eq!(classify_output("invalid api key: secret"),Some("Authentication or authorization failed"));}}
+
+#[cfg(all(test,windows))]
+mod windows_tests{
+    use super::*;
+    #[tokio::test]
+    async fn gate_and_owned_process_stop(){
+        let temp=tempfile::tempdir().unwrap();let vault=crate::vault::DpapiVault::new(temp.path());
+        let profile=Profile{id:"test".into(),name:"test".into(),mode:LaunchMode::Cmd,shell_command:"ping -n 30 127.0.0.1 > nul".into(),hide_console:true,restart:true,..Default::default()};
+        let mut supervisor=Supervisor::new(profile);supervisor.request_start();
+        supervisor.tick(&Gate::Unavailable,true,false,None,&vault).await;assert_eq!(supervisor.state,State::WaitingForIp);assert!(supervisor.pid().is_none());
+        supervisor.tick(&Gate::Disabled,true,false,None,&vault).await;assert_eq!(supervisor.state,State::Running);assert!(supervisor.pid().is_some());
+        supervisor.stop().await;assert!(supervisor.pid().is_none());assert!(!supervisor.desired);
+        supervisor.tick(&Gate::Disabled,true,false,None,&vault).await;assert_eq!(supervisor.state,State::Stopped);
+    }
+}

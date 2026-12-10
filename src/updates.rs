@@ -65,7 +65,7 @@ pub fn extract_verified(archive:&Path,destination:&Path)->Result<()>{
         let mut file=zip.by_index(i)?;let rel=file.enclosed_name().context("Unsafe archive path")?;
         let rel=rel.to_path_buf();
         if rel.components().any(|c|!matches!(c,std::path::Component::Normal(_)))||rel.as_os_str().is_empty(){bail!("Unsafe archive entry");}
-        if rel.to_string_lossy().contains(':')||file.unix_mode().map(|m|m&0o170000==0o120000).unwrap_or(false){bail!("Unsupported archive entry");}
+        if rel.components().any(|c|{let s=c.as_os_str().to_string_lossy();let stem=s.split('.').next().unwrap_or("").to_ascii_uppercase();s.ends_with(['.',' '])||s.contains([':', '\\'])||matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")})||file.unix_mode().map(|m|m&0o170000==0o120000).unwrap_or(false){bail!("Unsupported archive entry");}
         if !seen.insert(rel.to_string_lossy().to_ascii_lowercase()){bail!("Duplicate archive entry");}
         let dest=staging.path().join(&rel);
         if file.is_dir(){fs::create_dir_all(&dest)?;continue;}
@@ -97,7 +97,7 @@ pub fn digest_file(path:&Path)->Result<String>{
     #[test]fn tags_strict(){assert!(parse_tag("v0.1.0").is_ok());assert!(parse_tag("../bad").is_err());assert!(parse_tag("v0.1.0-beta.1").is_err());}
 }
 
-pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<PathBuf>{
+pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(PathBuf,String)>{
     let current=semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
     if parse_tag(&release.tag_name)?<=current{bail!("Release is not newer than the running application");}
     let root=portable.join("data/staged").join(&release.tag_name);
@@ -109,5 +109,6 @@ pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<PathB
     #[cfg(windows)]cmd.creation_flags(0x08000000);
     let status=tokio::time::timeout(Duration::from_secs(15),cmd.status()).await??;
     if !status.success(){bail!("New binary failed preflight; current executable is unchanged");}
-    Ok(binary)
+    let digest=digest_file(&binary)?;
+    Ok((binary,digest))
 }

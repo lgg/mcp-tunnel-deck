@@ -1,12 +1,13 @@
 //! Windows-safe replacement uses a copy of the running executable as a short-lived helper.
 use anyhow::{bail,Context,Result};
 use std::{fs,path::{Path,PathBuf},process::{Child,Command},time::{Duration,Instant}};
-pub fn spawn_helper(portable:&Path,staged:&Path)->Result<()>{
+pub fn spawn_helper(portable:&Path,staged:&Path,expected:&str)->Result<()>{
     let root=portable.canonicalize()?;
     let staged=validate_staged(&root,staged)?;
     let current=std::env::current_exe()?.canonicalize()?;
     if current!=root.join("TunnelDeck.exe").canonicalize()?{bail!("Rename the running portable executable to TunnelDeck.exe before updating");}
     let digest=crate::updates::digest_file(&staged)?;
+    if digest!=expected{bail!("Staged executable changed since verification");}
     let helper=root.join("data").join(format!("update-helper-{}.exe",uuid::Uuid::new_v4().simple()));
     fs::copy(current,&helper)?;
     let mut cmd=Command::new(&helper);
