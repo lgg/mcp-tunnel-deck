@@ -68,6 +68,11 @@ async fn occupied(endpoint:&str)->bool{
 }
 async fn stop_relay(relay:&mut Option<RelayRuntime>){if let Some(runtime)=relay.take(){runtime.stop().await;}}
 fn idle(all:&BTreeMap<String,Supervisor>,relay_desired:bool,relay:&Option<RelayRuntime>)->bool{!relay_desired&&relay.is_none()&&!all.values().any(|s|s.desired||s.pid().is_some())}
+/// Display and startup preferences do not change managed launch identity or IP policy.
+fn display_only(previous:&Config,next:&Config)->bool{
+ let mut allowed=previous.clone();allowed.locale=next.locale.clone();allowed.dark=next.dark;allowed.widget_always_on_top=next.widget_always_on_top;allowed.close_to_tray=next.close_to_tray;allowed.start_with_windows=next.start_with_windows;
+ match (serde_json::to_value(allowed),serde_json::to_value(next)){(Ok(a),Ok(b))=>a==b,_=>false}
+}
 fn save_config(previous:&Config,next:&Config,root:&Path)->anyhow::Result<()>{
     next.validate()?;
     let changed=previous.start_with_windows!=next.start_with_windows;
@@ -108,7 +113,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let(mut health,mut tunnel_health)=(BTreeMap::new(),BTreeMap::new());
     let mut message=if defer_start{"Waiting for update verification or interruption acknowledgement".into()}else{String::new()};let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
     let mut gate_time:Option<ObservedAt>=None;let mut running_gate_time:Option<ObservedAt>=None;let mut gate_pending=false;let mut gate_epoch=0_u64;let mut health_pending=false;let mut health_time:Option<Instant>=None;
-    let mut generation=0_u64;
+    let mut generation=0_u64;let mut config_revision=0_u64;
     let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
     let mut update=UpdateView::default();let mut staged:Option<(String,PathBuf,String)>=None;
     let mut found=vec![];let mut scanning=false;let mut inspector=None;let mut inspect_epoch=0_u64;let mut docker_status=String::new();let mut docker_pending=false;let mut docker_inventory=None;let mut docker_probe=None;let mut docker_probe_busy=false;let mut docker_probe_error=String::new();let mut docker_probe_epoch=0_u64;let mut docker_probe_task:Option<tokio::task::JoinHandle<()>>=None;let mut handoff_busy=false;let mut handoff_result=None;let mut handoff_error=String::new();let mut handoff_owner=String::new();let mut runner_active:Option<String>=None;let mut runner_message=String::new();let mut runner_epoch=0_u64;let mut runner_task:Option<tokio::task::JoinHandle<()>>=None;
@@ -131,9 +136,11 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::RelayCancel(id))=>{let result=if let Some(r)=&relay{r.cancel(&id)}else{Queue::open(&db_path).and_then(|q|q.cancel(&id))};if let Err(e)=result{relay_error=e.to_string();}},
                     Some(Action::RelayResolve(id))=>{let result=if let Some(r)=&relay{r.resolve(&id)}else{Queue::open(&db_path).and_then(|q|q.resolve(&id))};if let Err(e)=result{relay_error=e.to_string();}},
                     Some(Action::Apply(next))=>{
-                        if !idle(&all,relay_desired,&relay)||update.busy||docker_probe_busy||runner_active.is_some()||doctor_task.is_some()||handoff_busy{message="Stop managed profiles and Relay before changing configuration".into();}
+                        if update.busy||startup_pending{message="Configuration is locked during update".into();}
+                        else if display_only(&config,&next){match save_config(&config,&next,&root){Ok(())=>{config=next;config_revision=config_revision.wrapping_add(1);message="Display preferences saved without stopping workloads".into();},Err(e)=>message=format!("Configuration not saved: {e}")}}
+                        else if !idle(&all,relay_desired,&relay)||docker_probe_busy||runner_active.is_some()||doctor_task.is_some()||handoff_busy{message="Stop managed profiles and Relay before changing configuration".into();}
                         else{match save_config(&config,&next,&root){
-                            Ok(())=>{config=next;generation=generation.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;running_gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
+                            Ok(())=>{config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;running_gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
                             Err(e)=>message=format!("Configuration not saved: {e}"),
                         }}
                     }
@@ -260,7 +267,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(ResultEvent::ClientCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Official client release {}",v.tag_name);update.latest_client=Some(v);},Err(e)=>update.message=e.to_string()}},
                     Some(ResultEvent::Version(r))=>{update.busy=false;match r{Ok(v)=>update.version=v,Err(e)=>update.message=e.to_string()}},
                     Some(ResultEvent::ClientInstall(r))=>{update.busy=false;match r{
-                        Ok(tag)=>{let mut next=config.clone();next.tunnel_client.managed_version=tag.clone();match save_config(&config,&next,&root){Ok(())=>{config=next;generation=generation.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();health_pending=false;gate_pending=false;health_time=None;gate_time=None;running_gate_time=None;gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};update.version=tag;update.message="Managed client installed; previous versions retained".into();},Err(e)=>update.message=e.to_string()}},
+                        Ok(tag)=>{let mut next=config.clone();next.tunnel_client.managed_version=tag.clone();match save_config(&config,&next,&root){Ok(())=>{config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();health_pending=false;gate_pending=false;health_time=None;gate_time=None;running_gate_time=None;gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};update.version=tag;update.message="Managed client installed; previous versions retained".into();},Err(e)=>update.message=e.to_string()}},
                         Err(e)=>update.message=e.to_string()
                     }},
                     Some(ResultEvent::AppCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Application release {}",v.tag_name);update.latest_app=Some(v);},Err(e)=>update.message=format!("Private release check failed: {e}")}},
@@ -301,7 +308,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
         let entries:Vec<_>=config.profiles.iter().filter_map(|p|all.get(&p.id)).map(|s|Entry{id:s.profile.id.clone(),name:s.profile.name.clone(),endpoint:s.profile.endpoint.clone(),mode:s.profile.mode.clone(),state:s.state,desired:s.desired,pid:s.pid(),reachable:reading(&health,&s.profile.id),tunnel_ready:reading(&tunnel_health,&s.profile.id),provider:s.profile.tunnel.as_ref().map(|t|t.provider),detail:s.detail.clone(),failures:s.failures}).collect();
         for e in &entries{let state=(e.state,e.pid,e.reachable,e.tunnel_ready);if previous_states.get(&e.id)!=Some(&state){previous_states.insert(e.id.clone(),state);let _=events.record(&e.id,&format!("{:?}",e.state),e.pid);}}
         let(paused,jobs)=if let Some(r)=&relay{(r.paused().unwrap_or(false),r.jobs().unwrap_or_default())}else if db_path.exists(){Queue::open(&db_path).map(|q|(q.paused().unwrap_or(false),q.list(100).unwrap_or_default())).unwrap_or_default()}else{(false,vec![])};
-        if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),events:events.recent(),doctor_busy:doctor_task.is_some(),startup_pending,config_revision:generation,saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),docker_probe:docker_probe.clone(),docker_probe_busy,docker_probe_error:docker_probe_error.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone(),runner_active:runner_active.clone(),runner_message:runner_message.clone()};}
+        if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),events:events.recent(),doctor_busy:doctor_task.is_some(),startup_pending,config_revision,saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),docker_probe:docker_probe.clone(),docker_probe_busy,docker_probe_error:docker_probe_error.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone(),runner_active:runner_active.clone(),runner_message:runner_message.clone()};}
     }
 }
 
@@ -314,4 +321,8 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 #[cfg(test)]mod gate_freshness_tests{use super::*;use std::time::SystemTime;
  #[test]fn delayed_or_sleep_aged_observation_never_grants_start(){let g=Gate::Allowed("203.0.113.1".parse().unwrap());let sample=ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()-Duration::from_secs(10)};assert_eq!(launch_gate(true,&g,Some(sample)),Gate::Unavailable);assert_eq!(launch_gate(true,&g,None),Gate::Unavailable);assert_eq!(launch_gate(true,&g,Some(ObservedAt::now())),g);assert_eq!(launch_gate(false,&g,None),Gate::Disabled);}
  #[test]fn backwards_clock_is_not_fresh(){let sample=ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()+Duration::from_secs(30)};assert!(!sample.fresh(Duration::from_secs(4)));assert_eq!((Reading{ok:true,at:sample}).fresh(),None);}
+}
+
+#[cfg(test)]mod display_settings_tests{use super::*;
+ #[test]fn display_changes_do_not_rebuild_workloads(){let c=Config::default();let mut next=c.clone();next.locale="ru".into();next.dark=false;next.widget_always_on_top=false;next.close_to_tray=false;next.start_with_windows=true;assert!(display_only(&c,&next));next.profiles[0].endpoint="http://127.0.0.1:7777/mcp".into();assert!(!display_only(&c,&next));next=c.clone();next.ip.enabled=true;assert!(!display_only(&c,&next));}
 }

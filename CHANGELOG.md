@@ -1,6 +1,9 @@
 # Changelog
 
-## v0.3.2 — lifecycle and diagnostic hardening
+## v0.3.2 — native Windows shell, lifecycle and diagnostics
+
+- Replace frozen synchronous Mini View with independent native translucent Windows widget and tray; explicit Main/Mini/Hide/Quit, DPI and position recovery, real hidden-root interaction smoke.
+- Refine black main theme, forms/navigation and Windows UI language selection; save display-only preferences without stopping workloads.
 
 - Time-limited IP authorizations with actual observation timestamps, sleep/clock-change invalidation, per-launch freshness and independent Relay dispatch checks.
 - Single-flight diagnostics fenced against config and updates, bounded diagnostic subprocess output, immediate Relay revocation on stop.

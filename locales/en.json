@@ -61,7 +61,7 @@
   "secret_value": "Secret value",
   "save_secret": "Save secret",
   "secret_saved": "Secret saved",
-  "apply_hint": "Stop managed profiles before saving changes.",
+  "apply_hint": "Operational profile changes require stopping managed workloads. Appearance can be saved separately.",
   "show_widget": "Compact view",
   "full_view": "Full view",
   "deps": "Dependency IDs (comma-separated)",
@@ -253,5 +253,6 @@
   "toggle_widget": "Toggle Mini View",
   "system_language": "System language",
   "language_hint": "The language is previewed immediately. Save to apply it to the tray and future launches.",
-  "launch_mode": "Launch mode"
+  "launch_mode": "Launch mode",
+  "appearance_save_hint": "Appearance and Windows behavior can be saved while MCP processes are running."
 }

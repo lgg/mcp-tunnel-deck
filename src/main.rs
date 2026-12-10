@@ -72,7 +72,7 @@ fn run()->anyhow::Result<()> {
     if !root.join("config.json").exists(){config.save(&root.join("config.json"))?;}
     let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
     let controller=Controller::launch(config.clone(),root.clone(),post_update.is_some()||interrupted)?;
-    let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[2]>=640.&&v[3]>=460.&&v[2]<5000.&&v[3]<5000.);
+    let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[0].abs()<30000.&&v[1].abs()<30000.&&v[2]>=640.&&v[3]>=460.&&v[2]<5000.&&v[3]<5000.);
     let mut viewport=egui::ViewportBuilder::default().with_inner_size([1120.,760.]).with_min_inner_size([640.,460.]).with_icon(egui::IconData{rgba:ui_design::icon_rgba(0),width:32,height:32});
     if let Some(v)=bounds{viewport=viewport.with_inner_size([v[2],v[3]]).with_position([v[0],v[1]]);}
     let options=eframe::NativeOptions{viewport,renderer,..Default::default()};
@@ -272,7 +272,7 @@ impl eframe::App for Deck {
                         ui_design::section(ui,catalog.get("appearance"),catalog.get("appearance_hint"),|ui|{
                             ui.horizontal_wrapped(|ui|{ui.label(catalog.get("theme"));ui.selectable_value(&mut self.config.dark,true,catalog.get("dark_theme"));ui.selectable_value(&mut self.config.dark,false,catalog.get("light_theme"));});
                             ui.label(catalog.get("language"));
-                            egui::ComboBox::from_id_salt("language").width(ui.available_width().min(340.)).selected_text(language_label(&self.config.locale,catalog)).show_ui(ui,|ui|{let mut choices=i18n::available_portable(&self.portable,&self.root);choices.sort_by_key(|s|if s=="system"{0}else if s=="ru"{1}else if s=="en"{2}else{3});for code in choices{let label=language_label(&code,catalog);ui.selectable_value(&mut self.config.locale,code,label);}});ui.small(catalog.get("language_hint"));
+                            egui::ComboBox::from_id_salt("language").width(ui.available_width().min(340.)).selected_text(language_label(&self.config.locale,catalog)).show_ui(ui,|ui|{let mut choices=i18n::available_portable(&self.portable,&self.root);choices.sort_by_key(|s|if s=="system"{0}else if s=="ru"{1}else if s=="en"{2}else{3});for code in choices{let label=language_label(&code,catalog);ui.selectable_value(&mut self.config.locale,code,label);}});ui.small(catalog.get("language_hint"));ui.small(catalog.get("appearance_save_hint"));
                         });
                         ui_design::section(ui,catalog.get("windows_behavior"),"",|ui|{
                             ui.checkbox(&mut self.config.start_with_windows,catalog.get("windows_start"));
@@ -505,7 +505,7 @@ impl eframe::App for Deck {
         });
         #[cfg(windows)]let main_view=self.shell.as_ref().map(|s|s.view()==native_shell::View::Main).unwrap_or(true);
         #[cfg(not(windows))]let main_view=true;
-        if main_view{if let Some(rect)=ctx.input(|i|if i.viewport().minimized==Some(true){None}else{i.viewport().inner_rect}){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
+        if main_view{if let Some(rect)=ctx.input(|i|if i.viewport().minimized==Some(true){None}else{i.viewport().inner_rect}){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[0].abs()<30000.&&bounds[1].abs()<30000.&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
         if let Some(frames)=self.smoke_frames.as_mut(){
             *frames+=1;
             #[cfg(windows)]{
