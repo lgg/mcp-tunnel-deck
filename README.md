@@ -40,3 +40,7 @@ Build locally: `cargo test --all-targets`, `cargo build --release`. The release 
 ## Extended first release candidate
 
 The first unpublished release candidate now adds multiple independent development sessions, explicit runner status ingestion, optional reviewed handoff providers, and Docker profile-specific local STDIO verification. See [continuity and Docker](docs/continuity-and-docker.md). Includes an explicit bounded local runner protocol. A fresh Windows verification pass is required before release.
+
+## Protocol compatibility follow-up
+
+The protocol-audit branch adds loopback legacy SSE inspection (use a URL ending in /sse), authenticated Streamable HTTP inspection through a saved profile's vault reference, and an opt-in tools-only [STDIO → HTTP adapter](docs/stdio-bridge.md). These changes are not in the currently running v0.1.0 release candidate build. The branch requires its own Windows verification. No automatic tunnel or package install is performed.
