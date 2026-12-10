@@ -12,13 +12,13 @@ pub struct UpdateView{pub latest_client:Option<updates::Release>,pub latest_app:
 pub struct Snapshot{
     pub entries:Vec<Entry>,pub gate:Gate,pub message:String,pub relay:RelayView,pub updates:UpdateView,
     pub found:Vec<discovery::Found>,pub scanning:bool,pub inspector:Option<discovery::ServerInfo>,pub events:Vec<Event>,
-    pub config_revision:u64,pub saved_config:Option<Config>,pub docker_status:String,pub docker_inventory:Option<crate::recommended::DockerInventory>,pub handoff_busy:bool,pub handoff_result:Option<String>,pub handoff_error:String,pub handoff_owner:String,
+    pub config_revision:u64,pub saved_config:Option<Config>,pub docker_status:String,pub docker_inventory:Option<crate::recommended::DockerInventory>,pub docker_probe:Option<crate::recommended::DockerProbe>,pub docker_probe_busy:bool,pub docker_probe_error:String,pub handoff_busy:bool,pub handoff_result:Option<String>,pub handoff_error:String,pub handoff_owner:String,
 }
-impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],config_revision:0,saved_config:None,docker_status:String::new(),docker_inventory:None,handoff_busy:false,handoff_result:None,handoff_error:String::new(),handoff_owner:String::new()}}}
-pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),DockerInventory,Summarize(String,crate::handoff_backend::Settings,String),Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ExportDiagnostics,Shutdown}
+impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],config_revision:0,saved_config:None,docker_status:String::new(),docker_inventory:None,docker_probe:None,docker_probe_busy:false,docker_probe_error:String::new(),handoff_busy:false,handoff_result:None,handoff_error:String::new(),handoff_owner:String::new()}}}
+pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),DockerInventory,DockerProbe(String),Summarize(String,crate::handoff_backend::Settings,String),Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ExportDiagnostics,Shutdown}
 enum ResultEvent{
     Gate(Gate,u64,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
-    Inspect(anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<crate::recommended::DockerInventory>),Summary(anyhow::Result<String>),Doctor(anyhow::Result<String>),
+    Inspect(anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<crate::recommended::DockerInventory>),DockerProbe(anyhow::Result<crate::recommended::DockerProbe>),Summary(anyhow::Result<String>),Doctor(anyhow::Result<String>),
     ClientCheck(anyhow::Result<updates::Release>),Version(anyhow::Result<String>),
     ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<(PathBuf,String)>),
 }
@@ -83,7 +83,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut generation=0_u64;
     let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
     let mut update=UpdateView::default();let mut staged:Option<(PathBuf,String)>=None;
-    let mut found=vec![];let mut scanning=false;let mut inspector=None;let mut docker_status=String::new();let mut docker_pending=false;let mut docker_inventory=None;let mut handoff_busy=false;let mut handoff_result=None;let mut handoff_error=String::new();let mut handoff_owner=String::new();
+    let mut found=vec![];let mut scanning=false;let mut inspector=None;let mut docker_status=String::new();let mut docker_pending=false;let mut docker_inventory=None;let mut docker_probe=None;let mut docker_probe_busy=false;let mut docker_probe_error=String::new();let mut handoff_busy=false;let mut handoff_result=None;let mut handoff_error=String::new();let mut handoff_owner=String::new();
     let mut events=EventLog::new(&portable.join("logs"));let mut previous_states=BTreeMap::new();
     loop{
         tokio::select!{biased;
@@ -110,6 +110,13 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::Scan)=>{if !scanning{scanning=true;let tx=results_tx.clone();let endpoints=config.profiles.iter().map(|p|p.endpoint.clone()).collect();tokio::spawn(async move{let _=tx.send(ResultEvent::Scan(discovery::scan(endpoints).await));});}}
                     Some(Action::Inspect(url))=>{inspector=None;message="Inspecting MCP endpoint…".into();let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::Inspect(discovery::inspect(&url).await));});}
                     Some(Action::DockerInventory)=>{if !docker_pending{docker_pending=true;docker_inventory=None;docker_status="Checking Docker MCP profiles…".into();let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::DockerInventory(crate::recommended::docker_inventory().await));});}},
+                    Some(Action::DockerProbe(id))=>{
+                        let known=docker_inventory.as_ref().map(|v:&crate::recommended::DockerInventory|v.profiles.iter().any(|p|p.id==id)).unwrap_or(false);
+                        let fresh= !config.ip.enabled || (gate.permits_start()&&gate_time.map(|t|t.elapsed()<=Duration::from_secs(4)).unwrap_or(false));
+                        if !known{docker_probe_error="Refresh Docker inventory and choose a known profile".into();}
+                        else if !fresh{docker_probe_error="IP guard requires a fresh allowed IP before starting Gateway".into();}
+                        else if !docker_probe_busy{docker_probe_busy=true;docker_probe=None;docker_probe_error.clear();let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::DockerProbe(crate::recommended::probe_docker_profile(&id).await));});}
+                    },
                     Some(Action::Summarize(owner,settings,input))=>{
                         if !handoff_busy{handoff_busy=true;handoff_owner=owner;handoff_result=None;handoff_error.clear();let tx=results_tx.clone();let root=root.clone();
                             tokio::spawn(async move{
@@ -157,6 +164,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("Found {} MCP endpoints",found.len());},Err(e)=>message=e.to_string(),}},
                     Some(ResultEvent::Inspect(r))=>match r{Ok(v)=>{inspector=Some(v);message="MCP handshake succeeded; tool execution not tested".into();},Err(e)=>{inspector=None;message=e.to_string();}},
                     Some(ResultEvent::DockerInventory(r))=>{docker_pending=false;match r{Ok(v)=>{docker_status=format!("{} configured profile(s); runtime not verified",v.profiles.len());docker_inventory=Some(v);},Err(e)=>{docker_status=e.to_string();docker_inventory=None;}}},
+                    Some(ResultEvent::DockerProbe(r))=>{docker_probe_busy=false;match r{Ok(v)=>docker_probe=Some(v),Err(e)=>docker_probe_error=e.to_string()}},
                     Some(ResultEvent::Summary(r))=>{handoff_busy=false;match r{Ok(v)=>handoff_result=Some(v),Err(e)=>handoff_error=e.to_string()}},
                     Some(ResultEvent::Doctor(r))=>message=r.unwrap_or_else(|e|format!("Doctor failed: {e}")),
                     Some(ResultEvent::ClientCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Official client release {}",v.tag_name);update.latest_client=Some(v);},Err(e)=>update.message=e.to_string()}},
@@ -201,6 +209,6 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
         let entries:Vec<_>=config.profiles.iter().filter_map(|p|all.get(&p.id)).map(|s|Entry{id:s.profile.id.clone(),name:s.profile.name.clone(),endpoint:s.profile.endpoint.clone(),mode:s.profile.mode.clone(),state:s.state,desired:s.desired,pid:s.pid(),reachable:health.get(&s.profile.id).copied(),tunnel_ready:tunnel_health.get(&s.profile.id).copied(),detail:s.detail.clone(),failures:s.failures}).collect();
         for e in &entries{let state=(e.state,e.pid,e.reachable,e.tunnel_ready);if previous_states.get(&e.id)!=Some(&state){previous_states.insert(e.id.clone(),state);let _=events.record(&e.id,&format!("{:?}",e.state),e.pid);}}
         let(paused,jobs)=if let Some(r)=&relay{(r.paused().unwrap_or(false),r.jobs().unwrap_or_default())}else if db_path.exists(){Queue::open(&db_path).map(|q|(q.paused().unwrap_or(false),q.list(100).unwrap_or_default())).unwrap_or_default()}else{(false,vec![])};
-        if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),events:events.recent(),config_revision:generation,saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone()};}
+        if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),events:events.recent(),config_revision:generation,saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),docker_probe:docker_probe.clone(),docker_probe_busy,docker_probe_error:docker_probe_error.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone()};}
     }
 }

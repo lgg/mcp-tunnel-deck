@@ -63,11 +63,15 @@ impl DockerInventory{
  pub fn contains(&self,server:&str)->bool{self.profiles.iter().any(|p|p.servers.iter().any(|s|s.name.as_deref()==Some(server)))}
 }
 fn safe_identifier(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
+fn docker_binary()->Result<PathBuf>{
+ use anyhow::Context;
+ let path=std::env::var_os("PATH").context("PATH unavailable")?;
+ std::env::split_paths(&path).filter(|p|p.is_absolute()).map(|p|p.join(if cfg!(windows){"docker.exe"}else{"docker"})).find(|p|p.is_file()).context("Docker CLI not detected on PATH")
+}
 pub async fn docker_inventory()->Result<DockerInventory>{
  use tokio::io::AsyncReadExt;
  use anyhow::Context;
- let path=std::env::var_os("PATH").context("PATH unavailable")?;
- let exe=std::env::split_paths(&path).filter(|p|p.is_absolute()).map(|p|p.join(if cfg!(windows){"docker.exe"}else{"docker"})).find(|p|p.is_file()).context("Docker CLI not detected on PATH")?;
+ let exe=docker_binary()?;
  let mut cmd=tokio::process::Command::new(exe);
  cmd.args(["mcp","profile","list","--format","json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
  #[cfg(windows)]cmd.creation_flags(0x08000000);
@@ -87,4 +91,31 @@ pub async fn docker_inventory()->Result<DockerInventory>{
   let result=DockerInventory::parse(input).unwrap();assert!(result.contains("dockerhub"));assert_eq!(result.profiles[0].servers[1].name,None);assert!(!format!("{result:?}").contains("secret"));assert!(!format!("{result:?}").contains("private.example"));
  }
  #[test]fn malformed_is_not_empty_success(){assert!(DockerInventory::parse(br#"{"unexpected":[]}"#).is_err());assert!(DockerInventory::parse(br#"[{"id":"dev","servers":null}]"#).is_err());}
+}
+
+#[derive(Clone,Debug)]
+pub struct DockerProbe{pub profile:String,pub server:String,pub tools:Vec<String>}
+/// Explicit opt-in local STDIO session. It may start Docker containers belonging to the selected profile.
+/// No tunnel, no arbitrary tool call, no automatic retry.
+pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
+ use anyhow::Context;
+ use rmcp::{ServiceExt,model::ClientInfo,transport::TokioChildProcess};
+ use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
+ if !safe_identifier(id)||id.starts_with('-'){bail!("Invalid Docker profile ID");}
+ let exe=docker_binary()?;
+ let mut cmd=tokio::process::Command::new(exe);
+ cmd.args(["mcp","gateway","run","--profile",id]).kill_on_drop(true);
+ let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
+ #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
+ #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
+ let id=id.to_owned();
+ tokio::time::timeout(std::time::Duration::from_secs(30),async{
+   let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Could not launch local Docker Gateway")?;
+   let client=ClientInfo::default().serve(transport).await.map_err(|_|anyhow::anyhow!("Docker Gateway MCP initialize failed"))?;
+   let name=client.peer_info().map(|p|p.server_info.name.chars().take(128).collect::<String>()).unwrap_or_default();
+   let result=client.list_tools(Default::default()).await.map_err(|_|anyhow::anyhow!("Docker Gateway tools/list failed"));
+   let _=tokio::time::timeout(std::time::Duration::from_secs(5),client.cancel()).await;
+   let tools=result?.tools.iter().take(200).map(|t|t.name.chars().take(128).collect()).collect();
+   Ok(DockerProbe{profile:id,server:name,tools})
+ }).await.map_err(|_|anyhow::anyhow!("Docker Gateway did not respond within 30 seconds; inspect Docker Desktop and authentication"))?
 }

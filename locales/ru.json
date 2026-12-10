@@ -177,5 +177,9 @@
   "runner_report": "Статус внешнего runner",
   "runner_report_hint": "Чтение актуального runner-status.json выбранной сессии. Отчёт не запускает и не подтверждает действия.",
   "runner_report_read": "Прочитать файл состояния",
-  "runner_report_stale": "Отчёт устарел — обновите"
+  "runner_report_stale": "Отчёт устарел — обновите",
+  "docker_probe": "Проверить локальное STDIO",
+  "docker_probe_warn": "Запустит выбранный Docker Gateway и может запустить его контейнеры. Туннель не создаётся; только initialize и tools/list.",
+  "docker_probe_confirm": "Подтвердить локальную проверку",
+  "docker_probe_ok": "Соединение с Gateway и первая страница списка инструментов доступны; отдельные инструменты и авторизация не проверены."
 }

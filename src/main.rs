@@ -41,7 +41,7 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -52,7 +52,7 @@ impl Deck {
         let exit=Arc::new(AtomicBool::new(false));
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,backend:Default::default(),summary_preview:None,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,backend:Default::default(),summary_preview:None,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -290,7 +290,14 @@ impl eframe::App for Deck {
                                 ui.small(format!("{} · {}",rec.category,rec.transport));
                                 ui.horizontal_wrapped(|ui|{ui.hyperlink_to(catalog.get("official_install"),&rec.install);ui.hyperlink_to("GitHub",&rec.source);ui.hyperlink_to(catalog.get("releases"),&rec.releases);if cfg!(windows)&&!rec.windows_download.is_empty(){ui.hyperlink_to(catalog.get("download_windows"),&rec.windows_download);}});
                                 ui.label(rec.platform_hint());ui.small(&rec.hint);
-                                if rec.transport=="gateway"{if ui.button(catalog.get("docker_inventory")).clicked(){let _=self.controller.tx.send(Action::DockerInventory);}if !snapshot.docker_status.is_empty(){ui.small(&snapshot.docker_status);}if let Some(inv)=&snapshot.docker_inventory{if rec.id=="docker-hub"{ui.small(catalog.get(if inv.contains("dockerhub"){"docker_configured"}else{"docker_not_detected"}));}else{for profile in &inv.profiles{ui.collapsing(&profile.id,|ui|{for server in &profile.servers{ui.small(format!("{} · {}",server.name.as_deref().unwrap_or(catalog.get("unknown_server")),&server.kind));}});}}}}
+                                if rec.transport=="gateway"{if ui.button(catalog.get("docker_inventory")).clicked(){let _=self.controller.tx.send(Action::DockerInventory);}if !snapshot.docker_status.is_empty(){ui.small(&snapshot.docker_status);}if let Some(inv)=&snapshot.docker_inventory{if rec.id=="docker-hub"{ui.small(catalog.get(if inv.contains("dockerhub"){"docker_configured"}else{"docker_not_detected"}));}else{for profile in &inv.profiles{ui.collapsing(&profile.id,|ui|{for server in &profile.servers{ui.small(format!("{} · {}",server.name.as_deref().unwrap_or(catalog.get("unknown_server")),&server.kind));}if ui.add_enabled(!snapshot.docker_probe_busy,egui::Button::new(catalog.get("docker_probe"))).clicked(){self.docker_confirm=Some(profile.id.clone());}});}}}}
+                                if rec.id=="docker-gateway"{
+                                    let mut execute=false;let mut cancel=false;
+                                    if let Some(id)=&self.docker_confirm{ui.group(|ui|{ui.strong(id);ui.small(catalog.get("docker_probe_warn"));ui.horizontal(|ui|{if ui.add_enabled(!snapshot.docker_probe_busy,egui::Button::new(catalog.get("docker_probe_confirm"))).clicked(){execute=true;}if ui.button(catalog.get("cancel")).clicked(){cancel=true;}});});}
+                                    if execute{if let Some(id)=self.docker_confirm.take(){let _=self.controller.tx.send(Action::DockerProbe(id));}}else if cancel{self.docker_confirm=None;}
+                                    if snapshot.docker_probe_busy{ui.spinner();}if !snapshot.docker_probe_error.is_empty(){ui.small(&snapshot.docker_probe_error);}
+                                    if let Some(probe)=&snapshot.docker_probe{ui.group(|ui|{ui.strong(format!("{} · {}",probe.profile,probe.server));ui.small(catalog.get("docker_probe_ok"));ui.collapsing(catalog.get("tools"),|ui|{for tool in &probe.tools{ui.small(tool);}});});}
+                                }
                                 if !rec.prerequisites.is_empty(){
                                     ui.horizontal_wrapped(|ui|{for p in &rec.prerequisites{ui.small(format!("{}: {}",p,catalog.get(if recommended::prerequisite_on_path(p){"path_found"}else{"path_missing"})));}});
                                 }

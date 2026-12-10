@@ -177,5 +177,9 @@
   "runner_report": "External runner status",
   "runner_report_hint": "Read a fresh, explicit runner-status.json for this session. Reports are advisory and never execute or approve an action.",
   "runner_report_read": "Read status file",
-  "runner_report_stale": "Report expired; refresh before using"
+  "runner_report_stale": "Report expired; refresh before using",
+  "docker_probe": "Test local STDIO handshake",
+  "docker_probe_warn": "Starts the selected Docker Gateway profile and may start its containers. No tunnel is created; only initialize and tools/list are requested.",
+  "docker_probe_confirm": "Confirm local probe",
+  "docker_probe_ok": "Gateway handshake and first tool-list page succeeded; individual tools and authorization are not tested."
 }
