@@ -2,7 +2,7 @@
 use eframe::egui;
 use mcp_tunnel_deck::{adapter,config::{Config,LaunchMode,Profile},controller::{Action,Controller},gate::Gate,i18n::Catalog,supervisor::State,vault::{DpapiVault,SecretProvider}};
 use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,Ordering}}};
-use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint,handoff_backend};
+use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint,handoff_backend,sessions};
 use zeroize::Zeroizing;
 
 fn main()->anyhow::Result<()> {
@@ -41,7 +41,7 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -51,8 +51,8 @@ impl Deck {
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         let exit=Arc::new(AtomicBool::new(false));
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
-        let checkpoint=checkpoint::Checkpoint::load(&root.join("checkpoint.json")).unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,backend:Default::default(),summary_preview:None,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
+        let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,backend:Default::default(),summary_preview:None,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -228,6 +228,18 @@ impl eframe::App for Deck {
                     }
                     Page::Sessions=>{
                         ui.heading(catalog.get("sessions"));ui.small(catalog.get("session_intro"));
+                        let store=sessions::SessionStore::new(&self.root);
+                        let mut load_id=None;let mut create=false;
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.button(catalog.get("session_new")).clicked(){create=true;}
+                            if ui.button(catalog.get("refresh")).clicked(){match store.list(){Ok(v)=>self.session_list=v,Err(e)=>self.message=e.to_string()}}
+                        });
+                        for (id,name) in &self.session_list{
+                            ui.horizontal_wrapped(|ui|{ui.label(name);if id==&self.session_id{ui.small(catalog.get("session_selected"));}else if ui.button(catalog.get("session_load")).clicked(){load_id=Some(id.clone());}});
+                        }
+                        if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.summary_preview=None;self.runner_report=None;}
+                        else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.summary_preview=None;self.runner_report=None;},Err(e)=>self.message=e.to_string()}}
+                        ui.small(format!("ID: {}",self.session_id));
                         let cp=&mut self.checkpoint;
                         field(ui,catalog.get("session_project"),&mut cp.project);
                         field(ui,catalog.get("session_branch"),&mut cp.branch);
@@ -236,9 +248,13 @@ impl eframe::App for Deck {
                         egui::ComboBox::from_id_salt("session_status").selected_text(catalog.get(cp.outcome.key())).show_ui(ui,|ui|{for outcome in checkpoint::Outcome::ALL{ui.selectable_value(&mut cp.outcome,outcome,catalog.get(outcome.key()));}});
                         ui.label(format!("{}: {:?}",catalog.get("session_decision"),cp.decision()));
                         ui.horizontal_wrapped(|ui|{
-                            if ui.button(catalog.get("save")).clicked(){self.message=match cp.save(&self.root.join("checkpoint.json")){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
-                            if ui.button(catalog.get("session_export")).clicked(){self.message=match cp.handoff().and_then(|s|mcp_tunnel_deck::config::atomic_write(&self.root.join("handoff.md"),s.as_bytes())){Ok(())=>format!("{}: {}",catalog.get("session_export"),self.root.join("handoff.md").display()),Err(e)=>e.to_string()};}
+                            if ui.button(catalog.get("save")).clicked(){self.message=match store.save(&self.session_id,cp){Ok(())=>{self.session_list=store.list().unwrap_or_default();catalog.get("session_saved").into()},Err(e)=>e.to_string()};}
+                            if ui.button(catalog.get("session_export")).clicked(){self.message=match store.handoff(&self.session_id,cp){Ok(path)=>format!("{}: {}",catalog.get("session_export"),path.display()),Err(e)=>e.to_string()};}
                         });
+                        ui.separator();ui.heading(catalog.get("runner_report"));
+                        ui.small(catalog.get("runner_report_hint"));
+                        if ui.button(catalog.get("runner_report_read")).clicked(){match store.report(&self.session_id){Ok(report)=>self.runner_report=Some(report),Err(e)=>{self.runner_report=None;self.message=e.to_string();}}}
+                        if let Some(report)=&self.runner_report{if report.validate(&self.session_id,mcp_tunnel_deck::relay::now()).is_ok(){ui.label(format!("{} · #{} · {:?}",catalog.get(report.outcome.key()),report.sequence,report.proposed_decision(cp)));}else{ui.small(catalog.get("runner_report_stale"));}}
                         ui.separator();ui.heading(catalog.get("handoff_backend"));
                         egui::ComboBox::from_id_salt("handoff_backend").selected_text(catalog.get(self.backend.provider.key())).show_ui(ui,|ui|{for p in handoff_backend::Provider::ALL{ui.selectable_value(&mut self.backend.provider,p,catalog.get(p.key()));}});
                         if self.backend.provider!=handoff_backend::Provider::Script{
@@ -257,9 +273,9 @@ impl eframe::App for Deck {
                                 ui.horizontal(|ui|{if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("backend_send"))).clicked(){send=true;}if ui.button(catalog.get("cancel")).clicked(){discard=true;}});
                             });
                         }
-                        if send{if let Some((settings,input))=self.summary_preview.take(){let _=self.controller.tx.send(Action::Summarize(settings,input));}}else if discard{self.summary_preview=None;}
-                        if snapshot.handoff_busy{ui.spinner();}if !snapshot.handoff_error.is_empty(){ui.label(&snapshot.handoff_error);}
-                        if let Some(result)=&snapshot.handoff_result{ui.group(|ui|{ui.strong(catalog.get("backend_draft"));ui.label(result);if ui.button(catalog.get("backend_copy")).clicked(){ctx.copy_text(result.clone());}});}
+                        if send{if let Some((settings,input))=self.summary_preview.take(){let _=self.controller.tx.send(Action::Summarize(self.session_id.clone(),settings,input));}}else if discard{self.summary_preview=None;}
+                        if snapshot.handoff_busy{ui.spinner();}if snapshot.handoff_owner==self.session_id&&!snapshot.handoff_error.is_empty(){ui.label(&snapshot.handoff_error);}
+                        if let Some(result)=snapshot.handoff_result.as_ref().filter(|_|snapshot.handoff_owner==self.session_id){ui.group(|ui|{ui.strong(catalog.get("backend_draft"));ui.label(result);if ui.button(catalog.get("backend_copy")).clicked(){ctx.copy_text(result.clone());}});}
                     }
                     Page::Recommended=>{
                         ui.heading(catalog.get("recommended"));

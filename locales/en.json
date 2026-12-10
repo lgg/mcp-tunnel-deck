@@ -170,5 +170,12 @@
   "backend_review": "Review all content below before sending. Remove confidential data.",
   "backend_send": "Confirm and process",
   "backend_draft": "Draft handoff — review before use",
-  "backend_copy": "Copy draft"
+  "backend_copy": "Copy draft",
+  "session_new": "New session (discard unsaved edits)",
+  "session_load": "Load (discard unsaved edits)",
+  "session_selected": "Selected",
+  "runner_report": "External runner status",
+  "runner_report_hint": "Read a fresh, explicit runner-status.json for this session. Reports are advisory and never execute or approve an action.",
+  "runner_report_read": "Read status file",
+  "runner_report_stale": "Report expired; refresh before using"
 }
