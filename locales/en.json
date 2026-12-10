@@ -193,5 +193,12 @@
   "probe_auth": "Bearer probe vault reference (optional)",
   "inspect_saved": "Inspect saved profile",
   "runner_save": "Save runner settings",
-  "rec_extensions": "Add user-authored JSON entries under data/catalog; refresh to load. No automatic installation."
+  "rec_extensions": "Add user-authored JSON entries under data/catalog; refresh to load. No automatic installation.",
+  "codex_hint": "Configure a single explicitly reviewed CLI turn. Existing thread UUID or deliberately new task; no automatic retry. Uses Codex authentication and sandbox permissions.",
+  "codex_executable": "Absolute Codex executable",
+  "codex_thread": "Thread UUID or new",
+  "codex_saved": "Use recorded thread",
+  "codex_no_thread": "No recorded Codex thread",
+  "codex_new": "Prepare new thread",
+  "codex_configure": "Fill runner settings (does not start)"
 }

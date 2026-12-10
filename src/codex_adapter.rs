@@ -1,6 +1,6 @@
 //! Opt-in Codex CLI turn adapter for the existing bounded local runner.
 use anyhow::{bail,Context,Result};
-use serde::Serialize;
+use serde::{Serialize,Deserialize};
 use serde_json::Value;
 use std::{path::{Path,PathBuf},process::Stdio};
 use tokio::io::{AsyncReadExt,AsyncWriteExt};
@@ -32,6 +32,22 @@ impl Events{
 }
 #[derive(Serialize)]
 struct Report<'a>{schema:u32,session_id:&'a str,attempt_id:&'a str,outcome:Outcome,retry_safe:bool}
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadRecord{schema:u32,thread_id:String,outcome:Outcome}
+fn save_thread(dir:&Path,id:&str,outcome:Outcome)->Result<()>{
+ let path=dir.join("codex-thread.json");
+ if path.exists()&&!crate::sessions::plain_file(&path){bail!("Invalid Codex thread record");}
+ crate::config::atomic_write(&path,&serde_json::to_vec_pretty(&ThreadRecord{schema:1,thread_id:id.to_owned(),outcome})?)
+}
+pub fn load_thread(root:&Path,session:&str)->Result<Option<String>>{
+ let path=crate::sessions::SessionStore::new(root).directory(session)?.join("codex-thread.json");
+ if !path.exists(){return Ok(None);}
+ if !crate::sessions::plain_file(&path)||std::fs::metadata(&path)?.len()>4096{bail!("Invalid Codex thread record");}
+ let record:ThreadRecord=serde_json::from_slice(&std::fs::read(path)?)?;
+ if record.schema!=1||uuid::Uuid::parse_str(&record.thread_id).map(|id|id.to_string()!=record.thread_id).unwrap_or(true){bail!("Invalid Codex thread record");}
+ Ok(Some(record.thread_id))
+}
 pub async fn run(exe:&Path,mode:&str)->Result<()>{
  if !exe.is_absolute()||!exe.is_file(){bail!("Select the installed Codex executable by absolute path");}
  #[cfg(windows)]if !exe.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe")){bail!("Codex adapter requires a native EXE");}
@@ -43,6 +59,7 @@ pub async fn run(exe:&Path,mode:&str)->Result<()>{
  let checkpoint=PathBuf::from(std::env::var_os("TUNNELDECK_CHECKPOINT").context("Missing runner checkpoint")?);
  let result=PathBuf::from(std::env::var_os("TUNNELDECK_RESULT").context("Missing runner result path")?);
  if !checkpoint.is_absolute()||checkpoint.file_name().and_then(|s|s.to_str())!=Some("checkpoint.json")||checkpoint.parent()!=result.parent()||result.file_name().and_then(|s|s.to_str())!=Some(format!("runner-result-{attempt}.json").as_str())||!crate::sessions::plain_file(&checkpoint)||result.exists(){bail!("Invalid runner protocol paths");}
+ let dir=checkpoint.parent().context("Missing checkpoint directory")?;
  let prompt=Checkpoint::load(&checkpoint)?.handoff()?;
  crate::handoff_backend::validate_input(&prompt)?;
  let mut cmd=tokio::process::Command::new(exe);
@@ -56,12 +73,13 @@ pub async fn run(exe:&Path,mode:&str)->Result<()>{
  let mut stdin=child.stdin.take().context("Codex stdin unavailable")?;
  let input=tokio::spawn(async move{stdin.write_all(prompt.as_bytes()).await?;stdin.shutdown().await});
  let mut output=child.stdout.take().context("Codex stdout unavailable")?;
- let mut events=Events::default();let mut buf=[0u8;8192];let mut line=Vec::new();let mut too_long=false;
+ let mut events=Events::default();let mut buf=[0u8;8192];let mut line=Vec::new();let mut too_long=false;let mut recorded=false;
  loop{
   let n=output.read(&mut buf).await?;if n==0{break;}
   for &byte in &buf[..n]{
    if byte==b'\n'{
     if too_long{events.invalid=true;}else{events.line(&line);}
+    if !recorded&&!events.invalid{if let Some(id)=events.thread.as_ref().filter(|id|expected.as_ref().map(|e|e==*id).unwrap_or(true)){save_thread(dir,id,Outcome::Uncertain)?;recorded=true;}}
     line.clear();too_long=false;
    }else if !too_long{
     if line.len()>=1024*1024{line.clear();too_long=true;}else{line.push(byte);}
@@ -73,10 +91,7 @@ pub async fn run(exe:&Path,mode:&str)->Result<()>{
  // Report only a completed CLI turn, not completion of the repository objective.
  // No automatic retries: errors can follow tool side effects or usage exhaustion.
  let outcome=events.outcome(success,expected.as_deref());
- let dir=checkpoint.parent().context("Missing checkpoint directory")?;
- if let Some(id)=events.thread.as_ref().filter(|id|expected.as_ref().map(|e|e==*id).unwrap_or(true)){
-  crate::config::atomic_write(&dir.join("codex-thread.json"),&serde_json::to_vec_pretty(&serde_json::json!({"schema":1,"thread_id":id,"outcome":outcome}))?)?;
- }
+ if let Some(id)=events.thread.as_ref().filter(|id|expected.as_ref().map(|e|e==*id).unwrap_or(true)){save_thread(dir,id,outcome)?;}
  crate::config::atomic_write(&result,&serde_json::to_vec_pretty(&Report{schema:1,session_id:&session,attempt_id:&attempt,outcome,retry_safe:false})?)?;
  if outcome!=Outcome::Completed{bail!("Codex turn not confirmed; inspect provider status and workspace before continuing");}
  Ok(())

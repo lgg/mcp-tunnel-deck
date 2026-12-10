@@ -73,7 +73,7 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,smoke_frames:Option<u32>,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,smoke_frames:Option<u32>,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -85,7 +85,7 @@ impl Deck {
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -270,8 +270,8 @@ impl eframe::App for Deck {
                         for (id,name) in &self.session_list{
                             ui.horizontal_wrapped(|ui|{ui.label(name);if id==&self.session_id{ui.small(catalog.get("session_selected"));}else if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("session_load"))).clicked(){load_id=Some(id.clone());}});
                         }
-                        if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.runner_settings=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;}
-                        else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.runner_settings=match runner::Settings::load(&self.root,&self.session_id){Ok(v)=>v,Err(e)=>{self.message=e.to_string();Default::default()}};self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;},Err(e)=>self.message=e.to_string()}}
+                        if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.runner_settings=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();}
+                        else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.runner_settings=match runner::Settings::load(&self.root,&self.session_id){Ok(v)=>v,Err(e)=>{self.message=e.to_string();Default::default()}};self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();},Err(e)=>self.message=e.to_string()}}
                         ui.small(format!("ID: {}",self.session_id));
                         let cp=&mut self.checkpoint;
                         field(ui,catalog.get("session_project"),&mut cp.project);
@@ -290,6 +290,20 @@ impl eframe::App for Deck {
                         if let Some(report)=&self.runner_report{if report.validate(&self.session_id,mcp_tunnel_deck::relay::now()).is_ok(){ui.label(format!("{} · #{} · {:?}",catalog.get(report.outcome.key()),report.sequence,report.proposed_decision(cp)));}else{ui.small(catalog.get("runner_report_stale"));}}
                         ui.separator();ui.heading(catalog.get("local_runner"));
                         ui.small(catalog.get("local_runner_hint"));
+                        ui.collapsing("Codex CLI",|ui|{
+                            ui.small(catalog.get("codex_hint"));
+                            field(ui,catalog.get("codex_executable"),&mut self.codex_exe);
+                            field(ui,catalog.get("codex_thread"),&mut self.codex_thread);
+                            ui.horizontal_wrapped(|ui|{
+                                if ui.button(catalog.get("codex_saved")).clicked(){match mcp_tunnel_deck::codex_adapter::load_thread(&self.root,&self.session_id){Ok(Some(id))=>self.codex_thread=id,Ok(None)=>self.message=catalog.get("codex_no_thread").into(),Err(e)=>self.message=e.to_string()}}
+                                if ui.button(catalog.get("codex_new")).clicked(){self.codex_thread="new".into();}
+                            });
+                            let valid_mode=self.codex_thread=="new"||uuid::Uuid::parse_str(&self.codex_thread).is_ok();
+                            let path=PathBuf::from(&self.codex_exe);
+                            if ui.add_enabled(snapshot.runner_active.is_none()&&valid_mode&&path.is_absolute()&&path.is_file(),egui::Button::new(catalog.get("codex_configure"))).clicked(){
+                                match std::env::current_exe(){Ok(exe)=>{self.runner_settings.executable=exe;self.runner_settings.args=vec!["--codex-runner".into(),self.codex_exe.clone(),self.codex_thread.clone()];self.runner_settings.retry_limit=0;self.runner_confirm=false;},Err(e)=>self.message=e.to_string()}
+                            }
+                        });
                         let mut exe=self.runner_settings.executable.to_string_lossy().to_string();if field(ui,catalog.get("executable"),&mut exe){self.runner_settings.executable=PathBuf::from(exe);self.runner_confirm=false;}
                         let mut cwd=self.runner_settings.cwd.to_string_lossy().to_string();if field(ui,catalog.get("cwd"),&mut cwd){self.runner_settings.cwd=PathBuf::from(cwd);self.runner_confirm=false;}
                         let before_args=self.runner_settings.args.clone();let args_valid=ui.push_id(&self.session_id,|ui|json_field(ui,catalog.get("args"),&mut self.runner_settings.args)).inner;if before_args!=self.runner_settings.args{self.runner_confirm=false;}
