@@ -38,7 +38,7 @@ pub fn mark_uncertain(root:&Path,id:&str)->Result<()>{
  if let Some(mut s)=state(root,id)?{if s.uncertain(){s.status="uncertain".into();s.at=crate::relay::now();save(root,&s)?;}}Ok(())
 }
 pub fn acknowledge(root:&Path,id:&str)->Result<()>{
- let mut s=state(root,id)?.context("No runner state")?;if !s.uncertain(){bail!("No uncertain state to acknowledge");}
+ let mut s=state(root,id)?.context("No runner state")?;if !s.uncertain()&&!matches!(s.status.as_str(),"quota_limited"|"approval_required"|"context_full"){bail!("No blocked or uncertain state to acknowledge");}
  s.status="acknowledged".into();s.at=crate::relay::now();save(root,&s)
 }
 fn disposition(report:Option<ResultReport>,id:&str,attempt_id:&str,exit_success:bool)->(&'static str,bool){
@@ -64,10 +64,10 @@ pub async fn run(root:PathBuf,id:String,settings:Settings,policy:IpPolicy)->Resu
   let nonce=uuid::Uuid::new_v4().simple().to_string();
   let mut current=RunState::new(&id,&nonce,attempt,"waiting_ip");save(&root,&current)?;
   loop{
-   let gate=policy.check(&HttpsIpProvider::new(policy.lookup_url.clone())).await;
+   let gate=match tokio::time::timeout_at(deadline,policy.check(&HttpsIpProvider::new(policy.lookup_url.clone()))).await{Ok(g)=>g,Err(_)=>{current.status="blocked_ip".into();save(&root,&current)?;return Ok(current);}};
    if gate.permits_start(){break;}
    if tokio::time::Instant::now()>=deadline{current.status="blocked_ip".into();current.at=crate::relay::now();save(&root,&current)?;return Ok(current);}
-   tokio::time::sleep(Duration::from_secs(3)).await;
+   tokio::time::sleep_until((tokio::time::Instant::now()+Duration::from_secs(3)).min(deadline)).await;
   }
   let remaining=deadline.saturating_duration_since(tokio::time::Instant::now());
   if remaining.is_zero(){current.status="budget_exhausted".into();save(&root,&current)?;return Ok(current);}
@@ -85,7 +85,7 @@ pub async fn run(root:PathBuf,id:String,settings:Settings,policy:IpPolicy)->Resu
   let exit=tokio::time::timeout(remaining,Box::into_pin(child.wait())).await;
   let success=match exit{Ok(Ok(s))=>s.success(),_=>{let _=child.start_kill();let _=tokio::time::timeout(Duration::from_secs(5),Box::into_pin(child.wait())).await;current.status="uncertain".into();save(&root,&current)?;return Ok(current);}};
   drop(child);
-  let report=std::fs::metadata(&result_path).ok().filter(|m|m.is_file()&&m.len()<=4096).and_then(|_|std::fs::read(&result_path).ok()).and_then(|bytes|serde_json::from_slice::<ResultReport>(&bytes).ok());
+  let report=std::fs::symlink_metadata(&result_path).ok().filter(|m|m.file_type().is_file()&&!m.file_type().is_symlink()&&m.len()<=4096).and_then(|_|std::fs::read(&result_path).ok()).and_then(|bytes|serde_json::from_slice::<ResultReport>(&bytes).ok());
   let (status,retry)=disposition(report,&id,&nonce,success);current.status=status.into();current.at=crate::relay::now();save(&root,&current)?;
   if !retry||attempt>=settings.retry_limit{return Ok(current);}
   let delay=Duration::from_secs(30_u64.saturating_mul(1_u64<<attempt.min(5)));

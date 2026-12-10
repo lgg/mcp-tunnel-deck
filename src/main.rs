@@ -5,7 +5,22 @@ use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,
 use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint,handoff_backend,sessions,runner};
 use zeroize::Zeroizing;
 
-fn main()->anyhow::Result<()> {
+fn main(){
+    if let Err(error)=run(){
+        let text=format!("{error:#}");
+        eprintln!("{text}");
+        let args:Vec<_>=std::env::args_os().skip(1).collect();
+        let smoke=args.iter().any(|a|a=="--smoke-gui"||a=="--self-check"||a=="--apply-update");
+        if let Ok(exe)=std::env::current_exe(){if let Some(dir)=exe.parent(){let path=dir.join("startup-error.txt");let safe=if text.starts_with("GUI failed:"){text.chars().take(2000).collect::<String>()}else{"Startup failed before GUI initialization. Check portable directory permissions, existing instance and configuration.".into()};let _=fs::write(path,safe);}}
+        #[cfg(windows)]if !smoke{
+            let message:Vec<u16>="TunnelDeck could not start. Check startup-error.txt beside the executable. Try --renderer glow if DirectX is unavailable.".encode_utf16().chain(Some(0)).collect();
+            let title:Vec<u16>="TunnelDeck".encode_utf16().chain(Some(0)).collect();
+            unsafe{windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),message.as_ptr(),title.as_ptr(),windows_sys::Win32::UI::WindowsAndMessaging::MB_OK|windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR);}
+        }
+        std::process::exit(1);
+    }
+}
+fn run()->anyhow::Result<()> {
     let args:Vec<_>=std::env::args_os().skip(1).collect();
     if args.first().and_then(|s|s.to_str())==Some("--self-check"){
         Config::default().validate()?;
@@ -20,6 +35,8 @@ fn main()->anyhow::Result<()> {
     }
     let post_update=if args.first().and_then(|s|s.to_str())==Some("--post-update"){args.get(1).and_then(|s|s.to_str()).map(str::to_owned)}else{None};
     let autostart=args.first().and_then(|s|s.to_str())==Some("--autostart");
+    let smoke=args.iter().any(|a|a=="--smoke-gui");
+    let renderer=args.windows(2).find(|a|a[0]=="--renderer").and_then(|a|a[1].to_str()).unwrap_or("wgpu").parse::<eframe::Renderer>().map_err(anyhow::Error::msg)?;
     let portable=std::env::current_exe()?.parent().ok_or_else(||anyhow::anyhow!("No executable directory"))?.to_path_buf();
     let root=portable.join("data");
     fs::create_dir_all(&root)?;
@@ -27,13 +44,14 @@ fn main()->anyhow::Result<()> {
     if fs2::FileExt::try_lock_exclusive(&lock).is_err(){anyhow::bail!("TunnelDeck is already running");}
     replace_app::cleanup_helpers(&root);
     let config=Config::load(&root.join("config.json"))?;
+    if smoke{anyhow::ensure!(!config.relay_enabled&&!config.profiles.iter().any(|p|p.auto_start),"Smoke requires no managed autostart");}
     if !root.join("config.json").exists(){config.save(&root.join("config.json"))?;}
     let controller=Controller::launch(config.clone(),root.clone())?;
     let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[2]>=420.&&v[3]>=330.&&v[2]<5000.&&v[3]<5000.);
     let mut viewport=egui::ViewportBuilder::default().with_inner_size([900.,600.]).with_min_inner_size([420.,330.]);
     if let Some(v)=bounds{viewport=viewport.with_inner_size([v[2],v[3]]).with_position([v[0],v[1]]);}
-    let options=eframe::NativeOptions{viewport,..Default::default()};
-    eframe::run_native("TunnelDeck",options,Box::new(move|cc|Ok(Box::new(Deck::new(config,controller,root,portable,lock,&cc.egui_ctx,autostart,post_update))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
+    let options=eframe::NativeOptions{viewport,renderer,..Default::default()};
+    eframe::run_native("TunnelDeck",options,Box::new(move|cc|Ok(Box::new(Deck::new(config,controller,root,portable,lock,&cc.egui_ctx,autostart,post_update,smoke))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
     Ok(())
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -41,18 +59,18 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,smoke_frames:Option<u32>,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
-    fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File,ctx:&egui::Context,autostart:bool,post_update:Option<String>)->Self {
+    fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File,ctx:&egui::Context,autostart:bool,post_update:Option<String>,smoke:bool)->Self {
         let locale=if config.locale=="system"{system_locale()}else{config.locale.clone()};
         let catalog=Catalog::load(&locale,&portable.join("locales")).unwrap_or_else(|_|Catalog::load("en",std::path::Path::new(".")).expect("embedded English"));
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         let exit=Arc::new(AtomicBool::new(false));
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings:Default::default(),runner_confirm:false,backend:Default::default(),summary_preview:None,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings:Default::default(),runner_confirm:false,backend:Default::default(),summary_preview:None,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -259,12 +277,12 @@ impl eframe::App for Deck {
                         ui.small(catalog.get("local_runner_hint"));
                         let mut exe=self.runner_settings.executable.to_string_lossy().to_string();if field(ui,catalog.get("executable"),&mut exe){self.runner_settings.executable=PathBuf::from(exe);self.runner_confirm=false;}
                         let mut cwd=self.runner_settings.cwd.to_string_lossy().to_string();if field(ui,catalog.get("cwd"),&mut cwd){self.runner_settings.cwd=PathBuf::from(cwd);self.runner_confirm=false;}
-                        let args_valid=json_field(ui,catalog.get("args"),&mut self.runner_settings.args);
-                        ui.label(catalog.get("runner_timeout"));ui.add(egui::DragValue::new(&mut self.runner_settings.timeout_seconds).range(5..=86400));
-                        ui.label(catalog.get("runner_retries"));ui.add(egui::DragValue::new(&mut self.runner_settings.retry_limit).range(0..=5));
+                        let before_args=self.runner_settings.args.clone();let args_valid=json_field(ui,catalog.get("args"),&mut self.runner_settings.args);if before_args!=self.runner_settings.args{self.runner_confirm=false;}
+                        ui.label(catalog.get("runner_timeout"));if ui.add(egui::DragValue::new(&mut self.runner_settings.timeout_seconds).range(5..=86400)).changed(){self.runner_confirm=false;}
+                        ui.label(catalog.get("runner_retries"));if ui.add(egui::DragValue::new(&mut self.runner_settings.retry_limit).range(0..=5)).changed(){self.runner_confirm=false;}
                         if let Ok(Some(state))=runner::state(&self.root,&self.session_id){
                             ui.small(format!("{} · #{}",state.status,state.attempt+1));
-                            if state.uncertain()&&snapshot.runner_active.is_none()&&ui.button(catalog.get("runner_ack")).clicked(){self.message=match runner::acknowledge(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
+                            if (state.uncertain()||matches!(state.status.as_str(),"quota_limited"|"approval_required"|"context_full"))&&snapshot.runner_active.is_none()&&ui.button(catalog.get("runner_ack")).clicked(){self.message=match runner::acknowledge(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
                         }
                         if let Some(id)=&snapshot.runner_active{ui.small(format!("{}: {id}",catalog.get("running")));if ui.button(catalog.get("stop")).clicked(){let _=self.controller.tx.send(Action::StopRunner);}}
                         else{
@@ -374,6 +392,13 @@ impl eframe::App for Deck {
         });
         if save&&valid_json{self.save();}else if save{self.message="Invalid JSON — correct the profile fields before saving".into();}
         if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=420.&&bounds[3]>=330.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
+        if let Some(frames)=self.smoke_frames.as_mut(){
+            *frames+=1;
+            if *frames>=3{
+                if let Err(e)=mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"three GUI frames"){self.message=e.to_string();}
+                self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }else{ctx.request_repaint();}
+        }
         if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}
     }
 }

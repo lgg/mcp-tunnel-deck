@@ -10,3 +10,7 @@
 - Added searchable recommended MCP catalog, official installation links, PATH evidence, explicit Docker profile inventory and observe-only import.
 - Added script-first session checkpoint and manual handoff export; automated recovery and optional model providers are planned, not shipped as complete.
 - Fixed initial Windows CI test handler signature and hardened duplicate endpoints and health-port conflicts.
+
+- Added isolated session checkpoints, reviewed optional handoff model providers, and a bounded explicit local runner protocol.
+- Added Docker profile/server inventory and local STDIO probe with explicit approval.
+- Added startup diagnostics and DirectX-capable rendering path; GUI smoke requires actual frames.

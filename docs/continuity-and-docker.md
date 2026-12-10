@@ -1,4 +1,4 @@
-# Session continuity and Docker validation (v0.2.0 candidate)
+# Session continuity and Docker validation (first release candidate)
 
 ## Sessions
 - Script is the default backend. Each session is stored under data/sessions/<32-character UUID>/checkpoint.json; the original single checkpoint remains in data/checkpoint.json. Save or explicitly discard unsaved changes before switching.
@@ -10,4 +10,8 @@
 - Explicitly confirm a local STDIO probe for a selected profile; Docker Gateway may launch containers, but no HTTP listener/tunnel is created by the app. IP guard checks fresh egress before launching. Only initialize and tools/list are requested (first page); the child is supervised and bounded by a timeout. No tool execution or claim of per-tool authorization. Stop All cancels the probe. Test with actual Docker Desktop before relying on it.
 
 ## Still outstanding
-- Full autonomous runner orchestration, bounded retry execution and supported API/CLI session resume; current session reports and handoff drafts do not execute actions. Automatic rollover of ChatGPT sessions to bypass usage or tool limits is not implemented. Legacy SSE, generic STDIO-to-HTTP bridge, live provider and Docker tests remain open. Cross-platform export remains #12.
+- Native provider-specific agent session resume adapters remain open. Local scripts and CLI can execute through the explicitly configured bounded runner; handoff drafts never execute actions. Automatic rollover of ChatGPT sessions to bypass usage or tool limits is not implemented. Legacy SSE, generic STDIO-to-HTTP bridge, live provider and Docker tests remain open. Cross-platform export remains #12.
+
+## Local runner contract
+
+Save a checkpoint in Ready or TransientFailure state. Configure an absolute executable and working directory, JSON argv, total budget (5–86400 s), retries (0–5, default 0) and explicitly confirm. The runner receives TUNNELDECK_SESSION_ID, TUNNELDECK_ATTEMPT_ID, TUNNELDECK_CHECKPOINT and TUNNELDECK_RESULT. It must atomically write the result JSON to the given path: schema 1, exact session_id, exact attempt_id, outcome (completed, transient_failure, quota_limited, context_full, approval_required, stopped, uncertain) and retry_safe boolean. Completed requires success exit. Only transient_failure with nonzero exit and explicit retry_safe true may be retried, within total time and retry budget, after backoff and fresh IP validation. Missing/invalid result, timeout or interrupted execution becomes uncertain, never replayed automatically. Acknowledgement requires operator review; quota-limited or blocked checkpoints must be manually reviewed and updated after actual capacity is available. The runner does not implement browser chat rollover. Existing user scripts/CLI must implement this protocol; no assumptions about an arbitrary command's exit code.

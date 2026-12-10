@@ -37,6 +37,6 @@ Build locally: `cargo test --all-targets`, `cargo build --release`. The release 
 
 [Session continuity (#15)](https://github.com/lgg/mcp-tunnel-deck/issues/15) starts with a deterministic local checkpoint editor and handoff export (`data/checkpoint.json`, `data/handoff.md`). Store non-secret project context, branch/commit, goals, constraints, results and remaining work. The state machine distinguishes transient failure, exhausted context, quota, approval, uncertainty and completion; it does not dispatch tasks or automatically send chat messages. Full supervised recovery through documented supported APIs and [optional AI summarization providers (#16)](https://github.com/lgg/mcp-tunnel-deck/issues/16) remain open. Quotas require waiting for capacity; no automatic limit bypass. [Release stabilization (#17)](https://github.com/lgg/mcp-tunnel-deck/issues/17) tracks Windows verification. #12 remains deferred.
 
-## v0.2.0 development candidate
+## Extended first release candidate
 
-The next branch adds multiple independent development sessions, explicit runner status ingestion, optional reviewed handoff providers, and Docker profile-specific local STDIO verification. See [continuity and Docker](docs/continuity-and-docker.md). These changes require a separate Windows verification pass before release.
+The first unpublished release candidate now adds multiple independent development sessions, explicit runner status ingestion, optional reviewed handoff providers, and Docker profile-specific local STDIO verification. See [continuity and Docker](docs/continuity-and-docker.md). Includes an explicit bounded local runner protocol. A fresh Windows verification pass is required before release.
