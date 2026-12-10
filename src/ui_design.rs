@@ -5,9 +5,9 @@ pub fn style(ctx:&egui::Context,dark:bool){
  let mut s=(*ctx.style()).clone();let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
  let gray=|d,l|Color32::from_gray(if dark{d}else{l});
  v.panel_fill=gray(0,250);v.window_fill=gray(12,255);v.extreme_bg_color=gray(22,245);v.faint_bg_color=gray(12,242);v.code_bg_color=gray(22,240);
- v.override_text_color=None;v.warn_fg_color=gray(210,55);v.error_fg_color=gray(235,20);v.hyperlink_color=gray(220,35);v.selection.bg_fill=gray(56,212);v.selection.stroke=Stroke::new(1.,gray(235,25));
+ v.override_text_color=None;v.warn_fg_color=gray(210,55);v.error_fg_color=gray(235,20);v.hyperlink_color=gray(220,35);v.selection.bg_fill=gray(56,212);v.selection.stroke=Stroke::new(1_f32,gray(235,25));
  for (w,fill,border) in [(&mut v.widgets.noninteractive,12,35),(&mut v.widgets.inactive,22,48),(&mut v.widgets.hovered,35,75),(&mut v.widgets.active,50,100),(&mut v.widgets.open,28,65)]{
-  w.bg_fill=gray(fill,245);w.weak_bg_fill=gray(fill,245);w.bg_stroke=Stroke::new(1.,gray(border,212));w.fg_stroke=Stroke::new(1.,gray(224,40));w.corner_radius=CornerRadius::same(7);w.expansion=0.;
+  w.bg_fill=gray(fill,245);w.weak_bg_fill=gray(fill,245);w.bg_stroke=Stroke::new(1_f32,gray(border,212));w.fg_stroke=Stroke::new(1_f32,gray(224,40));w.corner_radius=CornerRadius::same(7);w.expansion=0.;
  }
  v.window_corner_radius=CornerRadius::same(12);v.menu_corner_radius=CornerRadius::same(9);
  s.visuals=v;s.spacing.item_spacing=egui::vec2(10.,9.);s.spacing.button_padding=egui::vec2(12.,7.);s.spacing.interact_size=egui::vec2(40.,32.);s.spacing.text_edit_width=400.;s.spacing.combo_width=220.;
@@ -17,7 +17,7 @@ pub fn style(ctx:&egui::Context,dark:bool){
 pub fn section(ui:&mut egui::Ui,title:&str,hint:&str,body:impl FnOnce(&mut egui::Ui)){
  ui.add_space(8.);
  let fill=if ui.visuals().dark_mode{Color32::from_gray(11)}else{Color32::WHITE};
- egui::Frame::new().fill(fill).stroke(Stroke::new(1.,ui.visuals().widgets.noninteractive.bg_stroke.color)).corner_radius(12).inner_margin(Margin::same(16)).show(ui,|ui|{
+ egui::Frame::new().fill(fill).stroke(Stroke::new(1_f32,ui.visuals().widgets.noninteractive.bg_stroke.color)).corner_radius(12).inner_margin(Margin::same(16)).show(ui,|ui|{
   ui.set_width(ui.available_width());ui.label(RichText::new(title).size(17.).strong());if !hint.is_empty(){ui.small(hint);}
   ui.add_space(7.);body(ui);
  });
@@ -37,7 +37,7 @@ pub fn icon_rgba(state:u8)->Vec<u8>{
  if edge||link||dot{let v=if dot{match state{1=>255,2=>115,_=>170}}else if state==0{160}else{235};out[i..i+4].copy_from_slice(&[v,v,v,255]);}
  }}out
 }
-pub fn compact_frame(dark:bool)->egui::Frame{egui::Frame::new().fill(if dark{Color32::from_rgba_unmultiplied(0,0,0,224)}else{Color32::from_rgba_unmultiplied(255,255,255,234)}).stroke(Stroke::new(1.,Color32::from_gray(if dark{65}else{198}))).corner_radius(12).inner_margin(Margin::same(12))}
+pub fn compact_frame(dark:bool)->egui::Frame{egui::Frame::new().fill(if dark{Color32::from_rgba_unmultiplied(0,0,0,224)}else{Color32::from_rgba_unmultiplied(255,255,255,234)}).stroke(Stroke::new(1_f32,Color32::from_gray(if dark{65}else{198}))).corner_radius(12).inner_margin(Margin::same(12))}
 pub fn summary(ui:&mut egui::Ui,s:&Snapshot,catalog:&Catalog){
  let c=counts(s);
  ui.horizontal_wrapped(|ui|{

@@ -106,6 +106,7 @@ pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(Path
     extract_verified(&archive,&root)?;
     let result=async{
         let binary=crate::tunnel::find_binary(&root,"TunnelDeck.exe")?;
+        crate::replace_app::validate_binary(&binary)?;
         let digest=digest_file(&binary)?;
         let mut cmd=tokio::process::Command::new(&binary);cmd.arg("--self-check").arg(&release.tag_name).kill_on_drop(true);
         #[cfg(windows)]cmd.creation_flags(0x08000000);

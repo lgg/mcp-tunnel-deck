@@ -4,6 +4,42 @@ use serde::{Deserialize,Serialize};
 use std::{fs,path::{Path,PathBuf},process::{Child,Command},time::{Duration,Instant}};
 const JOURNAL:&str="update-transaction.json";
 const MUTEX:&str="update-helper.lock";
+/// Suppress Windows loader/crash modal dialogs in noninteractive update processes.
+/// Children inherit the process error mode unless CREATE_DEFAULT_ERROR_MODE is set.
+#[cfg(windows)]
+pub fn suppress_error_dialogs(){
+ use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode,SEM_FAILCRITICALERRORS,SEM_NOGPFAULTERRORBOX,SEM_NOOPENFILEERRORBOX};
+ unsafe{SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX|SEM_NOOPENFILEERRORBOX);}
+}
+#[cfg(not(windows))]
+pub fn suppress_error_dialogs(){}
+/// Lightweight PE sanity check; not a signature check or proof of runnable code.
+#[cfg(windows)]
+pub fn validate_binary(path:&Path)->Result<()>{
+ use std::io::{Read,Seek,SeekFrom};
+ let mut f=fs::File::open(path)?;
+ let mut dos=[0u8;64];f.read_exact(&mut dos).context("Truncated executable header")?;
+ if &dos[..2]!=b"MZ"{bail!("Staged file is not a Windows executable");}
+ let offset=u32::from_le_bytes(dos[60..64].try_into()?) as u64;
+ if offset<64||offset>1024*1024||offset+24>f.metadata()?.len(){bail!("Invalid PE header offset");}
+ f.seek(SeekFrom::Start(offset))?;let mut pe=[0u8;24];f.read_exact(&mut pe)?;
+ if &pe[..4]!=b"PE\0\0"||u16::from_le_bytes([pe[4],pe[5]])!=0x8664||u16::from_le_bytes([pe[22],pe[23]])&0x2002!=0x0002{bail!("Expected a Windows x64 executable (not a DLL)");}
+ Ok(())
+}
+#[cfg(not(windows))]
+pub fn validate_binary(_:&Path)->Result<()>{Ok(())}
+fn phase(data:&Path,value:&str){
+ // Only fixed stage labels; never paths, command arguments, or raw errors.
+ let _=crate::config::atomic_write(&data.join("update-phase.txt"),value.as_bytes());
+}
+fn wait_for_exit(child:&mut Child,limit:Duration)->Result<()>{
+ let start=Instant::now();
+ loop{
+  if child.try_wait()?.is_some(){return Ok(());}
+  if start.elapsed()>=limit{bail!("Replacement process did not terminate; retain journal for manual recovery");}
+  std::thread::sleep(Duration::from_millis(100));
+ }
+}
 #[derive(Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Journal{schema:u32,nonce:String,previous_sha256:String,new_sha256:String,backup:String}
@@ -44,7 +80,7 @@ pub fn spawn_helper(portable:&Path,staged:&Path,expected:&str,nonce:&str)->Resul
     if !crate::update_resume::valid_nonce(nonce){bail!("Invalid update nonce");}
     let root=portable.canonicalize()?;
     if root.join("data").join(JOURNAL).exists()||helper_active(&root.join("data")){bail!("Resolve previous update transaction first");}
-    let staged=validate_staged(&root,staged)?;
+    let staged=validate_staged(&root,staged)?;validate_binary(&staged)?;
     let current=std::env::current_exe()?.canonicalize()?;
     if current!=root.join("TunnelDeck.exe").canonicalize()?{bail!("Rename the running portable executable to TunnelDeck.exe before updating");}
     let digest=crate::updates::digest_file(&staged)?;
@@ -64,6 +100,7 @@ fn validate_staged(root:&Path,staged:&Path)->Result<PathBuf>{
     Ok(file)
 }
 pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
+    suppress_error_dialogs();
     if !crate::update_resume::valid_nonce(nonce){bail!("Invalid update nonce");}
     let root=root.canonicalize()?;
     let helper=std::env::current_exe()?.canonicalize()?;
@@ -71,7 +108,7 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     let staged=validate_staged(&root,staged)?;
     if !crate::sessions::plain_file(&staged){bail!("Invalid staged executable");}
     if expected.len()!=64||crate::updates::digest_file(&staged)?!=expected{bail!("Staged executable digest changed");}
-    let data=root.join("data");let _transaction=transaction_lock(&data)?;
+    let data=root.join("data");let _transaction=transaction_lock(&data)?;phase(&data,"validating");
     let journal=data.join(JOURNAL);if journal.exists(){bail!("Previous update transaction exists; inspect before retry");}
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(data.join("instance.lock"))?;
     let start=Instant::now();
@@ -81,6 +118,7 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     if plan.target_digest!=expected{bail!("Staged digest does not match approved update");}
     let marker=data.join(format!("update-started-{nonce}"));
     if marker.exists(){bail!("Unexpected preexisting startup marker; manual recovery required");}
+    if let Err(e)=validate_binary(&staged){phase(&data,"invalid-binary");return Err(e);}
     let current=root.join("TunnelDeck.exe");
     if !crate::sessions::plain_file(&current){bail!("Current executable is missing or unsafe");}
     let backup=root.join("data/backups").join(format!("TunnelDeck-{}.exe",uuid::Uuid::new_v4().simple()));
@@ -89,22 +127,24 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     if swap.exists(){bail!("Existing update swap file; inspect before retry");}
     // Keep the previous executable at its normal path until the replacement is ready.
     let old_digest=crate::updates::digest_file(&current)?;
-    verified_copy(&current,&backup,&old_digest)?;
+    phase(&data,"backup");verified_copy(&current,&backup,&old_digest)?;
     let record=Journal{schema:1,nonce:nonce.to_owned(),previous_sha256:old_digest.clone(),new_sha256:expected.to_owned(),backup:backup.file_name().and_then(|s|s.to_str()).context("Backup name")?.to_owned()};
     crate::config::atomic_write(&journal,&serde_json::to_vec_pretty(&record)?)?;
     verified_copy(&staged,&swap,expected)?;
-    replace_file(&swap,&current)?;
-    drop(lock);
+    phase(&data,"replace");replace_file(&swap,&current)?;
+    drop(lock);phase(&data,"launch");
     let launched=Command::new(&current).arg("--post-update").arg(&nonce).arg("--resume-intent").current_dir(&root).spawn();
     match launched{
         Ok(mut child)=>{
-            if wait_started(&mut child,&marker){fs::remove_file(&journal)?;let _=fs::remove_file(marker);return Ok(());}
-            let _=child.kill();let _=child.wait();
+            if wait_started(&mut child,&marker){fs::remove_file(&journal)?;let _=fs::remove_file(marker);phase(&data,"committed");return Ok(());}
+            phase(&data,"terminate-failed-child");
+            if child.try_wait()?.is_none(){child.kill().context("Cannot terminate failed replacement")?;}
+            wait_for_exit(&mut child,Duration::from_secs(10))?;
         }
         Err(_)=>{}
     }
     // A replacement that cannot initialize is rolled back; never delete the prior executable.
-    let failed=root.join("data/backups").join(format!("failed-update-{}.exe",uuid::Uuid::new_v4().simple()));
+    phase(&data,"rollback");let failed=root.join("data/backups").join(format!("failed-update-{}.exe",uuid::Uuid::new_v4().simple()));
     // Another instance may have started while waiting for the marker; never overwrite it.
     let rollback_lock=fs::OpenOptions::new().read(true).write(true).open(root.join("data/instance.lock"))?;
     fs2::FileExt::try_lock_exclusive(&rollback_lock).context("Cannot roll back while another instance is active")?;
@@ -117,7 +157,8 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     fs::remove_file(&journal)?;
     // Keep the one-shot intent if the older application cannot resume it; manual recovery is safe.
     drop(rollback_lock);drop(_transaction);
-    let _=Command::new(&current).current_dir(&root).spawn();
+    phase(&data,"rolled-back");
+    Command::new(&current).current_dir(&root).spawn().context("Previous executable restored but restart failed; launch it manually")?;
     bail!("Replacement failed startup; previous executable restored")
 }
 fn verified_copy(from:&Path,to:&Path,expected:&str)->Result<()>{
@@ -168,3 +209,5 @@ fn replace_file(from:&Path,to:&Path)->Result<()>{fs::rename(from,to)?;Ok(())}
  #[test]fn modified_files_are_not_discarded(){let(d,data,_)=fixture();fs::write(d.path().join("TunnelDeck.exe"),b"unrecognized").unwrap();assert!(acknowledge_interrupted(&data).is_err());assert!(interrupted(&data));}
  #[test]fn cannot_acknowledge_active_helper(){let(_d,data,_)=fixture();let _lock=transaction_lock(&data).unwrap();assert!(helper_active(&data));assert!(acknowledge_interrupted(&data).is_err());}
 }
+
+#[cfg(all(test,windows))]mod pe_tests{use super::*;#[test]fn rejects_invalid_pe_and_accepts_running_test_exe(){let d=tempfile::tempdir().unwrap();let p=d.path().join("bad.exe");fs::write(&p,b"bad").unwrap();assert!(validate_binary(&p).is_err());assert!(validate_binary(&std::env::current_exe().unwrap()).is_ok());}}
