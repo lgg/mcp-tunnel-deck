@@ -53,3 +53,7 @@ Relay's permission is also an expiring lease shared with its independent worker.
 Provider diagnostic tasks are now single-flight and tracked. They cannot overlap config replacement or an app/client update; stop-all and shutdown cancel them. Relay authorization is refreshed/revoked on controller events rather than only timer ticks.
 
 The follow-up additionally revokes Relay authorization at the beginning of stop/restart/shutdown, retries a startup whose lease expired while preparing the queue, and limits diagnostic process stdout/stderr and execution time. Windows diagnostic output regression fixture added.
+
+## Published v0.3.1 baseline and v0.3.2 candidate
+
+Run 48548243496 passed 73 automated tests, Release build, clean portable/GUI smoke, all five Windows update fixtures (success and managed resume, immediate failed startup rollback, hung startup rollback, IP guard, malformed PE). The publish job failed solely because Windows checkout CRLF differed from Linux LF in Cargo.lock. Recovery run 48552992022 verified exact lockfile contents after line-ending normalization, artifact SHA-256, and identical tested/merged trees; stable v0.3.1 is published, master 10967b5585f51350bdfbfdec802d18e7b8fbf627. v0.3.2 includes the subsequent IP freshness/Relay/diagnostic hardening in PR #23 and LF attributes. Separate final Windows gate required. Live actual migration, physical display behavior and different-version update remain open; do not infer them from CI.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — lifecycle follow-up
+## v0.3.2 — lifecycle and diagnostic hardening
 
 - Time-limited IP authorizations with actual observation timestamps, sleep/clock-change invalidation, per-launch freshness and independent Relay dispatch checks.
 - Single-flight diagnostics fenced against config and updates, bounded diagnostic subprocess output, immediate Relay revocation on stop.
