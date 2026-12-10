@@ -14,3 +14,4 @@ pub mod updates;
 pub mod platform;
 pub mod event_log;
 pub mod replace_app;
+pub mod recommended;

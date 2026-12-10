@@ -154,8 +154,8 @@ mod tests{
     impl FakeNeo{
         fn new()->Self{Self{tool_router:Self::tool_router()}}
         #[tool(description="Fake local test peer; never opens a browser.")]
-        fn run(&self,Parameters(a):Parameters<FakeRun>)->CallToolResult{
-            if a.code.contains("neo_reachable")&&a.timeout==30000{CallToolResult::structured(json!({"ok":true,"value":{"status":"succeeded","reason":"neo_reachable"}}))}else{CallToolResult::error(vec![Content::text("Unexpected test input")])}
+        fn run(&self,Parameters(a):Parameters<FakeRun>)->std::result::Result<CallToolResult,McpError>{
+            Ok(if a.code.contains("neo_reachable")&&a.timeout==30000{CallToolResult::structured(json!({"ok":true,"value":{"status":"succeeded","reason":"neo_reachable"}}))}else{CallToolResult::error(vec![Content::text("Unexpected test input")])})
         }
     }
     #[tool_handler]

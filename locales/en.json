@@ -121,5 +121,13 @@
   "open_window": "Open",
   "exit": "Exit",
   "restart_all": "Restart all",
-  "restart_now": "Restart"
+  "restart_now": "Restart",
+  "recommended": "Recommended",
+  "rec_intro": "Curated MCP servers. Installation, endpoint verification and tunnel creation are separate actions.",
+  "official_install": "Official installation",
+  "releases": "Releases",
+  "path_found": "Found on PATH",
+  "path_missing": "Not found on PATH",
+  "verify_mcp": "Verify MCP handshake",
+  "observe_add": "Add observe-only profile"
 }

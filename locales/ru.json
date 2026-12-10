@@ -121,5 +121,13 @@
   "open_window": "Открыть",
   "exit": "Выход",
   "restart_all": "Перезапустить всё",
-  "restart_now": "Перезапустить"
+  "restart_now": "Перезапустить",
+  "recommended": "Рекомендуемые",
+  "rec_intro": "Подборка MCP. Установка, проверка endpoint и создание туннеля — отдельные действия.",
+  "official_install": "Официальная установка",
+  "releases": "Релизы",
+  "path_found": "Найден в PATH",
+  "path_missing": "Не найден в PATH",
+  "verify_mcp": "Проверить MCP",
+  "observe_add": "Добавить наблюдение"
 }
