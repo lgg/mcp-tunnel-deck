@@ -1,15 +1,27 @@
-//! UI-independent runtime and safe state snapshots.
-use crate::{config::{Config,LaunchMode},discovery,gate::{Gate,HttpsIpProvider},supervisor::{State,Supervisor},vault::DpapiVault,relay::{Job,Queue},relay_service::RelayRuntime,tunnel};
-use std::{collections::BTreeMap,path::PathBuf,sync::{Arc,Mutex},time::Duration};
+//! UI-independent runtime; network, discovery and downloads never block the UI thread.
+use crate::{config::{Config,LaunchMode},discovery,gate::{Gate,HttpsIpProvider},supervisor::{State,Supervisor},vault::{DpapiVault,SecretProvider},relay::{Job,Queue},relay_service::RelayRuntime,tunnel,updates,platform,event_log::{Event,EventLog}};
+use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::{Arc,Mutex},time::{Duration,Instant}};
 use tokio::sync::mpsc;
 #[derive(Clone,Debug)]
-pub struct Entry{pub id:String,pub name:String,pub endpoint:String,pub mode:LaunchMode,pub state:State,pub desired:bool,pub pid:Option<u32>,pub reachable:Option<bool>,pub tunnel_ready:Option<bool>,pub detail:String}
+pub struct Entry{pub id:String,pub name:String,pub endpoint:String,pub mode:LaunchMode,pub state:State,pub desired:bool,pub pid:Option<u32>,pub reachable:Option<bool>,pub tunnel_ready:Option<bool>,pub detail:String,pub failures:u32}
 #[derive(Clone,Debug,Default)]
 pub struct RelayView{pub enabled:bool,pub desired:bool,pub alive:bool,pub paused:bool,pub jobs:Vec<Job>,pub error:String}
+#[derive(Clone,Debug,Default)]
+pub struct UpdateView{pub latest_client:Option<updates::Release>,pub latest_app:Option<updates::Release>,pub version:String,pub message:String,pub busy:bool,pub staged:bool,pub exit_for_update:bool}
 #[derive(Clone,Debug)]
-pub struct Snapshot{pub entries:Vec<Entry>,pub gate:Gate,pub message:String,pub relay:RelayView}
-impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default()}}}
-pub enum Action{Start(String),Stop(String),StartAll,StopAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Shutdown}
+pub struct Snapshot{
+    pub entries:Vec<Entry>,pub gate:Gate,pub message:String,pub relay:RelayView,pub updates:UpdateView,
+    pub found:Vec<discovery::Found>,pub scanning:bool,pub inspector:Option<discovery::ServerInfo>,pub events:Vec<Event>,
+    pub config_revision:u64,pub saved_config:Option<Config>,
+}
+impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],config_revision:0,saved_config:None}}}
+pub enum Action{Start(String),Stop(String),StartAll,StopAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ExportDiagnostics,Shutdown}
+enum ResultEvent{
+    Gate(Gate,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
+    Inspect(anyhow::Result<discovery::ServerInfo>),Doctor(anyhow::Result<String>),
+    ClientCheck(anyhow::Result<updates::Release>),Version(anyhow::Result<String>),
+    ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<PathBuf>),
+}
 pub struct Controller{pub tx:mpsc::UnboundedSender<Action>,pub snapshot:Arc<Mutex<Snapshot>>,thread:Option<std::thread::JoinHandle<()>>}
 impl Controller{
     pub fn launch(config:Config,root:PathBuf)->anyhow::Result<Self>{
@@ -20,64 +32,143 @@ impl Controller{
     }
 }
 impl Drop for Controller{fn drop(&mut self){let _=self.tx.send(Action::Shutdown);if let Some(t)=self.thread.take(){let _=t.join();}}}
-fn make_supervisors(config:&Config,portable:&std::path::Path)->BTreeMap<String,Supervisor>{config.profiles.iter().map(|p|{let s=match tunnel::prepare(p,&config.tunnel_client,portable){Ok(p)=>Supervisor::new(p),Err(e)=>{let mut s=Supervisor::new(p.clone());s.detail=format!("{e:#}");s.state=State::Failed;s}};(p.id.clone(),s)}).collect()}
+fn make_supervisors(config:&Config,portable:&Path)->BTreeMap<String,Supervisor>{
+    config.profiles.iter().map(|p|{let s=match tunnel::prepare(p,&config.tunnel_client,portable){Ok(p)=>Supervisor::new(p),Err(e)=>Supervisor::invalid(p.clone(),format!("{e:#}"))};(p.id.clone(),s)}).collect()
+}
 fn request_with_dependencies(id:&str,all:&mut BTreeMap<String,Supervisor>){
-    let Some(s)=all.get(id)else{return;};let dependencies=s.profile.depends_on.clone();
-    for dep in dependencies{request_with_dependencies(&dep,all);}
-    if let Some(s)=all.get_mut(id){if !s.desired{s.request_start();}}
+    fn recurse(id:&str,all:&mut BTreeMap<String,Supervisor>,seen:&mut BTreeSet<String>){
+        if !seen.insert(id.to_owned()){return;}let Some(s)=all.get(id)else{return;};let dependencies=s.profile.depends_on.clone();
+        for dep in dependencies{recurse(&dep,all,seen);}
+        if let Some(s)=all.get_mut(id){if !s.desired{s.request_start();}}
+    }
+    recurse(id,all,&mut BTreeSet::new());
 }
 async fn occupied(endpoint:&str)->bool{
     let Ok(url)=discovery::validate_endpoint(endpoint)else{return false;};let Some(host)=url.host_str()else{return false;};let Some(port)=url.port_or_known_default()else{return false;};
     matches!(tokio::time::timeout(Duration::from_millis(300),tokio::net::TcpStream::connect((host.trim_matches(['[',']']),port))).await,Ok(Ok(_)))
 }
 async fn stop_relay(relay:&mut Option<RelayRuntime>){if let Some(runtime)=relay.take(){runtime.stop().await;}}
+fn idle(all:&BTreeMap<String,Supervisor>,relay_desired:bool,relay:&Option<RelayRuntime>)->bool{!relay_desired&&relay.is_none()&&!all.values().any(|s|s.desired||s.pid().is_some())}
+fn save_config(previous:&Config,next:&Config,root:&Path)->anyhow::Result<()>{
+    next.validate()?;
+    let changed=previous.start_with_windows!=next.start_with_windows;
+    let exe=std::env::current_exe()?;
+    if changed{platform::set_startup(next.start_with_windows,&exe)?;}
+    if let Err(e)=next.save(&root.join("config.json")){if changed{let _=platform::set_startup(previous.start_with_windows,&exe);}return Err(e);}
+    Ok(())
+}
+async fn health_batch(config:Config)->(BTreeMap<String,bool>,BTreeMap<String,bool>){
+    let limit=Arc::new(tokio::sync::Semaphore::new(8));
+    let mut tasks=tokio::task::JoinSet::new();
+    for p in config.profiles{if p.endpoint.is_empty(){continue;}let limit=limit.clone();tasks.spawn(async move{
+        let _permit=limit.acquire_owned().await.ok()?;
+        let mcp=discovery::probe(&p.endpoint).await.is_ok();
+        let ready=match p.tunnel{Some(t)=>Some(tunnel::health(&t).await.unwrap_or(false)),None=>None};
+        Some((p.id,mcp,ready))
+    });}
+    let mut health=BTreeMap::new();let mut tunnels=BTreeMap::new();
+    while let Some(Ok(result))=tasks.join_next().await{if let Some((id,mcp,ready))=result{health.insert(id.clone(),mcp);if let Some(v)=ready{tunnels.insert(id,v);}}}
+    (health,tunnels)
+}
 async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Action>,shared:Arc<Mutex<Snapshot>>){
     let portable=root.parent().unwrap_or(&root).to_path_buf();
     let vault=DpapiVault::new(root.join("secrets"));let mut all=make_supervisors(&config,&portable);
     let initial:Vec<_>=config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect();for id in initial{request_with_dependencies(&id,&mut all);}
     let db_path=root.join("relay.sqlite3");
     let mut relay:Option<RelayRuntime>=None;let mut relay_desired=config.relay_enabled;let mut relay_error=String::new();
-    let mut tick=tokio::time::interval(Duration::from_secs(3));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut health:BTreeMap<String,bool>=BTreeMap::new();let mut tunnel_health:BTreeMap<String,bool>=BTreeMap::new();let mut message=String::new();let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
+    let mut tick=tokio::time::interval(Duration::from_secs(1));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let(mut health,mut tunnel_health)=(BTreeMap::new(),BTreeMap::new());
+    let mut message=String::new();let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
+    let mut gate_time:Option<Instant>=None;let mut gate_pending=false;let mut health_pending=false;let mut health_time:Option<Instant>=None;
+    let mut generation=0_u64;
+    let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
+    let mut update=UpdateView::default();let mut staged:Option<PathBuf>=None;
+    let mut found=vec![];let mut scanning=false;let mut inspector=None;
+    let mut events=EventLog::new(&portable.join("logs"));let mut previous_states=BTreeMap::new();
     loop{
         tokio::select!{biased;
             action=rx.recv()=>{
                 match action{
-                    Some(Action::Start(id))=>request_with_dependencies(&id,&mut all),
-                    Some(Action::StartAll)=>{let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();}
+                    Some(Action::Start(id))=>{if !update.busy{request_with_dependencies(&id,&mut all);if config.ip.enabled{gate=Gate::Unavailable;gate_time=None;}}},
+                    Some(Action::StartAll)=>{if !update.busy{let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();if config.ip.enabled{gate=Gate::Unavailable;gate_time=None;}}}
                     Some(Action::Stop(id))=>{if let Some(s)=all.get_mut(&id){s.stop().await;}},
                     Some(Action::StopAll)=>{relay_desired=false;stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}},
-                    Some(Action::RelayStart)=>{if config.relay_enabled{relay_desired=true;relay_error.clear();}},
+                    Some(Action::RelayStart)=>{if config.relay_enabled&&!update.busy{relay_desired=true;relay_error.clear();if config.ip.enabled{gate=Gate::Unavailable;gate_time=None;}}},
                     Some(Action::RelayStop)=>{relay_desired=false;stop_relay(&mut relay).await;},
                     Some(Action::RelayPause(value))=>{let result=if let Some(r)=&relay{r.pause(value)}else{Queue::open(&db_path).and_then(|q|q.set_paused(value))};if let Err(e)=result{relay_error=e.to_string();}},
                     Some(Action::RelayCancel(id))=>{let result=if let Some(r)=&relay{r.cancel(&id)}else{Queue::open(&db_path).and_then(|q|q.cancel(&id))};if let Err(e)=result{relay_error=e.to_string();}},
                     Some(Action::RelayResolve(id))=>{let result=if let Some(r)=&relay{r.resolve(&id)}else{Queue::open(&db_path).and_then(|q|q.resolve(&id))};if let Err(e)=result{relay_error=e.to_string();}},
                     Some(Action::Apply(next))=>{
-                        if relay_desired||relay.is_some()||all.values().any(|s|s.desired||s.pid().is_some()){message="Stop managed profiles and Relay before changing configuration".into();}
-                        else{match next.save(&root.join("config.json")){
-                            Ok(())=>{config=next;all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
+                        if !idle(&all,relay_desired,&relay)||update.busy{message="Stop managed profiles and Relay before changing configuration".into();}
+                        else{match save_config(&config,&next,&root){
+                            Ok(())=>{config=next;generation=generation.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
                             Err(e)=>message=format!("Configuration not saved: {e}"),
                         }}
+                    }
+                    Some(Action::Scan)=>{if !scanning{scanning=true;let tx=results_tx.clone();let endpoints=config.profiles.iter().map(|p|p.endpoint.clone()).collect();tokio::spawn(async move{let _=tx.send(ResultEvent::Scan(discovery::scan(endpoints).await));});}}
+                    Some(Action::Inspect(url))=>{let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::Inspect(discovery::inspect(&url).await));});}
+                    Some(Action::Doctor(id))=>{if let Some(s)=all.get(&id){let p=s.profile.clone();let tx=results_tx.clone();let root=root.clone();tokio::spawn(async move{let v=DpapiVault::new(root.join("secrets"));let _=tx.send(ResultEvent::Doctor(tunnel::doctor(&p,&v).await));});}}
+                    Some(Action::CheckClient)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::ClientCheck(updates::latest(updates::CLIENT_REPO,None).await));});}}
+                    Some(Action::CheckClientVersion)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();let path=config.tunnel_client.binary(&portable);tokio::spawn(async move{let r=match path{Ok(p)=>tunnel::version(&p).await,Err(e)=>Err(e)};let _=tx.send(ResultEvent::Version(r));});}}
+                    Some(Action::InstallClient)=>{
+                        if !update.busy&&idle(&all,relay_desired,&relay)&&config.tunnel_client.mode==tunnel::ClientMode::Managed{
+                            if let Some(release)=update.latest_client.clone(){update.busy=true;let tx=results_tx.clone();let portable=portable.clone();tokio::spawn(async move{let result=updates::install_client(&portable,&release).await.map(|_|release.tag_name);let _=tx.send(ResultEvent::ClientInstall(result));});}
+                        }else{update.message="Select managed client mode and stop all workloads before installation".into();}
+                    }
+                    Some(Action::CheckApp)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();let root=root.clone();let id=config.github_token_secret.clone();tokio::spawn(async move{
+                        let result=async{let key=DpapiVault::new(root.join("secrets")).get(&id).map_err(|_|anyhow::anyhow!("Save a GitHub read token in the configured secret before checking private releases"))?;updates::latest(updates::APP_REPO,Some(std::str::from_utf8(&key)?)).await}.await;
+                        let _=tx.send(ResultEvent::AppCheck(result));
+                    });}}
+                    Some(Action::StageApp)=>{if !update.busy{if let Some(release)=update.latest_app.clone(){update.busy=true;let tx=results_tx.clone();let root=root.clone();let portable=portable.clone();let id=config.github_token_secret.clone();tokio::spawn(async move{
+                        let result=async{let key=DpapiVault::new(root.join("secrets")).get(&id)?;updates::stage_app(&portable,&release,std::str::from_utf8(&key)?).await}.await;
+                        let _=tx.send(ResultEvent::AppStage(result));
+                    });}}}
+                    Some(Action::ApplyStaged)=>{
+                        if !update.busy&&idle(&all,relay_desired,&relay){if let Some(path)=&staged{match crate::replace_app::spawn_helper(&portable,path){Ok(())=>update.exit_for_update=true,Err(e)=>update.message=e.to_string()}}}
+                        else{update.message="Stop all managed workloads before replacing the executable".into();}
+                    }
+                    Some(Action::ExportDiagnostics)=>{
+                        let payload=serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"events":events.recent(),"profiles":all.values().map(|s|serde_json::json!({"id":s.profile.id,"state":format!("{:?}",s.state),"pid":s.pid(),"restart_count":s.failures})).collect::<Vec<_>>(),"relay_running":relay.is_some(),"ip_guard_enabled":config.ip.enabled});
+                        let path=root.join("diagnostics.json");message=match serde_json::to_vec_pretty(&payload).map_err(anyhow::Error::from).and_then(|bytes|crate::config::atomic_write(&path,&bytes)){Ok(())=>format!("Redacted diagnostics saved: {}",path.display()),Err(e)=>e.to_string()};
                     }
                     Some(Action::Shutdown)|None=>{stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}break;}
                 }
             },
+            result=results_rx.recv()=>{
+                match result{
+                    Some(ResultEvent::Gate(value,g)) if g==generation=>{gate=value;gate_time=Some(Instant::now());gate_pending=false;},
+                    Some(ResultEvent::Health(h,t,g)) if g==generation=>{health=h;tunnel_health=t;health_time=Some(Instant::now());health_pending=false;},
+                    Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("Found {} MCP endpoints",found.len());},Err(e)=>message=e.to_string();}},
+                    Some(ResultEvent::Inspect(r))=>match r{Ok(v)=>inspector=Some(v),Err(e)=>{inspector=None;message=e.to_string();}},
+                    Some(ResultEvent::Doctor(r))=>message=r.unwrap_or_else(|e|format!("Doctor failed: {e}")),
+                    Some(ResultEvent::ClientCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Official client release {}",v.tag_name);update.latest_client=Some(v);},Err(e)=>update.message=e.to_string()}},
+                    Some(ResultEvent::Version(r))=>{update.busy=false;match r{Ok(v)=>update.version=v,Err(e)=>update.message=e.to_string()}},
+                    Some(ResultEvent::ClientInstall(r))=>{update.busy=false;match r{
+                        Ok(tag)=>{let mut next=config.clone();next.tunnel_client.managed_version=tag.clone();match save_config(&config,&next,&root){Ok(())=>{config=next;generation=generation.wrapping_add(1);all=make_supervisors(&config,&portable);health_pending=false;gate_pending=false;health_time=None;gate_time=None;update.version=tag;update.message="Managed client installed; previous versions retained".into();},Err(e)=>update.message=e.to_string()}},
+                        Err(e)=>update.message=e.to_string()
+                    }},
+                    Some(ResultEvent::AppCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Application release {}",v.tag_name);update.latest_app=Some(v);},Err(e)=>update.message=format!("Private release check failed: {e}")}},
+                    Some(ResultEvent::AppStage(r))=>{update.busy=false;match r{Ok(path)=>{staged=Some(path);update.staged=true;update.message="Verified replacement staged; stop all, then apply and restart".into();},Err(e)=>update.message=e.to_string()}},
+                    _=>{}
+                }
+            },
             _=tick.tick()=>{
-                if config.ip.enabled&&(relay_desired||relay.is_some()||all.values().any(|s|s.desired||s.pid().is_some())){
-                    gate=config.ip.check(&HttpsIpProvider::new(config.ip.lookup_url.clone())).await;
-                }else if !config.ip.enabled{gate=Gate::Disabled;}
+                let wants_work=relay_desired||relay.is_some()||all.values().any(|s|s.desired||s.pid().is_some());
+                if !config.ip.enabled{gate=Gate::Disabled;}
+                else if wants_work{
+                    if gate_time.map(|t|t.elapsed()>Duration::from_secs(8)).unwrap_or(true){gate=Gate::Unavailable;}
+                    if !gate_pending&&gate_time.map(|t|t.elapsed()>=Duration::from_secs(3)).unwrap_or(true){gate_pending=true;let policy=config.ip.clone();let tx=results_tx.clone();let g=generation;tokio::spawn(async move{let provider=HttpsIpProvider::new(policy.lookup_url.clone());let value=policy.check(&provider).await;let _=tx.send(ResultEvent::Gate(value,g));});}
+                }else{gate=Gate::Unavailable;gate_time=None;}
                 if let Some(r)=&relay{r.set_allowed(gate.permits_start());}
                 if relay.is_some()&&config.ip.stop_on_mismatch&&!gate.permits_start(){stop_relay(&mut relay).await;}
                 if relay.as_ref().map(|r|!r.alive()).unwrap_or(false){stop_relay(&mut relay).await;relay_desired=false;relay_error="Relay server or worker stopped unexpectedly".into();}
-                if relay_desired&&relay.is_none()&&gate.permits_start(){
+                if relay_desired&&relay.is_none()&&gate.permits_start()&&!update.busy{
                     match RelayRuntime::start(config.relay.clone(),&db_path,true).await{Ok(r)=>{relay=Some(r);relay_error.clear();},Err(e)=>{relay_desired=false;relay_error=format!("{e:#}");}}
                 }
-                let mut tasks=tokio::task::JoinSet::new();
-                for s in all.values(){let endpoint=s.profile.endpoint.clone();let id=s.profile.id.clone();let binding=s.profile.tunnel.clone();if !endpoint.is_empty(){tasks.spawn(async move{let mcp=discovery::probe(&endpoint).await.is_ok();let ready=match binding{Some(t)=>Some(tunnel::health(&t).await.unwrap_or(false)),None=>None};(id,mcp,ready)});}}
-                while let Some(Ok((id,ok,ready)))=tasks.join_next().await{health.insert(id.clone(),ok);if let Some(v)=ready{tunnel_health.insert(id,v);}}
+                if !health_pending&&health_time.map(|t|t.elapsed()>=Duration::from_secs(8)).unwrap_or(true){health_pending=true;let tx=results_tx.clone();let c=config.clone();let g=generation;tokio::spawn(async move{let(h,t)=health_batch(c).await;let _=tx.send(ResultEvent::Health(h,t,g));});}
                 for id in config.start_order().unwrap_or_default(){
                     let Some(s)=all.get(&id)else{continue;};
-                    let ready=s.profile.depends_on.iter().all(|dep|all.get(dep).map(|d|if d.profile.tunnel.is_some(){tunnel_health.get(dep)==Some(&true)}else if d.profile.endpoint.is_empty(){d.state==State::Running}else{health.get(dep)==Some(&true)}).unwrap_or(false)) && (s.profile.tunnel.is_none()||health.get(&id)==Some(&true));
+                    let ready=s.profile.depends_on.iter().all(|dep|all.get(dep).map(|d|if d.profile.tunnel.is_some(){tunnel_health.get(dep)==Some(&true)}else if d.profile.endpoint.is_empty(){d.state==State::Running}else{health.get(dep)==Some(&true)}).unwrap_or(false))&&(s.profile.tunnel.is_none()||health.get(&id)==Some(&true));
                     let check_conflict=s.desired&&s.pid().is_none()&&!s.profile.endpoint.is_empty()&&gate.permits_start()&&ready;
                     let collision_endpoint=s.profile.tunnel.as_ref().map(|t|t.health_url()).unwrap_or_else(||s.profile.endpoint.clone());
                     let conflict=if check_conflict{occupied(&collision_endpoint).await}else{false};
@@ -87,8 +178,9 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                 }
             }
         }
-        let entries=config.profiles.iter().filter_map(|p|all.get(&p.id)).map(|s|Entry{id:s.profile.id.clone(),name:s.profile.name.clone(),endpoint:s.profile.endpoint.clone(),mode:s.profile.mode.clone(),state:s.state,desired:s.desired,pid:s.pid(),reachable:health.get(&s.profile.id).copied(),tunnel_ready:tunnel_health.get(&s.profile.id).copied(),detail:s.detail.clone()}).collect();
+        let entries:Vec<_>=config.profiles.iter().filter_map(|p|all.get(&p.id)).map(|s|Entry{id:s.profile.id.clone(),name:s.profile.name.clone(),endpoint:s.profile.endpoint.clone(),mode:s.profile.mode.clone(),state:s.state,desired:s.desired,pid:s.pid(),reachable:health.get(&s.profile.id).copied(),tunnel_ready:tunnel_health.get(&s.profile.id).copied(),detail:s.detail.clone(),failures:s.failures}).collect();
+        for e in &entries{let state=(e.state,e.pid,e.reachable,e.tunnel_ready);if previous_states.get(&e.id)!=Some(&state){previous_states.insert(e.id.clone(),state);let _=events.record(&e.id,&format!("{:?}",e.state),e.pid);}}
         let(paused,jobs)=if let Some(r)=&relay{(r.paused().unwrap_or(false),r.jobs().unwrap_or_default())}else if db_path.exists(){Queue::open(&db_path).map(|q|(q.paused().unwrap_or(false),q.list(100).unwrap_or_default())).unwrap_or_default()}else{(false,vec![])};
-        if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()}};}
+        if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),events:events.recent(),config_revision:generation,saved_config:Some(config.clone())};}
     }
 }

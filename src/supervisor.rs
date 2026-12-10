@@ -9,14 +9,16 @@ pub enum State{Observed,Stopped,WaitingForIp,WaitingForDependency,Running,Backof
 pub struct Supervisor{
     pub profile:Profile,pub state:State,pub desired:bool,pub failures:u32,pub detail:String,
     child:Option<Box<dyn TokioChildWrapper>>,started:Option<Instant>,retry_at:Instant,
-    hint:Arc<Mutex<Option<&'static str>>>,unhealthy_since:Option<Instant>,
+    hint:Arc<Mutex<Option<&'static str>>>,unhealthy_since:Option<Instant>,preflight_error:Option<String>,
 }
 impl Supervisor{
     pub fn new(profile:Profile)->Self{
         let state=if profile.mode==LaunchMode::Observe{State::Observed}else{State::Stopped};
-        Self{profile,state,desired:false,failures:0,detail:String::new(),child:None,started:None,retry_at:Instant::now(),hint:Arc::new(Mutex::new(None)),unhealthy_since:None}
+        Self{profile,state,desired:false,failures:0,detail:String::new(),child:None,started:None,retry_at:Instant::now(),hint:Arc::new(Mutex::new(None)),unhealthy_since:None,preflight_error:None}
     }
+    pub fn invalid(profile:Profile,reason:String)->Self{let mut s=Self::new(profile);s.state=State::Failed;s.detail=reason.clone();s.preflight_error=Some(reason);s}
     pub fn request_start(&mut self){
+        if let Some(reason)=&self.preflight_error{self.state=State::Failed;self.detail=reason.clone();return;}
         if self.profile.mode==LaunchMode::Observe{return;}
         self.desired=true;self.failures=0;self.retry_at=Instant::now();
         if self.child.is_none(){self.state=State::Stopped;self.detail.clear();}
