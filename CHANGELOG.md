@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.2 — native Windows shell, lifecycle and diagnostics
+
+- Replace frozen synchronous Mini View with independent native translucent Windows widget and tray; explicit Main/Mini/Hide/Quit, DPI and position recovery, real hidden-root interaction smoke.
+- Refine black main theme, forms/navigation and Windows UI language selection; save display-only preferences without stopping workloads.
+
+- Time-limited IP authorizations with actual observation timestamps, sleep/clock-change invalidation, per-launch freshness and independent Relay dispatch checks.
+- Single-flight diagnostics fenced against config and updates, bounded diagnostic subprocess output, immediate Relay revocation on stop.
+- LF checkout for lockfile and automation sources to avoid cross-platform publication mismatch.
+- Follow-up fixtures added; final Windows verification pending.
+
 ## v0.3.1 — update continuity and migration
 
 - Discovery prioritizes saved endpoints, expires stale health samples, reports process ID and capabilities. Bounded vault reads and regular-file validation.

@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - develop/update-continuity-audit
+      - develop/lifecycle-freshness-audit
     paths:
       - .github/workflows/release.yml
 
 concurrency:
-  group: tunneldeck-v0.3.1-release
+  group: tunneldeck-v0.3.2-release
   cancel-in-progress: false
 
 permissions:
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   windows:
-    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/update-continuity-audit'
+    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/lifecycle-freshness-audit'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -47,19 +47,21 @@ jobs:
           Copy-Item target/release/mcp-tunnel-deck.exe dist/portable/TunnelDeck.exe
           Copy-Item README.md,CHANGELOG.md dist/portable/
           Copy-Item -Recurse locales,adapters,docs,catalog dist/portable/
-          Compress-Archive -Path dist/portable/* -DestinationPath dist/out/TunnelDeck-v0.3.1-windows-x64.zip
-          $zip = 'dist/out/TunnelDeck-v0.3.1-windows-x64.zip'
+          Compress-Archive -Path dist/portable/* -DestinationPath dist/out/TunnelDeck-v0.3.2-windows-x64.zip
+          $zip = 'dist/out/TunnelDeck-v0.3.2-windows-x64.zip'
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  TunnelDeck-v0.3.1-windows-x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
+          "$hash  TunnelDeck-v0.3.2-windows-x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
+          git diff --exit-code -- Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw "Dependency lockfile changed during build" }
           Copy-Item Cargo.lock dist/out/Cargo.lock
-      - name: Verify clean portable preflight and launch
+      - name: Verify portable GUI, hidden-root Mini View, native tray navigation and quit
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'TunnelDeck smoke folder'
-          Expand-Archive dist/out/TunnelDeck-v0.3.1-windows-x64.zip $root
+          Expand-Archive dist/out/TunnelDeck-v0.3.2-windows-x64.zip $root
           $exe = Join-Path $root 'TunnelDeck.exe'
-          $check = Start-Process -FilePath $exe -ArgumentList '--self-check v0.3.1' -Wait -PassThru
+          $check = Start-Process -FilePath $exe -ArgumentList '--self-check v0.3.2' -Wait -PassThru
           if ($check.ExitCode -ne 0) { throw "Portable self-check failed: $($check.ExitCode)" }
           $env:WGPU_BACKEND = 'dx12'
           $app = Start-Process -FilePath $exe -ArgumentList '--smoke-gui' -PassThru
@@ -67,11 +69,13 @@ jobs:
             if (!$app.WaitForExit(60000)) { throw 'GUI smoke timed out before clean exit' }
             $app.Refresh()
             if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
-            if (!(Test-Path (Join-Path $root 'data/gui-smoke-ok'))) { throw 'Actual GUI frame marker missing' }
+            if (!(Test-Path (Join-Path $root 'data/gui-smoke-ok'))) { throw 'Native hidden-root interaction marker missing' }
+            if (!(Test-Path (Join-Path $root 'data/gui-smoke-quit'))) { throw 'Native tray Quit action marker missing' }
           } finally {
             if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
             $errorFile = Join-Path $root 'startup-error.txt'
             if (Test-Path $errorFile) { Get-Content $errorFile }
+            foreach ($name in @("native-shell-error.txt","native-shell-smoke-phase.txt")) { $p=Join-Path $root "data/$name"; if (Test-Path $p) { Write-Host "$name : $(Get-Content $p -Raw)" } }
           }
       - name: Verify updater transaction, managed resume, IP gate, failed/hung rollback and malformed PE rejection
         shell: pwsh
@@ -86,7 +90,7 @@ jobs:
 
   publish:
     needs: windows
-    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/update-continuity-audit'
+    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/lifecycle-freshness-audit'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -106,13 +110,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (cd verified && sha256sum -c TunnelDeck-v0.3.1-windows-x64.zip.sha256)
-          git fetch origin master develop/update-continuity-audit
-          test "$(git rev-parse origin/develop/update-continuity-audit)" = "$GITHUB_SHA"
-          test "$(git rev-parse origin/master)" = "d909200e9d6011165205361b2a2698746af45d06"
-          test "$(gh pr view 21 --json headRefOid --jq .headRefOid)" = "$GITHUB_SHA"
-          test "$(gh pr view 21 --json state --jq .state)" = "OPEN"
-          if gh release view v0.3.1 >/dev/null 2>&1; then
+          (cd verified && sha256sum -c TunnelDeck-v0.3.2-windows-x64.zip.sha256)
+          git fetch origin master develop/lifecycle-freshness-audit
+          test "$(git rev-parse origin/develop/lifecycle-freshness-audit)" = "$GITHUB_SHA"
+          test "$(git rev-parse origin/master)" = "10967b5585f51350bdfbfdec802d18e7b8fbf627"
+          test "$(gh pr view 23 --json headRefOid --jq .headRefOid)" = "$GITHUB_SHA"
+          test "$(gh pr view 23 --json state --jq .state)" = "OPEN"
+          if gh release view v0.3.2 >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite"; exit 1
           fi
       - name: Verify pinned lockfile, merge exact tested source and publish
@@ -121,24 +125,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmp Cargo.lock verified/Cargo.lock
+          python - <<'PY'
+          from pathlib import Path
+          a = Path("Cargo.lock").read_bytes()
+          b = Path("verified/Cargo.lock").read_bytes()
+          if a.replace(b"\r\n", b"\n") != b.replace(b"\r\n", b"\n"):
+              raise SystemExit("Pinned lockfile contents differ; refusing publication")
+          print("Pinned lockfile matches after CRLF normalization")
+          PY
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(gh release view v0.3.0 --json isDraft --jq .isDraft)" = false
-          test "$(gh release view v0.3.0 --json isPrerelease --jq .isPrerelease)" = false
+          test "$(gh release view v0.3.1 --json isDraft --jq .isDraft)" = false
+          test "$(gh release view v0.3.1 --json isPrerelease --jq .isPrerelease)" = false
           # Never commit from the publish job; the build and PR share the same immutable head.
           for attempt in $(seq 1 20); do
-            pr="$(gh api repos/lgg/mcp-tunnel-deck/pulls/21)"
+            pr="$(gh api repos/lgg/mcp-tunnel-deck/pulls/23)"
             head="$(jq -r .head.sha <<< "$pr")"
             if [ "$head" != "$GITHUB_SHA" ]; then echo "PR head mismatch; refusing publication"; exit 1; fi
             if [ "$(jq -r .merged <<< "$pr")" = true ]; then break; fi
-            test "$(gh api repos/lgg/mcp-tunnel-deck/branches/master --jq .commit.sha)" = "d909200e9d6011165205361b2a2698746af45d06"
+            test "$(gh api repos/lgg/mcp-tunnel-deck/branches/master --jq .commit.sha)" = "10967b5585f51350bdfbfdec802d18e7b8fbf627"
             if [ "$(jq -r .mergeable <<< "$pr")" = true ]; then
-              if gh pr merge 21 --merge --match-head-commit "$GITHUB_SHA"; then break; fi
+              if gh api --method PUT repos/lgg/mcp-tunnel-deck/pulls/23/merge -f sha="$GITHUB_SHA" -f merge_method=merge --jq .merged | grep -Fxq true; then break; fi
             fi
             sleep 3
           done
           for attempt in $(seq 1 20); do
-            pr="$(gh api repos/lgg/mcp-tunnel-deck/pulls/21)"
+            pr="$(gh api repos/lgg/mcp-tunnel-deck/pulls/23)"
             if [ "$(jq -r .merged <<< "$pr")" = true ]; then break; fi
             sleep 2
           done
@@ -148,6 +159,6 @@ jobs:
           test "$(git rev-parse origin/master)" = "$merged"
           git merge-base --is-ancestor "$GITHUB_SHA" "$merged"
           test "$(git rev-parse "$GITHUB_SHA^{tree}")" = "$(git rev-parse "$merged^{tree}")"
-          gh release create v0.3.1 verified/TunnelDeck-v0.3.1-windows-x64.zip verified/TunnelDeck-v0.3.1-windows-x64.zip.sha256 --target "$merged" --latest --title 'TunnelDeck v0.3.1 — Windows x64 Portable' --notes 'Safe update transaction, verified rollback, one-shot profile restoration behind IP checks, embedded runtime defaults, observed tunnel import and profile cards. Windows automated tests, release build, multi-viewport GUI smoke and isolated updater success, managed restoration, IP gate, failed/hung rollback and malformed PE rejection passed. Discovery freshness and bounded vault reads also verified. Actual different-version update, provider routing and live Neo/Mobile handover remain to be verified.'
-          test "$(gh release view v0.3.1 --json isDraft --jq .isDraft)" = false
-          test "$(gh release view v0.3.1 --json isPrerelease --jq .isPrerelease)" = false
+          gh release create v0.3.2 verified/TunnelDeck-v0.3.2-windows-x64.zip verified/TunnelDeck-v0.3.2-windows-x64.zip.sha256 --target "$merged" --latest --title 'TunnelDeck v0.3.2 — Windows x64 Portable' --notes 'Independent native Windows Mini View and tray; actual hidden-root interaction and quit smoke, black main theme, localized system UI language and display-only save without stopping workloads. Includes IP authorization freshness, Relay dispatch fencing, bounded diagnostics and all five updater rollback fixtures. Windows test gate passed; physical multi-monitor behavior, live handover and actual cross-version upgrade require user acceptance.'
+          test "$(gh release view v0.3.2 --json isDraft --jq .isDraft)" = false
+          test "$(gh release view v0.3.2 --json isPrerelease --jq .isPrerelease)" = false

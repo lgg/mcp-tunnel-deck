@@ -43,3 +43,21 @@ Source-only audit on develop/discovery-vault-audit: saved endpoints are prioriti
 ## v0.3.1 combined recovery candidate
 
 Run 48544166597 passed compilation, automated tests, GUI and actual update/resume fixture; rollback fixture timed out using corrupt executable bytes. No stable v0.3.1 was published. Follow-up fixes suppress Windows loader/error dialogs for update processes, reject malformed PE before replacement, add bounded child termination and phase diagnostics, test immediate-exit and hung valid Windows executables plus malformed PE rejection, and wait for legacy/new readiness handshake completion. Discovery/vault audit integrated into the same release candidate. All follow-up changes require the single final Windows gate; live desktop, actual external MCP handover and different-version update remain open.
+
+## Lifecycle follow-up
+
+Source-only audit of current release candidate found a queued IP result could be stamped when the controller received it, rather than when it was actually observed, and one tick reused authorization across sequential awaited port checks. Follow-up records both monotonic and wall-clock observation times, requires fresh authorization immediately before each launch, expires health readings across wall-clock sleep/adjustment, retains a bounded existing-workload grace period during explicit launch rechecks, and performs a fresh IP check before an explicitly requested doctor. Unit fixtures added. This follow-up is separate from the in-flight v0.3.1 gate and has not been compiled or run.
+
+Relay's permission is also an expiring lease shared with its independent worker. It is checked before job claim and again immediately before the tool call after MCP initialization. A stale/blocked lease allows only a pre-dispatch retry; it never replays an uncertain dispatch. Added a fixture verifying expiry without a controller refresh. These follow-up changes remain unverified until the next combined gate.
+
+Provider diagnostic tasks are now single-flight and tracked. They cannot overlap config replacement or an app/client update; stop-all and shutdown cancel them. Relay authorization is refreshed/revoked on controller events rather than only timer ticks.
+
+The follow-up additionally revokes Relay authorization at the beginning of stop/restart/shutdown, retries a startup whose lease expired while preparing the queue, and limits diagnostic process stdout/stderr and execution time. Windows diagnostic output regression fixture added.
+
+## Published v0.3.1 baseline and v0.3.2 candidate
+
+Run 48548243496 passed 73 automated tests, Release build, clean portable/GUI smoke, all five Windows update fixtures (success and managed resume, immediate failed startup rollback, hung startup rollback, IP guard, malformed PE). The publish job failed solely because Windows checkout CRLF differed from Linux LF in Cargo.lock. Recovery run 48552992022 verified exact lockfile contents after line-ending normalization, artifact SHA-256, and identical tested/merged trees; stable v0.3.1 is published, master 10967b5585f51350bdfbfdec802d18e7b8fbf627. v0.3.2 includes the subsequent IP freshness/Relay/diagnostic hardening in PR #23 and LF attributes. Separate final Windows gate required. Live actual migration, physical display behavior and different-version update remain open; do not infer them from CI.
+
+## Reported native shell regression and combined v0.3.2 candidate
+
+User reported v0.3.1 Mini View freezing after root hide; the old CI never hid the root. Replaced immediate GPU child viewports with independent Win32 shell and native interaction/visibility smoke. Main/theme/language improvements and appearance-only settings without workload stops. Also fixed v0.3.2 run 48553939221 diagnostic fixture (the successful child emitted more than 64 bytes); the actual output cap remains enforced; the fixture now runs a deterministic child Rust test harness instead of Windows shell quoting, checks overflow, successful output and timeout. See docs/windows-shell.md. The combined code candidate is uncompiled until the next final Windows gate. Physical desktop acceptance remains required.

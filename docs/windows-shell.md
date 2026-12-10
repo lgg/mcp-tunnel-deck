@@ -1,0 +1,22 @@
+# Windows shell and UI acceptance
+
+## Why the implementation changed
+The v0.3.1 user report shows the Mini View clipped at the bottom, immovable, with unresponsive controls, and the tray missing Mini View switching. Prior GUI CI opened immediate egui child viewports while intentionally leaving the root visible, so it did not cover the reported transition. The suspected freeze mechanism is synchronous nested GPU viewport rendering combined with hiding the root; the actual machine hang has not been captured in a debugger.
+
+HomeRun reference: `apps/desktop/src-tauri/src/window.rs`, `tray.rs`, `apps/desktop/src/pages/MiniView.tsx` and `TrayPanel.tsx`. HomeRun uses independently owned main/mini/tray windows, shows mini before hiding main, restores main on toggle, hides panel on blur, keeps mini on screen, and uses an explicit tray action list. TunnelDeck now adapts those behaviors with a native Win32 GDI shell instead of copying the Tauri/WebView runtime.
+
+## Native shell
+- Tray icon, mini and panel all live on an independent Windows message thread. No egui immediate or deferred child viewports; main rendering is not involved in native drawing, dragging or menu dispatch.
+- The mini is borderless, translucent, optionally topmost (default on), skip-taskbar, physically sized for monitor DPI, and uses a native caption hit region for dragging. The controls remain ordinary client hit regions. Position persists on move completion and close; off-screen positions are clamped on activation/display change.
+- Left click toggles a custom status/action panel near the notification icon. Right click offers Open Main Window, Toggle Mini View, Hide View, Start All, Stop All and Quit. Panel closes on blur or Escape.
+- Main hides only after mini shows successfully, and mini remains until main visibility is confirmed on restore. If native shell initialization fails, main remains available and close-to-tray is disabled. Normal quit signals the controller through the root close path. The Windows shell owns the tray icon rather than a GPU callback.
+- New Windows UI defaults read the user's display/UI language rather than regional formatting. Settings show System language, Русский and English; language/theme preview updates immediately in the main window, and saved preferences update tray labels. Display-only changes do not replace or stop managed profiles.
+- Main uses explicit theme selection, opaque black root background, larger labeled controls, primary save buttons and revised navigation. The mini has independent non-wrapping metric columns and a dedicated status row.
+
+## Automated acceptance
+The Windows portable smoke must render root Profiles/Settings, then actually hide the root; verify the mini is visible and its header returns HTCAPTION; move the window and confirm exact persisted coordinates; send native button messages to restore main; show the tray panel and toggle mini, hide all from the panel, restore root again, and quit through the panel. This replaces the earlier three-frame-only child-viewport marker. Existing updater/rollback, provider, vault and IP tests remain required. These are native message/visibility checks rather than actual physical mouse input.
+
+## Physical desktop checklist
+On the user's Windows 10, test repeated mini/main/tray switching, drag across displays with different DPI and unplug/reconnect, left and right tray click, click-away dismissal, hide and quit from each view, system/English/Russian settings, black theme and narrow-window forms. Confirm MCP calls before and after switches. Record actual screenshots and any startup-error/native-shell-error files. No claim of visual pixel-equivalence or physical acceptance until this is done.
+
+The tray status list is bounded to the configured maximum of 100 profiles, displays four rows at a time, and supports mouse-wheel navigation for additional profiles. Smoke also requires a marker from the actual native tray Quit button and clean process exit. Appearance-only save is tested with a real harmless managed child whose PID must remain unchanged.

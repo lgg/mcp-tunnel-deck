@@ -62,3 +62,11 @@ See [provider architecture and setup](docs/tunnel-providers.md). OpenAI, Cloudfl
 ## Updating and migrating existing profiles
 
 See [update transaction and migration acceptance](docs/update-and-migration.md). The v0.3.1 candidate includes recovery fencing, embedded runtime assets, safe observed import, version-specific staging and restart continuity. Real-machine verification is required. v0.3.0 is a published stable release; the v0.3.1 update/rollback fixtures must pass a separate release gate.
+
+## v0.3.2 lifecycle hardening
+
+IP authorization now expires using observation time and two clocks, rather than a controller delivery timestamp. Relay checks its own lease immediately before dispatch; diagnostics are single-flight and bounded. These follow-up changes require the v0.3.2 final Windows gate. v0.3.1 remains a published, verified stable release.
+
+## Windows Mini View and tray
+
+See [Windows shell behavior and acceptance](docs/windows-shell.md). The v0.3.2 candidate replaces the synchronous egui auxiliary windows with independently handled native Windows windows, while retaining the main egui application. It must pass the new hidden-root native interaction test before release.

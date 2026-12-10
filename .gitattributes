@@ -1,0 +1,8 @@
+# Keep dependency lockfiles and automation scripts stable across Windows and Linux.
+* text=auto
+Cargo.lock text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.ps1 text eol=lf
