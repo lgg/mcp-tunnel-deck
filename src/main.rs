@@ -2,7 +2,7 @@
 use eframe::egui;
 use mcp_tunnel_deck::{adapter,config::{Config,LaunchMode,Profile},controller::{Action,Controller},gate::Gate,i18n::Catalog,supervisor::State,vault::{DpapiVault,SecretProvider}};
 use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,Ordering}}};
-use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended};
+use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint};
 use zeroize::Zeroizing;
 
 fn main()->anyhow::Result<()> {
@@ -37,11 +37,11 @@ fn main()->anyhow::Result<()> {
     Ok(())
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Page {Overview,Profiles,Discovery,Recommended,Settings,Relay,Diagnostics,Updates}
+enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagnostics,Updates}
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    recommendations:Vec<recommended::Recommendation>,rec_search:String,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
+    checkpoint:checkpoint::Checkpoint,recommendations:Vec<recommended::Recommendation>,rec_search:String,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -51,7 +51,8 @@ impl Deck {
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         let exit=Arc::new(AtomicBool::new(false));
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
+        let checkpoint=checkpoint::Checkpoint::load(&root.join("checkpoint.json")).unwrap_or_default();
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -96,7 +97,7 @@ impl eframe::App for Deck {
         });
         if !self.compact {egui::SidePanel::left("nav").default_width(150.).show(ctx,|ui|{
             ui.add_space(12.);
-            for (p,key) in [(Page::Overview,"overview"),(Page::Profiles,"profiles"),(Page::Discovery,"discovery"),(Page::Recommended,"recommended"),(Page::Relay,"relay"),(Page::Diagnostics,"diagnostics"),(Page::Settings,"settings"),(Page::Updates,"updates")] {
+            for (p,key) in [(Page::Overview,"overview"),(Page::Profiles,"profiles"),(Page::Discovery,"discovery"),(Page::Recommended,"recommended"),(Page::Sessions,"sessions"),(Page::Relay,"relay"),(Page::Diagnostics,"diagnostics"),(Page::Settings,"settings"),(Page::Updates,"updates")] {
                 ui.selectable_value(&mut self.page,p,catalog.get(key));ui.add_space(6.);
             }
         });}
@@ -223,6 +224,20 @@ impl eframe::App for Deck {
                             field(ui,catalog.get("target_alias"),&mut self.target_alias);
                             if ui.button(catalog.get("add_target")).clicked()&&!self.target_alias.trim().is_empty(){self.config.relay.targets.entry(self.target_alias.trim().to_owned()).or_default();self.target_alias.clear();}
                             if ui.button(catalog.get("save")).clicked(){save=true;}
+                        });
+                    }
+                    Page::Sessions=>{
+                        ui.heading(catalog.get("sessions"));ui.small(catalog.get("session_intro"));
+                        let cp=&mut self.checkpoint;
+                        field(ui,catalog.get("session_project"),&mut cp.project);
+                        field(ui,catalog.get("session_branch"),&mut cp.branch);
+                        field(ui,catalog.get("session_commit"),&mut cp.commit);
+                        for (key,value) in [("session_goal",&mut cp.goal),("session_constraints",&mut cp.constraints),("session_completed_steps",&mut cp.completed),("session_remaining",&mut cp.remaining),("session_verification",&mut cp.verification),("session_next",&mut cp.next_action)]{ui.label(catalog.get(key));ui.text_edit_multiline(value);}
+                        egui::ComboBox::from_id_salt("session_status").selected_text(catalog.get(cp.outcome.key())).show_ui(ui,|ui|{for outcome in checkpoint::Outcome::ALL{ui.selectable_value(&mut cp.outcome,outcome,catalog.get(outcome.key()));}});
+                        ui.label(format!("{}: {:?}",catalog.get("session_decision"),cp.decision()));
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.button(catalog.get("save")).clicked(){self.message=match cp.save(&self.root.join("checkpoint.json")){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
+                            if ui.button(catalog.get("session_export")).clicked(){self.message=match cp.handoff().and_then(|s|mcp_tunnel_deck::config::atomic_write(&self.root.join("handoff.md"),s.as_bytes())){Ok(())=>format!("{}: {}",catalog.get("session_export"),self.root.join("handoff.md").display()),Err(e)=>e.to_string()};}
                         });
                     }
                     Page::Recommended=>{
