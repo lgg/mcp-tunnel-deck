@@ -6,7 +6,7 @@ function Stop-Fixture([string]$Root) {
     $exe = Join-Path $Root 'TunnelDeck.exe'
     Get-Process -Name TunnelDeck -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
-function Invoke-Fixture([bool]$Rollback, [bool]$Blocked = $false, [bool]$Hung = $false) {
+function Invoke-Fixture([bool]$Rollback, [bool]$Blocked = $false, [bool]$Hung = $false, [bool]$Invalid = $false) {
     $root = Join-Path ([System.IO.Path]::GetTempPath()) ('TunnelDeck update smoke ' + [Guid]::NewGuid().ToString('N'))
     $data = Join-Path $root 'data'
     $stage = Join-Path $data 'staged/test'
@@ -19,7 +19,8 @@ function Invoke-Fixture([bool]$Rollback, [bool]$Blocked = $false, [bool]$Hung = 
     try {
         Copy-Item (Join-Path $source 'TunnelDeck.exe') $current
         Copy-Item $current $helper
-        if ($Rollback) {
+        if ($Invalid) { Set-Content -LiteralPath $next -Value "not a PE file" -Encoding ascii }
+        elseif ($Rollback) {
             # Valid native PE that fails before readiness, rather than a corrupt executable that may invoke a Windows loader dialog.
             $fixtureSource = Join-Path $data 'failed-start.rs'
             if ($Hung) { $code = 'fn main(){std::thread::sleep(std::time::Duration::from_secs(180));}' }
@@ -43,6 +44,16 @@ function Invoke-Fixture([bool]$Rollback, [bool]$Blocked = $false, [bool]$Hung = 
         $proc = Start-Process -FilePath $helper -ArgumentList $arguments -PassThru
         if (!$proc.WaitForExit(100000)) { throw 'Update helper timed out' }
         $proc.Refresh()
+        if ($Invalid) {
+            if ($proc.ExitCode -eq 0) { throw "Invalid PE accepted" }
+            if ((Get-Content (Join-Path $data "update-phase.txt") -Raw).Trim() -ne "invalid-binary") { throw "Invalid PE was not rejected before replacement" }
+            if ((Get-FileHash -LiteralPath $current -Algorithm SHA256).Hash.ToLowerInvariant() -ne $oldDigest) { throw "Current binary changed on invalid PE" }
+            if (Test-Path (Join-Path $data "update-transaction.json")) { throw "Unexpected transaction after invalid PE rejection" }
+            if (!(Test-Path (Join-Path $data "update-resume.json"))) { throw "Missing rejected update intent" }
+            if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash.ToLowerInvariant() -ne $configDigest) { throw "Config changed" }
+            Write-Host "Verified malformed PE rejection before replacement"
+            return
+        }
         if ($Rollback) {
             if ($proc.ExitCode -eq 0) { throw 'Failed startup did not trigger rollback' }
             if ((Get-Content (Join-Path $data 'update-phase.txt') -Raw).Trim() -ne 'rolled-back') { throw 'Rollback phase not recorded' }
@@ -93,3 +104,4 @@ Invoke-Fixture $false
 Invoke-Fixture $true
 Invoke-Fixture $true $false $true
 Invoke-Fixture $false $true
+Invoke-Fixture $false $false $false $true

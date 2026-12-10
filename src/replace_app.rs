@@ -50,6 +50,7 @@ fn transaction_lock(data:&Path)->Result<fs::File>{
 }
 pub fn helper_active(data:&Path)->bool{transaction_lock(data).is_err()}
 pub fn interrupted(data:&Path)->bool{data.join(JOURNAL).exists()||crate::update_resume::exists(data)}
+pub fn marker_pending(data:&Path,nonce:&str)->bool{crate::update_resume::valid_nonce(nonce)&&data.join(format!("update-started-{nonce}")).exists()}
 fn read_journal(data:&Path)->Result<Journal>{
  let path=data.join(JOURNAL);
  if !crate::sessions::plain_file(&path)||fs::metadata(&path)?.len()>4096{bail!("Invalid update journal file");}
@@ -178,7 +179,8 @@ fn wait_started(child:&mut Child,marker:&Path)->bool{
 }
 pub fn mark_started(data:&Path,nonce:&str)->Result<()>{
     if nonce.len()!=32||!nonce.bytes().all(|b|b.is_ascii_hexdigit()){bail!("Invalid update marker");}
-    crate::config::atomic_write(&data.join(format!("update-started-{nonce}")),b"ready")
+    let marker=data.join(format!("update-started-{nonce}"));if marker.exists(){bail!("Startup marker already exists");}
+    crate::config::atomic_write(&marker,b"ready")
 }
 pub fn cleanup_helpers(data:&Path){
     if let Ok(entries)=fs::read_dir(data){for entry in entries.flatten(){let p=entry.path();if p.is_file()&&p.file_name().and_then(|s|s.to_str()).map(|s|s.starts_with("update-helper-")&&s.ends_with(".exe")).unwrap_or(false){let _=fs::remove_file(p);}}}

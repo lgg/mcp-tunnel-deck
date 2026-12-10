@@ -39,3 +39,7 @@ Windows job 149122491115 in run 48538035769 passed the unit/integration suite, r
 ## Discovery and local data follow-up
 
 Source-only audit on develop/discovery-vault-audit: saved endpoints are prioritized over opportunistic port candidates, known probes continue if listener enumeration is unavailable, individual health observations expire, and provider installation invalidates old health samples. Vault reads are bounded and non-regular local data files are rejected. Inspector displays discovered PID and capabilities. Added candidate priority, health expiry and malformed vault fixtures. These changes are not in the current v0.3.1 release run and have not yet been compiled. No extra CI triggered.
+
+## v0.3.1 combined recovery candidate
+
+Run 48544166597 passed compilation, automated tests, GUI and actual update/resume fixture; rollback fixture timed out using corrupt executable bytes. No stable v0.3.1 was published. Follow-up fixes suppress Windows loader/error dialogs for update processes, reject malformed PE before replacement, add bounded child termination and phase diagnostics, test immediate-exit and hung valid Windows executables plus malformed PE rejection, and wait for legacy/new readiness handshake completion. Discovery/vault audit integrated into the same release candidate. All follow-up changes require the single final Windows gate; live desktop, actual external MCP handover and different-version update remain open.

@@ -83,7 +83,7 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool,tray_panel:bool,tray_anchor:Option<egui::Pos2>,tray_focused:bool,tray_signal:Arc<std::sync::Mutex<Option<TrayRequest>>>,tray_state:u8,tray_counts:Option<ui_design::Counts>,widget_position:Option<egui::Pos2>,widget_last_saved:Option<[f32;2]>,widget_seed:Option<egui::Pos2>, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,post_update_started:std::time::Instant,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -96,7 +96,7 @@ impl Deck {
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog,tray_signal.clone()).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,tray_counts:None,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,tray_counts:None,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -554,7 +554,7 @@ impl eframe::App for Deck {
                 if let Some(nonce)=self.post_update.as_ref(){match replace_app::mark_started(&self.root,nonce){Ok(())=>self.post_update_ready=true,Err(e)=>self.message=e.to_string()}}
             }
             // The updater must finish committing the binary before any owned child is started.
-            if self.post_update_ready&&!replace_app::helper_active(&self.root){
+            if self.post_update_ready&&!replace_app::helper_active(&self.root)&&self.post_update.as_deref().is_some_and(|nonce|!replace_app::marker_pending(&self.root,nonce)){
                 if let Some(nonce)=self.post_update.take(){
                     if self.root.join("update-transaction.json").exists(){self.message=catalog.get("update_interrupted").into();}
                     else{match Config::load(&self.root.join("config.json")).and_then(|saved|mcp_tunnel_deck::update_resume::Plan::take(&self.root,&saved,&nonce)){
@@ -566,6 +566,7 @@ impl eframe::App for Deck {
                 }
             }
         }
+        if self.post_update.is_some()&&self.post_update_started.elapsed()>Duration::from_secs(60){self.post_update=None;self.message="Update verification timed out; automatic startup blocked. Review Updates and backups.".into();}
         // Finish borrowing catalog and drawing before mutating the entire application.
         if discard_draft{if let Some(saved)=snapshot.saved_config{self.ip_input=saved.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");self.config=saved;self.message=self.catalog.get("draft_discarded").into();}}else if save&&valid_json{self.save();}else if save{self.message=self.catalog.get("invalid_json").into();}
     }
