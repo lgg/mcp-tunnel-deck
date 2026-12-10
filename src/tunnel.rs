@@ -209,9 +209,14 @@ pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
 }
 
 #[cfg(all(test,windows))]mod bounded_output_tests{use super::*;
+ #[test]fn diagnostic_child_fixture(){println!("DIAGNOSTIC_FIXTURE_OK");}
+ #[test]fn diagnostic_child_timeout_fixture(){if std::env::var_os("TUNNELDECK_TEST_DIAGNOSTIC_SLEEP").is_some(){std::thread::sleep(Duration::from_secs(10));}}
  #[tokio::test]async fn diagnostic_output_and_timeout_are_bounded(){
-  let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
-  let dir=tempfile::tempdir().unwrap();let mut cmd=tokio::process::Command::new(&exe);cmd.current_dir(dir.path()).args(["/d","/q","/c","echo 123456789"]);assert!(bounded_output(cmd,4,Duration::from_secs(5)).await.is_err());
-  let mut cmd=tokio::process::Command::new(&exe);cmd.current_dir(dir.path()).args(["/d","/q","/c","echo ok"]);let out=bounded_output(cmd,4096,Duration::from_secs(5)).await.unwrap();assert!(out.status.success());assert!(String::from_utf8_lossy(&out.stdout).contains("ok"));
+  let exe=std::env::current_exe().unwrap();
+  let child=|test:&str|{let mut cmd=tokio::process::Command::new(&exe);cmd.args(["--exact",test,"--nocapture"]);cmd};
+  let name="tunnel::bounded_output_tests::diagnostic_child_fixture";
+  assert!(bounded_output(child(name),4,Duration::from_secs(5)).await.is_err());
+  let out=bounded_output(child(name),4096,Duration::from_secs(5)).await.unwrap();assert!(out.status.success());assert!(String::from_utf8_lossy(&out.stdout).contains("DIAGNOSTIC_FIXTURE_OK"));
+  let mut slow=child("tunnel::bounded_output_tests::diagnostic_child_timeout_fixture");slow.env("TUNNELDECK_TEST_DIAGNOSTIC_SLEEP","1");assert!(bounded_output(slow,4096,Duration::from_millis(250)).await.is_err());
  }
 }

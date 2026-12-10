@@ -326,3 +326,12 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 #[cfg(test)]mod display_settings_tests{use super::*;
  #[test]fn display_changes_do_not_rebuild_workloads(){let c=Config::default();let mut next=c.clone();next.locale="ru".into();next.dark=false;next.widget_always_on_top=false;next.close_to_tray=false;next.start_with_windows=true;assert!(display_only(&c,&next));next.profiles[0].endpoint="http://127.0.0.1:7777/mcp".into();assert!(!display_only(&c,&next));next=c.clone();next.ip.enabled=true;assert!(!display_only(&c,&next));}
 }
+
+#[cfg(all(test,windows))]mod display_runtime_tests{use super::*;
+ #[test]fn changing_language_keeps_owned_process_alive(){
+  let temp=tempfile::tempdir().unwrap();let root=temp.path().join("data");let mut config=Config::default();config.profiles=vec![crate::config::Profile{id:"display-fixture".into(),name:"Fixture".into(),mode:LaunchMode::Cmd,shell_command:"ping -n 30 127.0.0.1 > nul".into(),hide_console:true,auto_start:true,..Default::default()}];config.save(&root.join("config.json")).unwrap();
+  let controller=Controller::launch(config.clone(),root.clone(),false).unwrap();let start=Instant::now();let pid=loop{if let Ok(s)=controller.snapshot.lock(){if let Some(pid)=s.entries.first().and_then(|e|e.pid){break pid;}}assert!(start.elapsed()<Duration::from_secs(12),"fixture did not start");std::thread::sleep(Duration::from_millis(100));};
+  config.locale="ru".into();config.dark=false;controller.tx.send(Action::Apply(config)).unwrap();let start=Instant::now();loop{if let Ok(s)=controller.snapshot.lock(){if s.config_revision>0{assert_eq!(s.entries.first().and_then(|e|e.pid),Some(pid));assert_eq!(s.saved_config.as_ref().unwrap().locale,"ru");break;}}assert!(start.elapsed()<Duration::from_secs(8),"display save was not applied");std::thread::sleep(Duration::from_millis(100));}
+  controller.tx.send(Action::StopAll).unwrap();drop(controller);
+ }
+}

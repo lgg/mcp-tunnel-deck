@@ -1,6 +1,6 @@
 //! Monochrome shared UI and HomeRun-inspired compact surfaces.
 use eframe::egui::{self,Color32,Stroke,CornerRadius,Margin,RichText};
-use mcp_tunnel_deck::{controller::Snapshot,supervisor::State,gate::Gate};
+use mcp_tunnel_deck::{controller::Snapshot,supervisor::State,gate::Gate,i18n::Catalog};
 pub fn style(ctx:&egui::Context,dark:bool){
  ctx.set_theme(if dark{egui::ThemePreference::Dark}else{egui::ThemePreference::Light});
  let mut s=(*ctx.style()).clone();let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
@@ -16,7 +16,23 @@ pub fn style(ctx:&egui::Context,dark:bool){
  ctx.set_style(s);
 }
 pub fn primary(ui:&egui::Ui,label:&str)->egui::Button<'static>{let dark=ui.visuals().dark_mode;egui::Button::new(RichText::new(label.to_owned()).strong().color(if dark{Color32::BLACK}else{Color32::WHITE})).fill(if dark{Color32::from_gray(235)}else{Color32::from_gray(28)}).stroke(Stroke::NONE).corner_radius(8)}
-pub fn navigation(ui:&mut egui::Ui,label:&str,selected:bool)->egui::Response{let dark=ui.visuals().dark_mode;let fg=Color32::from_gray(if selected{if dark{245}else{20}}else if dark{180}else{65});let fill=if selected{Color32::from_gray(if dark{30}else{223})}else{Color32::TRANSPARENT};ui.add_sized([ui.available_width(),38.],egui::Button::new(RichText::new(label).color(fg).size(14.)).fill(fill).stroke(Stroke::NONE).corner_radius(8))}
+pub fn navigation(ui:&mut egui::Ui,label:&str,selected:bool)->egui::Response{
+ let dark=ui.visuals().dark_mode;let fg=Color32::from_gray(if selected{if dark{245}else{20}}else if dark{180}else{65});
+ ui.scope(|ui|{
+  let v=ui.visuals_mut();v.widgets.inactive.weak_bg_fill=Color32::TRANSPARENT;v.widgets.inactive.bg_stroke=Stroke::NONE;v.widgets.hovered.weak_bg_fill=Color32::from_gray(if dark{22}else{230});v.widgets.hovered.bg_stroke=Stroke::NONE;v.widgets.active.weak_bg_fill=Color32::from_gray(if dark{38}else{210});v.widgets.active.bg_stroke=Stroke::NONE;
+  v.selection.bg_fill=Color32::from_gray(if dark{30}else{223});v.selection.stroke=Stroke::NONE;
+  ui.with_layout(egui::Layout::top_down(egui::Align::Min),|ui|ui.add_sized([ui.available_width(),38.],egui::Button::new(RichText::new(label).color(fg).size(14.)).selected(selected).corner_radius(8))).inner
+ }).inner
+}
+pub fn metrics(ui:&mut egui::Ui,s:&Snapshot,catalog:&Catalog){
+ let c=counts(s);let values=[(c.local,"widget_local"),(c.tunnels,"widget_tunnels"),(c.waiting,"widget_waiting"),(c.offline,"widget_offline")];
+ let cols=if ui.available_width()>=540.{4}else{2};
+ for row in values.chunks(cols){ui.columns(row.len(),|uis|{for (ui,(n,key)) in uis.iter_mut().zip(row.iter()){
+  let dark=ui.visuals().dark_mode;egui::Frame::new().fill(Color32::from_gray(if dark{11}else{255})).stroke(Stroke::new(1.,Color32::from_gray(if dark{34}else{220}))).corner_radius(10).inner_margin(Margin::same(12)).show(ui,|ui|{
+   ui.set_min_width(ui.available_width());ui.label(RichText::new(n.to_string()).size(24.).strong());ui.small(catalog.get(key));
+  });
+ }});ui.add_space(4.);}
+}
 pub fn section(ui:&mut egui::Ui,title:&str,hint:&str,body:impl FnOnce(&mut egui::Ui)){
  ui.add_space(12.);
  let fill=if ui.visuals().dark_mode{Color32::from_gray(8)}else{Color32::WHITE};
