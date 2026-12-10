@@ -84,7 +84,9 @@ pub async fn install_client(portable:&Path,release:&Release)->Result<PathBuf>{
     let downloads=portable.join("data/downloads");let archive=download(CLIENT_REPO,release,None,&downloads).await?;
     extract_verified(&archive,&target)?;
     let binary=match crate::tunnel::find_binary(&target,"tunnel-client.exe"){Ok(p)=>p,Err(e)=>{let _=fs::remove_dir_all(&target);return Err(e);}};
-    if crate::tunnel::version(&binary).await.is_err(){let _=fs::remove_dir_all(&target);bail!("Downloaded client failed its version check");}
+    let version=crate::tunnel::version(&binary).await.ok().and_then(|v|semver::Version::parse(&v).ok());
+    let tag=parse_tag(&release.tag_name)?;
+    if !version.map(|v|(v.major,v.minor,v.patch)==(tag.major,tag.minor,tag.patch)&&v.pre.is_empty()).unwrap_or(false){let _=fs::remove_dir_all(&target);bail!("Downloaded client failed its version check");}
     Ok(binary)
 }
 pub fn digest_file(path:&Path)->Result<String>{
@@ -93,4 +95,19 @@ pub fn digest_file(path:&Path)->Result<String>{
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn tags_strict(){assert!(parse_tag("v0.1.0").is_ok());assert!(parse_tag("../bad").is_err());assert!(parse_tag("v0.1.0-beta.1").is_err());}
+}
+
+pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<PathBuf>{
+    let current=semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
+    if parse_tag(&release.tag_name)?<=current{bail!("Release is not newer than the running application");}
+    let root=portable.join("data/staged").join(&release.tag_name);
+    if root.exists(){bail!("Staging already exists; remove it only after inspecting the previous attempt");}
+    let archive=download(APP_REPO,release,Some(token),&portable.join("data/downloads")).await?;
+    extract_verified(&archive,&root)?;
+    let binary=crate::tunnel::find_binary(&root,"TunnelDeck.exe")?;
+    let mut cmd=tokio::process::Command::new(&binary);cmd.arg("--self-check").kill_on_drop(true);
+    #[cfg(windows)]cmd.creation_flags(0x08000000);
+    let status=tokio::time::timeout(Duration::from_secs(15),cmd.status()).await??;
+    if !status.success(){bail!("New binary failed preflight; current executable is unchanged");}
+    Ok(binary)
 }

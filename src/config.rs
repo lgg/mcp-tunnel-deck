@@ -38,6 +38,7 @@ impl Profile {
             LaunchMode::Cmd | LaunchMode::PowerShell if self.shell_command.trim().is_empty() => bail!("Shell command is required"),
             _ => {}
         }
+        if self.env.keys().any(|k| { let key=k.to_ascii_uppercase(); key.ends_with("_TOKEN")||key.ends_with("_API_KEY")||key.ends_with("_SECRET")||key.ends_with("_PASSWORD")||matches!(key.as_str(),"TOKEN"|"PASSWORD"|"SECRET"|"API_KEY"|"AUTHORIZATION"|"CONTROL_PLANE_TUNNEL_ID") }) { bail!("Sensitive environment variables must use secret references"); }
         if self.env.keys().any(|k| self.secret_env.contains_key(k)) { bail!("Duplicate plain/secret environment key"); }
         for k in self.env.keys().chain(self.secret_env.keys()) {
             if k.is_empty() || k.contains('=') || k.contains('\0') { bail!("Invalid environment key"); }
@@ -56,6 +57,7 @@ pub struct Config {
     pub start_with_windows: bool,
     pub close_to_tray: bool,
     pub widget_always_on_top: bool,
+    pub github_token_secret: String,
     pub ip: IpPolicy,
     pub relay_enabled: bool,
     pub tunnel_client: crate::tunnel::ClientSettings,
@@ -64,7 +66,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { version: 1, locale: "system".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
+        Self { version: 1, locale: "system".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
             Profile { id: "browser-neo".into(), name: "BrowserOS Neo".into(), endpoint: "http://127.0.0.1:9010/mcp".into(), ..Profile::default() },
             Profile { id: "mobile-mcp".into(), name: "Mobile MCP".into(), endpoint: "http://127.0.0.1:9020/mcp".into(), ..Profile::default() },
         ] }

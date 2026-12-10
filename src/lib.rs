@@ -13,3 +13,4 @@ pub mod relay_config;
 pub mod updates;
 pub mod platform;
 pub mod event_log;
+pub mod replace_app;
