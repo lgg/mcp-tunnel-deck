@@ -46,7 +46,7 @@ jobs:
           New-Item -ItemType Directory -Path dist/portable,dist/out -Force | Out-Null
           Copy-Item target/release/mcp-tunnel-deck.exe dist/portable/TunnelDeck.exe
           Copy-Item README.md,CHANGELOG.md dist/portable/
-          Copy-Item -Recurse locales,adapters,docs dist/portable/
+          Copy-Item -Recurse locales,adapters,docs,catalog dist/portable/
           Compress-Archive -Path dist/portable/* -DestinationPath dist/out/TunnelDeck-v0.1.0-windows-x64.zip
           $zip = 'dist/out/TunnelDeck-v0.1.0-windows-x64.zip'
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -127,4 +127,4 @@ jobs:
           git fetch origin master
           test "$(git rev-parse origin/master)" = "$merged"
           git merge-base --is-ancestor "$tested_head" "$merged"
-          gh release create v0.1.0 verified/TunnelDeck-v0.1.0-windows-x64.zip verified/TunnelDeck-v0.1.0-windows-x64.zip.sha256 --target "$merged" --title 'TunnelDeck v0.1.0 — Windows x64 Portable' --notes 'First Windows portable release. Automated unit, local mock integration, build, and portable smoke checks passed in the release workflow. Real BrowserOS Neo, Mobile MCP, OpenAI tunnel credentials, VPN, and desktop acceptance remain to be verified on the target machine. See docs/windows-acceptance.md.'
+          gh release create v0.1.0 verified/TunnelDeck-v0.1.0-windows-x64.zip verified/TunnelDeck-v0.1.0-windows-x64.zip.sha256 --target "$merged" --title 'TunnelDeck v0.1.0 — Windows x64 Portable' --notes 'First Windows portable release including Recommended MCP catalog and manual session checkpoint. Automated unit, local mock integration, build, and portable smoke checks passed in the release workflow. Real BrowserOS Neo, Mobile MCP, Docker Toolkit, OpenAI tunnel credentials, VPN, and desktop acceptance remain to be verified on the target machine. Automatic session recovery and AI providers are not included. See docs/windows-acceptance.md.'
