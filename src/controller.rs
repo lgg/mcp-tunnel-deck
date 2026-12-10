@@ -7,7 +7,7 @@ pub struct Entry{pub id:String,pub name:String,pub endpoint:String,pub mode:Laun
 #[derive(Clone,Debug,Default)]
 pub struct RelayView{pub enabled:bool,pub desired:bool,pub alive:bool,pub paused:bool,pub jobs:Vec<Job>,pub error:String}
 #[derive(Clone,Debug,Default)]
-pub struct UpdateView{pub latest_client:Option<updates::Release>,pub latest_app:Option<updates::Release>,pub version:String,pub message:String,pub busy:bool,pub staged:bool,pub exit_for_update:bool}
+pub struct UpdateView{pub latest_client:Option<updates::Release>,pub latest_app:Option<updates::Release>,pub version:String,pub message:String,pub busy:bool,pub staged:bool,pub staged_version:String,pub exit_for_update:bool}
 #[derive(Clone,Debug)]
 pub struct Snapshot{
     pub entries:Vec<Entry>,pub gate:Gate,pub message:String,pub relay:RelayView,pub updates:UpdateView,
@@ -20,7 +20,7 @@ enum ResultEvent{
     Gate(Gate,u64,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
     Inspect(u64,anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<crate::recommended::DockerInventory>),DockerProbe(u64,anyhow::Result<crate::recommended::DockerProbe>),Summary(anyhow::Result<String>),Runner(u64,anyhow::Result<crate::runner::RunState>),Doctor(anyhow::Result<String>),
     ClientCheck(anyhow::Result<updates::Release>),Version(anyhow::Result<String>),
-    ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<(PathBuf,String)>),
+    ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<(String,PathBuf,String)>),
 }
 pub struct Controller{pub tx:mpsc::UnboundedSender<Action>,pub snapshot:Arc<Mutex<Snapshot>>,thread:Option<std::thread::JoinHandle<()>>}
 impl Controller{
@@ -90,7 +90,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut gate_time:Option<Instant>=None;let mut gate_pending=false;let mut gate_epoch=0_u64;let mut health_pending=false;let mut health_time:Option<Instant>=None;
     let mut generation=0_u64;
     let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
-    let mut update=UpdateView::default();let mut staged:Option<(PathBuf,String)>=None;
+    let mut update=UpdateView::default();let mut staged:Option<(String,PathBuf,String)>=None;
     let mut found=vec![];let mut scanning=false;let mut inspector=None;let mut inspect_epoch=0_u64;let mut docker_status=String::new();let mut docker_pending=false;let mut docker_inventory=None;let mut docker_probe=None;let mut docker_probe_busy=false;let mut docker_probe_error=String::new();let mut docker_probe_epoch=0_u64;let mut docker_probe_task:Option<tokio::task::JoinHandle<()>>=None;let mut handoff_busy=false;let mut handoff_result=None;let mut handoff_error=String::new();let mut handoff_owner=String::new();let mut runner_active:Option<String>=None;let mut runner_message=String::new();let mut runner_epoch=0_u64;let mut runner_task:Option<tokio::task::JoinHandle<()>>=None;
     let mut events=EventLog::new(&portable.join("logs"));let mut previous_states=BTreeMap::new();
     loop{
@@ -167,18 +167,19 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                             if let Some(release)=update.latest_client.clone(){update.busy=true;let tx=results_tx.clone();let portable=portable.clone();tokio::spawn(async move{let result=updates::install_client(&portable,&release).await.map(|_|release.tag_name);let _=tx.send(ResultEvent::ClientInstall(result));});}
                         }else{update.message="Select managed client mode and stop all workloads before installation".into();}
                     }
-                    Some(Action::CheckApp)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();let root=root.clone();let id=config.github_token_secret.clone();tokio::spawn(async move{
+                    Some(Action::CheckApp)=>{if !update.busy{update.busy=true;staged=None;update.staged=false;update.staged_version.clear();update.latest_app=None;let tx=results_tx.clone();let root=root.clone();let id=config.github_token_secret.clone();tokio::spawn(async move{
                         let result=async{let key=DpapiVault::new(root.join("secrets")).get(&id).map_err(|_|anyhow::anyhow!("Save a GitHub read token in the configured secret before checking private releases"))?;updates::latest(updates::APP_REPO,Some(std::str::from_utf8(&key)?)).await}.await;
                         let _=tx.send(ResultEvent::AppCheck(result));
                     });}}
-                    Some(Action::StageApp)=>{if !update.busy{if let Some(release)=update.latest_app.clone(){update.busy=true;let tx=results_tx.clone();let root=root.clone();let portable=portable.clone();let id=config.github_token_secret.clone();tokio::spawn(async move{
-                        let result=async{let key=DpapiVault::new(root.join("secrets")).get(&id)?;updates::stage_app(&portable,&release,std::str::from_utf8(&key)?).await}.await;
+                    Some(Action::StageApp)=>{if !update.busy{if let Some(release)=update.latest_app.clone(){update.busy=true;staged=None;update.staged=false;update.staged_version.clear();let tx=results_tx.clone();let root=root.clone();let portable=portable.clone();let id=config.github_token_secret.clone();tokio::spawn(async move{
+                        let result=async{let key=DpapiVault::new(root.join("secrets")).get(&id)?;let (path,digest)=updates::stage_app(&portable,&release,std::str::from_utf8(&key)?).await?;Ok((release.tag_name,path,digest))}.await;
                         let _=tx.send(ResultEvent::AppStage(result));
                     });}}}
                     Some(Action::ApplyStaged)=>{
                         // Do not interrupt a scheduled tool dispatch or active runner. Only owned processes are stopped.
                         if !update.busy&&!crate::replace_app::interrupted(&root)&&!scanning&&!relay_desired&&relay.is_none()&&!docker_probe_busy&&runner_active.is_none()&&!handoff_busy{
-                            if let Some((path,digest))=&staged{
+                            if let Some((version,path,digest))=&staged{
+                                if update.latest_app.as_ref().map(|r|&r.tag_name)!=Some(version){update.message="Stage the current selected release again".into();continue;}
                                 let desired=all.values().filter(|s|s.profile.mode!=LaunchMode::Observe&&(s.desired||s.pid().is_some())).map(|s|s.profile.id.clone()).collect::<Vec<_>>();
                                 match crate::update_resume::Plan::create(&root,&config,desired.clone()).and_then(|p|{p.save(&root)?;Ok(p)}){
                                     Ok(plan)=>{
@@ -229,7 +230,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         Err(e)=>update.message=e.to_string()
                     }},
                     Some(ResultEvent::AppCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Application release {}",v.tag_name);update.latest_app=Some(v);},Err(e)=>update.message=format!("Private release check failed: {e}")}},
-                    Some(ResultEvent::AppStage(r))=>{update.busy=false;match r{Ok(path)=>{staged=Some(path);update.staged=true;update.message="Verified replacement staged; apply to restart owned profiles (stop Relay and active jobs first)".into();},Err(e)=>update.message=e.to_string()}},
+                    Some(ResultEvent::AppStage(r))=>{update.busy=false;match r{Ok((tag,path,digest))=>{update.staged_version=tag.clone();staged=Some((tag,path,digest));update.staged=true;update.message="Verified replacement staged; apply to restart owned profiles (stop Relay and active jobs first)".into();},Err(e)=>update.message=e.to_string()}},
                     _=>{}
                 }
             },

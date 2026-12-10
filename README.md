@@ -58,3 +58,7 @@ Runner configuration is stored per session in runner-settings.json. Arguments an
 ## v0.3.0: multiple providers and redesigned Windows surfaces
 
 See [provider architecture and setup](docs/tunnel-providers.md). OpenAI, Cloudflare, ngrok and Custom coexist; Gemini CLI configuration can be copied without credentials. A new black theme, grouped settings, separate translucent Mini View and custom tray popover follow HomeRun's behavior while retaining monochrome styling. Existing v0.2.0 OpenAI profile data stays compatible. No automatic public exposure or unverified remote access claim.
+
+## Updating and migrating existing profiles
+
+See [update transaction and migration acceptance](docs/update-and-migration.md). The follow-up candidate includes recovery fencing, embedded runtime assets, safe observed import, version-specific staging and restart continuity. Real-machine verification is required; the currently executing v0.3.0 CI does not contain these follow-up changes.

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — update continuity and migration
+
+- Transaction lock, verified backup, atomic executable swap, interrupted-update acknowledgement and one-shot managed profile restoration behind IP checks.
+- Explicit staged release version, retryable isolated staging, embedded current runtime assets and custom override directories.
+- Safe bulk observed import, linked tunnel creation, profile cards and update regression fixtures.
+- Windows end-to-end update/rollback fixture script added; actual test execution pending.
+
 ## v0.3.0
 
 - Per-profile tunnel provider abstraction with OpenAI compatibility, externally managed Cloudflare and ngrok, and configurable custom command adapter.

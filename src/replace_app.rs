@@ -123,7 +123,7 @@ fn wait_started(child:&mut Child,marker:&Path)->bool{
     let start=Instant::now();
     while start.elapsed()<Duration::from_secs(20){
         if !matches!(child.try_wait(),Ok(None)){return false;}
-        if crate::sessions::plain_file(marker)&&fs::read(marker).ok().as_deref()==Some(b"ready"){return true;}
+        if crate::sessions::plain_file(marker)&&fs::metadata(marker).map(|m|m.len()==5).unwrap_or(false)&&fs::read(marker).ok().as_deref()==Some(b"ready"){return true;}
         std::thread::sleep(Duration::from_millis(200));
     }
     false

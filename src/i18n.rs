@@ -3,6 +3,7 @@ use std::{collections::{BTreeMap,BTreeSet},path::Path};
 pub struct Catalog{fallback:BTreeMap<String,String>,selected:BTreeMap<String,String>}
 fn valid(code:&str)->bool{!code.is_empty()&&code.len()<=20&&code.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-')}
 impl Catalog{
+    pub fn builtin(locale:&str)->Result<Self>{let fallback:BTreeMap<String,String>=serde_json::from_str(include_str!("../locales/en.json"))?;let selected=if locale=="ru"{serde_json::from_str(include_str!("../locales/ru.json"))?}else{fallback.clone()};Ok(Self{fallback,selected})}
     pub fn load(locale:&str,custom:&Path)->Result<Self>{Self::load_layers(locale,custom,custom,false)}
     pub fn load_portable(locale:&str,portable:&Path,data:&Path)->Result<Self>{Self::load_layers(locale,&portable.join("locales"),&data.join("locales"),true)}
     fn load_layers(locale:&str,bundled:&Path,custom:&Path,embedded_first:bool)->Result<Self>{

@@ -24,6 +24,7 @@ fn main(){
 fn run()->anyhow::Result<()> {
     let args:Vec<_>=std::env::args_os().skip(1).collect();
     if args.first().and_then(|s|s.to_str())==Some("--self-check"){
+        if let Some(tag)=args.get(1){anyhow::ensure!(tag==concat!("v",env!("CARGO_PKG_VERSION")),"Staged binary version does not match release");}
         Config::default().validate()?;
         let temp=tempfile::tempdir()?;
         Queue::open(&temp.path().join("relay.sqlite3"))?;
@@ -82,7 +83,7 @@ struct Deck {
 impl Deck {
     fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File,ctx:&egui::Context,autostart:bool,post_update:Option<String>,smoke:bool)->Self {
         let locale=if config.locale=="system"{system_locale()}else{config.locale.clone()};
-        let catalog=Catalog::load_portable(&locale,&portable,&root).unwrap_or_else(|_|Catalog::load("en",std::path::Path::new(".")).expect("embedded English"));
+        let catalog=Catalog::load_portable(&locale,&portable,&root).unwrap_or_else(|_|Catalog::builtin("en").expect("embedded English"));
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         let exit=Arc::new(AtomicBool::new(false));let tray_signal=Arc::new(std::sync::Mutex::new(None));
         let widget_position=fs::read(root.join("widget-position.json")).ok().and_then(|b|serde_json::from_slice::<[f32;2]>(&b).ok()).filter(|p|p.iter().all(|n|n.is_finite()&&n.abs()<100000.)).map(|p|egui::pos2(p[0],p[1]));
@@ -169,10 +170,15 @@ impl eframe::App for Deck {
                     }
                     Page::Profiles=>{
                         ui.heading(catalog.get("profiles"));ui.small(catalog.get("apply_hint"));
+                        ui.horizontal_wrapped(|ui|{if ui.add_sized([144.,36.],egui::Button::new(catalog.get("save"))).clicked(){save=true;}if ui.button(catalog.get("import_openai")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}});
                         let mut remove=None;let mut add_for=None;
                         for (i,p) in self.config.profiles.iter_mut().enumerate(){
                             ui.push_id(i,|ui|{
-                                egui::CollapsingHeader::new(&p.name).id_salt("profile").show(ui,|ui|{
+                                let heading=p.name.clone();let kind=p.tunnel.as_ref().map(|t|t.provider.label()).unwrap_or("MCP");
+                                ui_design::section(ui,&heading,kind,|ui|{
+                                if !p.endpoint.is_empty(){ui.label(egui::RichText::new(&p.endpoint).size(12.).monospace());}
+                                ui.small(catalog.get(mode_key(&p.mode)));
+                                egui::CollapsingHeader::new(catalog.get("edit_profile")).id_salt("profile").show(ui,|ui|{
                                     field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);if field(ui,catalog.get("endpoint"),&mut p.endpoint){if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
                                     egui::ComboBox::from_id_salt("mode").selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
@@ -220,13 +226,13 @@ impl eframe::App for Deck {
                                     if p.mode==LaunchMode::Direct{if let Some(t)=&mut p.tunnel{if !t.provider.is_default(){ui.checkbox(&mut t.external_route_ack,catalog.get("provider_ack"));}}}
                                     if ui.button(catalog.get("remove")).clicked(){remove=Some(i);}
                                 });
+                                });
                             });
                         }
                         if let Some(i)=remove{self.config.profiles.remove(i);}
                         if let Some(id)=add_for{match tunnel::new_binding(&self.config,Some(&id)){Ok(p)=>self.config.profiles.push(p),Err(e)=>self.message=e.to_string()}}
                         if ui.button(catalog.get("add")).clicked(){self.config.profiles.push(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Profile::default()});}
                         if ui.button(catalog.get("add_tunnel")).clicked(){match tunnel::new_binding(&self.config,None){Ok(p)=>self.config.profiles.push(p),Err(e)=>self.message=e.to_string()}}
-                        if ui.button(catalog.get("import_openai")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}
                         if !self.imports.is_empty(){
                             ui.small(catalog.get("import_observe_hint"));
                             if ui.button(catalog.get("import_all_observe")).clicked(){let mut n=0;let mut failures=0;for item in &self.imports{match tunnel::add_observed(&mut self.config,item){Ok(true)=>n+=1,Ok(false)=>{},Err(_)=>failures+=1}}self.message=format!("{}: {n} · {}: {failures}",catalog.get("import_added"),catalog.get("import_skipped"));}
@@ -461,8 +467,8 @@ impl eframe::App for Deck {
                         if let Some(release)=&snapshot.updates.latest_client{ui.label(&release.tag_name);if ui.add_enabled(!snapshot.updates.busy&&self.config.tunnel_client.mode==tunnel::ClientMode::Managed,egui::Button::new(catalog.get("install_client"))).clicked(){let _=self.controller.tx.send(Action::InstallClient);}}
                         ui.separator();ui.heading("TunnelDeck");ui.small(catalog.get("private_token_hint"));
                         if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_updates"))).clicked(){let _=self.controller.tx.send(Action::CheckApp);}
-                        if let Some(release)=&snapshot.updates.latest_app{ui.label(&release.tag_name);if let Some(body)=&release.body{ui.collapsing(catalog.get("release_notes"),|ui|{ui.label(body.chars().take(4000).collect::<String>());});}if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("stage_update"))).clicked(){let _=self.controller.tx.send(Action::StageApp);}}
-                        if snapshot.updates.staged{ui.small(catalog.get("update_restart_hint"));if ui.add_enabled(!snapshot.updates.busy&&!snapshot.relay.desired&&!snapshot.relay.alive&&snapshot.runner_active.is_none()&&!snapshot.docker_probe_busy&&!snapshot.handoff_busy,egui::Button::new(catalog.get("apply_update"))).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}}
+                        if let Some(release)=&snapshot.updates.latest_app{ui.label(&release.tag_name);if let Some(body)=&release.body{ui.collapsing(catalog.get("release_notes"),|ui|{ui.label(body.chars().take(4000).collect::<String>());});}if ui.add_enabled(!snapshot.updates.busy&&mcp_tunnel_deck::updates::parse_tag(&release.tag_name).ok().zip(semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()).is_some_and(|(new,current)|new>current),egui::Button::new(catalog.get("stage_update"))).clicked(){let _=self.controller.tx.send(Action::StageApp);}}
+                        if snapshot.updates.staged{ui.strong(format!("{} {}",catalog.get("staged_version"),snapshot.updates.staged_version));ui.small(catalog.get("update_restart_hint"));if ui.add_enabled(!snapshot.updates.busy&&!snapshot.relay.desired&&!snapshot.relay.alive&&snapshot.runner_active.is_none()&&!snapshot.docker_probe_busy&&!snapshot.handoff_busy,egui::Button::new(catalog.get("apply_update"))).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}}
                         if self.post_update.is_none()&&replace_app::interrupted(&self.root){ui.label(catalog.get("update_interrupted"));if ui.button(catalog.get("update_discard")).clicked(){let _=self.controller.tx.send(Action::DiscardUpdateIntent);}}
                         if snapshot.updates.busy{ui.spinner();}ui.label(&snapshot.updates.message);
                     }

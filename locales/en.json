@@ -239,5 +239,7 @@
   "import_added": "Imported",
   "import_skipped": "Invalid or conflicting",
   "import_exists": "This tunnel is already imported",
-  "handover_hint": "Stop the original tunnel process yourself before starting its managed profile. An occupied health port blocks launch."
+  "handover_hint": "Stop the original tunnel process yourself before starting its managed profile. An occupied health port blocks launch.",
+  "staged_version": "Verified staged version:",
+  "edit_profile": "Edit profile"
 }

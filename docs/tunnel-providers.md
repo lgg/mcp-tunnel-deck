@@ -12,3 +12,5 @@ Version 0.3.0 retains schema 1 and the original OpenAI profile fields. A profile
 
 ## UI acceptance
 Main window black (#000), charcoal fields and neutral foreground, sectioned settings, wider forms, stable navigation. Separate transparent borderless always-on-top widget with live counts, draggable header, saved physical position and monitor work-area recovery. Left click tray icon opens a custom panel near taskbar; focus loss hides it, right click retains native recovery menu. Dynamic monochrome icon reflects active/idle/error states. HomeRun window/tray/MiniView source used as behavior reference; no visual pixel-equivalence claim. Windows rendering, alpha compositing, multi-monitor/DPI and tray focus must be confirmed on real desktop. Smoke opens Settings and both secondary viewports and requires their callbacks.
+
+For subsequent update and profile handover behavior see [update-and-migration.md](update-and-migration.md).
