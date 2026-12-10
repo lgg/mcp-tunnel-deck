@@ -20,6 +20,7 @@ uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 semver = "1"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 axum = "0.8"
 rmcp = { version = "=0.8.4", features = ["client", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
 schemars = "1"
@@ -27,7 +28,9 @@ process-wrap = { version = "=8.2.2", features = ["tokio1"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_System_Threading"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Globalization"] }
+winreg = "0.55"
+tray-icon = { version = "=0.19.3", default-features = false }
 
 [profile.release]
 lto = "thin"

@@ -11,3 +11,5 @@ pub mod adapter;
 pub mod relay_service;
 pub mod relay_config;
 pub mod updates;
+pub mod platform;
+pub mod event_log;

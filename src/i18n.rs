@@ -1,29 +1,24 @@
-use anyhow::{bail, Result};
-use std::{collections::BTreeMap, path::Path};
-pub struct Catalog { fallback: BTreeMap<String, String>, selected: BTreeMap<String, String> }
-impl Catalog {
-    pub fn load(locale: &str, custom: &Path) -> Result<Self> {
-        let fallback: BTreeMap<String,String> = serde_json::from_str(include_str!("../locales/en.json"))?;
-        let selected = match locale {
-            "en" => fallback.clone(),
-            "ru" => serde_json::from_str(include_str!("../locales/ru.json"))?,
-            code if !code.is_empty() && code.len() <= 20 && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') => {
-                let path = custom.join(format!("{code}.json"));
-                if path.exists() { serde_json::from_slice(&std::fs::read(path)?)? } else { fallback.clone() }
-            }
-            _ => bail!("Invalid locale code"),
-        };
-        Ok(Self { fallback, selected })
+use anyhow::{bail,Result};
+use std::{collections::{BTreeMap,BTreeSet},path::Path};
+pub struct Catalog{fallback:BTreeMap<String,String>,selected:BTreeMap<String,String>}
+fn valid(code:&str)->bool{!code.is_empty()&&code.len()<=20&&code.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-')}
+impl Catalog{
+    pub fn load(locale:&str,custom:&Path)->Result<Self>{
+        if !valid(locale){bail!("Invalid locale code");}
+        let fallback:BTreeMap<String,String>=serde_json::from_str(include_str!("../locales/en.json"))?;
+        let base=locale.split('-').next().unwrap_or("en").to_ascii_lowercase();
+        let mut selected=if base=="ru"{serde_json::from_str(include_str!("../locales/ru.json"))?}else{fallback.clone()};
+        for code in [base.as_str(),locale]{
+            let path=custom.join(format!("{code}.json"));
+            if path.exists(){if std::fs::metadata(&path)?.len()>1024*1024{bail!("Locale catalog too large");}let map:BTreeMap<String,String>=serde_json::from_slice(&std::fs::read(path)?)?;selected.extend(map);}
+        }
+        Ok(Self{fallback,selected})
     }
-    pub fn get<'a>(&'a self, key: &'a str) -> &'a str {
-        self.selected.get(key).or_else(|| self.fallback.get(key)).map(String::as_str).unwrap_or(key)
-    }
+    pub fn get<'a>(&'a self,key:&'a str)->&'a str{self.selected.get(key).or_else(||self.fallback.get(key)).map(String::as_str).unwrap_or(key)}
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn builtin_keys_match() {
-        let c = Catalog::load("ru", Path::new(".")).unwrap();
-        assert_eq!(c.fallback.keys().collect::<Vec<_>>(), c.selected.keys().collect::<Vec<_>>());
-    }
+pub fn available(custom:&Path)->Vec<String>{
+    let mut codes=BTreeSet::from(["en".to_owned(),"ru".to_owned(),"system".to_owned()]);
+    if let Ok(entries)=std::fs::read_dir(custom){for item in entries.flatten(){let p=item.path();if p.extension().and_then(|s|s.to_str())==Some("json"){if let Some(code)=p.file_stem().and_then(|s|s.to_str()){if valid(code){codes.insert(code.into());}}}}}
+    codes.into_iter().collect()
 }
+#[cfg(test)]mod tests{use super::*;#[test]fn builtin_keys_match(){let c=Catalog::load("ru",Path::new(".")).unwrap();assert_eq!(c.fallback.keys().collect::<Vec<_>>(),c.selected.keys().collect::<Vec<_>>());}#[test]fn region_fallback(){let c=Catalog::load("ru-RU",Path::new(".")).unwrap();assert_eq!(c.get("start"),"Запустить");}}

@@ -53,6 +53,9 @@ pub struct Config {
     pub version: u32,
     pub locale: String,
     pub dark: bool,
+    pub start_with_windows: bool,
+    pub close_to_tray: bool,
+    pub widget_always_on_top: bool,
     pub ip: IpPolicy,
     pub relay_enabled: bool,
     pub tunnel_client: crate::tunnel::ClientSettings,
@@ -61,7 +64,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { version: 1, locale: "system".into(), dark: true, ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
+        Self { version: 1, locale: "system".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
             Profile { id: "browser-neo".into(), name: "BrowserOS Neo".into(), endpoint: "http://127.0.0.1:9010/mcp".into(), ..Profile::default() },
             Profile { id: "mobile-mcp".into(), name: "Mobile MCP".into(), endpoint: "http://127.0.0.1:9020/mcp".into(), ..Profile::default() },
         ] }
