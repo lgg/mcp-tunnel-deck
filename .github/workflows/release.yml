@@ -61,14 +61,17 @@ jobs:
           $exe = Join-Path $root 'TunnelDeck.exe'
           $check = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -PassThru
           if ($check.ExitCode -ne 0) { throw "Portable self-check failed: $($check.ExitCode)" }
-          $app = Start-Process -FilePath $exe -PassThru
+          $env:WGPU_BACKEND = 'dx12'
+          $app = Start-Process -FilePath $exe -ArgumentList '--smoke-gui' -PassThru
           try {
-            Start-Sleep -Seconds 8
+            if (!$app.WaitForExit(60000)) { throw 'GUI smoke timed out before clean exit' }
             $app.Refresh()
-            if ($app.HasExited) { throw "GUI exited early: $($app.ExitCode)" }
-            if (!(Test-Path (Join-Path $root 'data'))) { throw 'Portable data directory not created' }
+            if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
+            if (!(Test-Path (Join-Path $root 'data/gui-smoke-ok'))) { throw 'Actual GUI frame marker missing' }
           } finally {
             if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
+            $errorFile = Join-Path $root 'startup-error.txt'
+            if (Test-Path $errorFile) { Get-Content $errorFile }
           }
       - uses: actions/upload-artifact@v4
         with:
@@ -127,4 +130,4 @@ jobs:
           git fetch origin master
           test "$(git rev-parse origin/master)" = "$merged"
           git merge-base --is-ancestor "$tested_head" "$merged"
-          gh release create v0.1.0 verified/TunnelDeck-v0.1.0-windows-x64.zip verified/TunnelDeck-v0.1.0-windows-x64.zip.sha256 --target "$merged" --title 'TunnelDeck v0.1.0 — Windows x64 Portable' --notes 'First Windows portable release including Recommended MCP catalog and manual session checkpoint. Automated unit, local mock integration, build, and portable smoke checks passed in the release workflow. Real BrowserOS Neo, Mobile MCP, Docker Toolkit, OpenAI tunnel credentials, VPN, and desktop acceptance remain to be verified on the target machine. Automatic session recovery and AI providers are not included. See docs/windows-acceptance.md.'
+          gh release create v0.1.0 verified/TunnelDeck-v0.1.0-windows-x64.zip verified/TunnelDeck-v0.1.0-windows-x64.zip.sha256 --target "$merged" --title 'TunnelDeck v0.1.0 — Windows x64 Portable' --notes 'First Windows portable release including recommended MCP catalog, Docker profile inventory and local STDIO probe, multi-session checkpoints, bounded explicit local runner and optional reviewed handoff providers. Automated unit, local mock integration, build, and portable smoke checks passed in the release workflow. Real BrowserOS Neo, Mobile MCP, Docker Toolkit, OpenAI tunnel credentials, VPN, and desktop acceptance remain to be verified on the target machine. Native provider-specific agent session resume adapters and live provider acceptance remain outstanding; no browser quota rollover. See docs/windows-acceptance.md.'
