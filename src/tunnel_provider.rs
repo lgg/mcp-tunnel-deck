@@ -140,3 +140,23 @@ pub fn gemini_config(p:&Profile)->Result<String>{
  }
  #[test]fn gemini_export_never_exports_secret(){let mut p=Profile{id:"neo".into(),endpoint:"http://127.0.0.1:9010/mcp".into(),..Default::default()};assert!(gemini_config(&p).unwrap().contains("httpUrl"));p.probe_auth_secret="ref".into();assert!(gemini_config(&p).is_err());}
 }
+
+#[cfg(test)]mod mixed_tests{
+ use super::*;
+ #[test]fn different_providers_share_endpoint_not_health_port(){
+  let mut c=crate::config::Config::default();
+  for (id,kind,port) in [("cf",Kind::Cloudflare,8080),("custom",Kind::Custom,8081)]{
+   c.profiles.push(Profile{id:id.into(),name:id.into(),endpoint:"http://127.0.0.1:9010/mcp".into(),tunnel:Some(Binding{provider:kind,health_port:port,ready_path:if kind==Kind::Custom{"/ready".into()}else{String::new()},..Default::default()}),..Default::default()});
+  }
+  assert!(c.validate().is_ok());let data=serde_json::to_string(&c).unwrap();let next:crate::config::Config=serde_json::from_str(&data).unwrap();assert_eq!(next.profiles[2].tunnel.as_ref().unwrap().provider,Kind::Cloudflare);
+  c.profiles[3].tunnel.as_mut().unwrap().health_port=8080;assert!(c.validate().is_err());
+ }
+ #[tokio::test]async fn external_health_is_provider_specific(){
+  use axum::{Router,routing::get,http::StatusCode};
+  let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let port=listener.local_addr().unwrap().port();
+  let router=Router::new().route("/ready",get(||async{StatusCode::OK})).route("/custom",get(||async{StatusCode::SERVICE_UNAVAILABLE}));
+  let task=tokio::spawn(async move{let _=axum::serve(listener,router).await;});
+  let b=Binding{provider:Kind::Cloudflare,health_port:port,..Default::default()};assert!(crate::tunnel::health(&b).await.unwrap());
+  let b=Binding{provider:Kind::Custom,health_port:port,ready_path:"/custom".into(),..Default::default()};assert!(!crate::tunnel::health(&b).await.unwrap());task.abort();
+ }
+}

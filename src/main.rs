@@ -73,8 +73,8 @@ fn run()->anyhow::Result<()> {
 enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagnostics,Updates}
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
-    page:Page,compact:bool,tray_panel:bool,tray_anchor:Option<egui::Pos2>,tray_focused:bool,tray_signal:Arc<std::sync::Mutex<Option<TrayRequest>>>,tray_state:u8,widget_position:Option<egui::Pos2>,widget_last_saved:Option<[f32;2]>,widget_seed:Option<egui::Pos2>, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
+    page:Page,compact:bool,tray_panel:bool,tray_anchor:Option<egui::Pos2>,tray_focused:bool,tray_signal:Arc<std::sync::Mutex<Option<TrayRequest>>>,tray_state:u8,tray_counts:Option<ui_design::Counts>,widget_position:Option<egui::Pos2>,widget_last_saved:Option<[f32;2]>,widget_seed:Option<egui::Pos2>, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,post_update_frames:u8,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -87,7 +87,7 @@ impl Deck {
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog,tray_signal.clone()).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,tray_counts:None,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,post_update_frames:0,smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -105,16 +105,17 @@ impl eframe::App for Deck {
         if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");}}
         if snapshot.updates.exit_for_update{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
         if self.hide_first{self.hide_first=false;if self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}
+        if ctx.input(|i|i.key_pressed(egui::Key::Escape))&&self.tray_panel{self.tray_panel=false;}
         if ctx.input(|i|i.viewport().close_requested())&&self.config.close_to_tray&&self.tray_available()&&!self.exit.load(Ordering::SeqCst){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}
         ui_design::style(ctx,self.config.dark);
         ctx.request_repaint_after(Duration::from_millis(700));
         let request=self.tray_signal.lock().ok().and_then(|mut s|s.take());
         match request{
-            Some(TrayRequest::Toggle(x,y))=>{self.tray_panel=!self.tray_panel;self.tray_focused=false;self.tray_anchor=Some(ui_design::anchor([x,y],320.,(148.+snapshot.entries.len().min(7) as f32*32.).min(420.),true));},
+            Some(TrayRequest::Toggle(x,y))=>{self.tray_panel=!self.tray_panel;self.tray_focused=false;self.tray_anchor=Some(ui_design::anchor([x,y],320.,(218.+snapshot.entries.len().min(7) as f32*32.).min(450.),true));},
             Some(TrayRequest::Open)=>{self.compact=false;self.tray_panel=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},
             None=>{}
         }
-        #[cfg(windows)]{let state=ui_design::state(&snapshot);if state!=self.tray_state{if let Some(tray)=&self.tray{if let Ok(icon)=tray_icon::Icon::from_rgba(ui_design::icon_rgba(state),32,32){let _=tray.set_icon(Some(icon));}let c=ui_design::counts(&snapshot);let _=tray.set_tooltip(Some(format!("TunnelDeck · {} MCP · {} tunnels · {} offline",c.local,c.tunnels,c.offline)));}self.tray_state=state;}}
+        #[cfg(windows)]{let state=ui_design::state(&snapshot);let c=ui_design::counts(&snapshot);if let Some(tray)=&self.tray{if state!=self.tray_state{if let Ok(icon)=tray_icon::Icon::from_rgba(ui_design::icon_rgba(state),32,32){let _=tray.set_icon(Some(icon));}self.tray_state=state;}if self.tray_counts!=Some(c){let _=tray.set_tooltip(Some(format!("TunnelDeck · {} MCP · {} tunnels · {} offline",c.local,c.tunnels,c.offline)));self.tray_counts=Some(c);}}}
         if self.smoke_frames.is_some(){self.page=Page::Settings;self.compact=true;self.tray_panel=true;}
         let mut save=false;let mut valid_json=true;
         let catalog=&self.catalog;
@@ -125,7 +126,7 @@ impl eframe::App for Deck {
                 ui.small(concat!("v",env!("CARGO_PKG_VERSION")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button(catalog.get(if self.compact{"full_view"}else{"show_widget"})).clicked(){
-                        self.compact=true;self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        self.compact=true;self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));
                     }
                 });
             });ui.add_space(5.);
@@ -138,7 +139,7 @@ impl eframe::App for Deck {
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::BLACK}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::same(22))).show(ctx,|ui|{
             egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
-                ui.set_width(ui.available_width().min(920.));
+                ui.set_width(ui.available_width().min(920.).max(80.));
                 match self.page{
                     Page::Overview=>{
                         ui.heading(catalog.get("overview"));ui.add_space(8.);
@@ -255,7 +256,7 @@ impl eframe::App for Deck {
                         if ui.add_sized([180.,38.],egui::Button::new(catalog.get("save"))).clicked(){save=true;}
                         ui_design::section(ui,catalog.get("vault_title"),catalog.get("vault_hint"),|ui|{
                             field(ui,catalog.get("secret_name"),&mut self.secret_id);
-                            ui.label(catalog.get("secret_value"));ui.add(egui::TextEdit::singleline(&mut *self.secret_value).password(true).desired_width(ui.available_width().min(600.)));
+                            ui.label(catalog.get("secret_value"));ui.add_sized([ui.available_width().min(600.).max(40.),34.],egui::TextEdit::singleline(&mut *self.secret_value).password(true));
                             if ui.button(catalog.get("save_secret")).clicked(){let result=DpapiVault::new(self.root.join("secrets")).put(&self.secret_id,self.secret_value.as_bytes());self.secret_value=Zeroizing::new(String::new());self.message=match result{Ok(())=>catalog.get("secret_saved").into(),Err(e)=>e.to_string()};}
                         });
                     }
@@ -466,10 +467,10 @@ impl eframe::App for Deck {
         if self.compact&&!self.exit.load(Ordering::SeqCst){
             let mut builder=egui::ViewportBuilder::default().with_title("TunnelDeck Mini").with_inner_size([310.,106.]).with_decorations(false).with_transparent(true).with_taskbar(false).with_resizable(false).with_window_level(if self.config.widget_always_on_top{egui::WindowLevel::AlwaysOnTop}else{egui::WindowLevel::Normal});
             if let Some(pos)=self.widget_seed{builder=builder.with_position(pos);}
-            let mut open=false;let mut hide=false;let mut pos=None;
+            let mut open=false;let mut hide=false;let mut pos=None;let mut ready=false;
             ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("mini"),builder,|sub,class|{
                 if class==egui::ViewportClass::Embedded{open=true;return;}
-                self.smoke_mini=true;
+                self.smoke_mini=true;ready=true;
                 ui_design::style(sub,self.config.dark);
                 egui::CentralPanel::default().frame(ui_design::compact_frame(self.config.dark)).show(sub,|ui|{
                     ui.horizontal(|ui|{
@@ -484,10 +485,11 @@ impl eframe::App for Deck {
                 pos=sub.input(|i|i.viewport().outer_rect.map(|r|{let scale=i.viewport().native_pixels_per_point.unwrap_or(1.);egui::pos2(r.min.x*scale,r.min.y*scale)}));sub.request_repaint_after(Duration::from_millis(700));
             });
             if let Some(p)=pos{let a=[p.x,p.y];if a.iter().all(|n|n.is_finite())&&self.widget_last_saved!=Some(a){self.widget_last_saved=Some(a);self.widget_position=Some(p);if let Ok(b)=serde_json::to_vec(&a){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("widget-position.json"),&b);}}}
+            if ready&&!open&&!hide&&self.smoke_frames.is_none(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}
             if open||hide{self.compact=false;self.widget_seed=None;if open||!self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}}
         }
         if self.tray_panel&&!self.exit.load(Ordering::SeqCst){
-            let height=(148.+snapshot.entries.len().min(7) as f32*32.).min(420.);
+            let height=(218.+snapshot.entries.len().min(7) as f32*32.).min(450.);
             let mut builder=egui::ViewportBuilder::default().with_title("TunnelDeck Tray").with_inner_size([320.,height]).with_decorations(false).with_transparent(true).with_taskbar(false).with_resizable(false).with_always_on_top();
             if let Some(pos)=self.tray_anchor{builder=builder.with_position(pos);}
             let mut action=0;let mut focused=self.tray_focused;
@@ -497,13 +499,13 @@ impl eframe::App for Deck {
                 ui_design::style(sub,self.config.dark);
                 egui::CentralPanel::default().frame(ui_design::compact_frame(self.config.dark)).show(sub,|ui|{
                     ui.strong("TunnelDeck");ui_design::summary(ui,&snapshot,catalog);ui.separator();
-                    egui::ScrollArea::vertical().max_height((height-145.).max(22.)).show(ui,|ui|{for e in &snapshot.entries{ui.horizontal_wrapped(|ui|{ui.label(if e.tunnel_ready.or(e.reachable)==Some(true){"●"}else{"○"});ui.label(&e.name);ui.small(catalog.get(state_key(e.state)));});}});
-                    ui.separator();ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("open_window")).clicked(){action=1;}if ui.button(catalog.get("show_widget")).clicked(){action=2;}if ui.button(catalog.get("hide_view")).clicked(){action=3;}if ui.button(catalog.get("exit")).clicked(){action=4;}});
+                    egui::ScrollArea::vertical().max_height((height-215.).max(22.)).show(ui,|ui|{for e in &snapshot.entries{ui.horizontal_wrapped(|ui|{ui.label(if e.tunnel_ready.or(e.reachable)==Some(true){"●"}else{"○"});ui.label(&e.name);ui.small(catalog.get(state_key(e.state)));});}});
+                    ui.separator();ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}});ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("open_window")).clicked(){action=1;}if ui.button(catalog.get("show_widget")).clicked(){action=2;}if ui.button(catalog.get("hide_view")).clicked(){action=3;}if ui.button(catalog.get("exit")).clicked(){action=4;}});
                 });
                 let f=sub.input(|i|i.viewport().focused);if f==Some(true){focused=true;}else if focused&&f==Some(false){action=5;}if sub.input(|i|i.viewport().close_requested()){action=5;}sub.request_repaint_after(Duration::from_millis(700));
             });
             self.tray_focused=focused;
-            if action!=0{self.tray_panel=false;match action{1=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},2=>{self.compact=!self.compact;if self.compact{self.widget_seed=self.widget_position;}ctx.send_viewport_cmd(egui::ViewportCommand::Visible(!self.compact));},3=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));},4=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},_=>{}}}
+            if action!=0{self.tray_panel=false;match action{1=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},2=>{self.compact=!self.compact;if self.compact{self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));}else{ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}},3=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));},4=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},_=>{}}}
         }
         if save&&valid_json{self.save();}else if save{self.message="Invalid JSON — correct the profile fields before saving".into();}
         if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
@@ -514,12 +516,13 @@ impl eframe::App for Deck {
                 self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }else{ctx.request_repaint();}
         }
-        if self.post_update.is_some()&&ctx.cumulative_frame_nr()>=3{if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}}
+        if self.post_update.is_some(){self.post_update_frames=self.post_update_frames.saturating_add(1);}
+        if self.post_update.is_some()&&self.post_update_frames>=3{if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}
 fn mode_key(mode:&LaunchMode)->&'static str{match mode{LaunchMode::Observe=>"external",LaunchMode::Direct=>"direct",LaunchMode::Cmd=>"cmd",LaunchMode::PowerShell=>"powershell"}}
-fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{ui.add_space(3.);ui.label(egui::RichText::new(label).size(13.));ui.add_sized([ui.available_width().min(680.),34.],egui::TextEdit::singleline(value).desired_width(f32::INFINITY)).changed()}
+fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{ui.add_space(3.);ui.label(egui::RichText::new(label).size(13.));ui.add_sized([ui.available_width().min(680.).max(40.),34.],egui::TextEdit::singleline(value).desired_width(f32::INFINITY)).changed()}
 fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,label:&str,value:&mut T)->bool{
     ui.label(label);
     // Retain editing text across frames, including invalid intermediate JSON.
@@ -544,14 +547,14 @@ fn make_tray(ctx:&egui::Context,tx:tokio::sync::mpsc::UnboundedSender<Action>,ex
     menu.append_items(&[&open,&start,&stop,&quit])?;
     let (a,b,c,d)=(open.id().clone(),start.id().clone(),stop.id().clone(),quit.id().clone());
     let click_ctx=ctx.clone();let click_signal=signal.clone();
-    TrayIconEvent::set_event_handler(Some(move|event:TrayIconEvent|{if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=event{if let Ok(mut s)=click_signal.lock(){*s=Some(TrayRequest::Toggle(rect.position.x+rect.size.width as f64/2.,rect.position.y));}click_ctx.request_repaint();}}));
+    TrayIconEvent::set_event_handler(Some(move|event:TrayIconEvent|{if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=event{if let Ok(mut s)=click_signal.lock(){*s=Some(TrayRequest::Toggle(rect.position.x+rect.size.width as f64/2.,rect.position.y));}click_ctx.request_repaint_of(egui::ViewportId::ROOT);}}));
     let ctx=ctx.clone();
     MenuEvent::set_event_handler(Some(move|event:MenuEvent|{
         if event.id==a{if let Ok(mut s)=signal.lock(){*s=Some(TrayRequest::Open);}ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));}
         else if event.id==b{let _=tx.send(Action::StartAll);}
         else if event.id==c{let _=tx.send(Action::StopAll);}
         else if event.id==d{exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
-        ctx.request_repaint();
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
     }));
     Ok(TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip("TunnelDeck").with_icon(Icon::from_rgba(ui_design::icon_rgba(0),32,32)?).build()?)
 }
