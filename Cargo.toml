@@ -34,6 +34,10 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Securit
 winreg = "0.55"
 tray-icon = { version = "=0.19.3", default-features = false }
 
+[dev-dependencies]
+rmcp = { version = "=0.8.4", features = ["transport-sse-server"] }
+tokio-util = "0.7"
+
 [profile.release]
 lto = "thin"
 strip = true

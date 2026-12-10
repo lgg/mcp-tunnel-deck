@@ -110,3 +110,17 @@ pub async fn run(root:PathBuf,id:String,settings:Settings,policy:IpPolicy)->Resu
  #[test]fn no_quota_or_uncertain_retry(){assert_eq!(disposition(Some(report(Outcome::QuotaLimited,true)),"s","a",false),("quota_limited",false));assert_eq!(disposition(None,"s","a",false),("uncertain",false));assert_eq!(disposition(Some(report(Outcome::TransientFailure,true)),"s","wrong",false),("uncertain",false));}
  #[test]fn retry_only_explicit_non_success(){assert_eq!(disposition(Some(report(Outcome::TransientFailure,true)),"s","a",false),("transient_failure",true));assert_eq!(disposition(Some(report(Outcome::TransientFailure,false)),"s","a",false),("uncertain",false));assert_eq!(disposition(Some(report(Outcome::TransientFailure,true)),"s","a",true),("uncertain",false));}
 }
+
+#[cfg(test)]
+mod persistence_tests{
+ use super::*;
+ #[test]fn settings_are_isolated_by_session(){
+  let d=tempfile::tempdir().unwrap();
+  let exe=d.path().join("mock.exe");std::fs::write(&exe,b"not executed").unwrap();
+  let settings=Settings{executable:exe,args:vec!["--example".into()],cwd:d.path().into(),timeout_seconds:300,retry_limit:1};
+  let a=uuid::Uuid::new_v4().simple().to_string();let b=uuid::Uuid::new_v4().simple().to_string();
+  settings.save(d.path(),&a).unwrap();
+  assert_eq!(Settings::load(d.path(),&a).unwrap().args,vec!["--example"]);
+  assert!(Settings::load(d.path(),&b).unwrap().args.is_empty());
+ }
+}

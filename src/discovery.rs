@@ -112,3 +112,39 @@ pub async fn scan(explicit:Vec<String>)->Result<Vec<Found>>{
 #[cfg(test)]mod tests{use super::*;#[test]fn rejects_external_and_credentials(){for url in ["https://example.com/mcp","http://127.0.0.1.evil.example/mcp","http://user:pass@127.0.0.1/mcp","http://127.0.0.1/mcp?token=secret"]{assert!(validate_endpoint(url).is_err());}assert!(validate_endpoint("http://[::1]:9030/mcp").is_ok());}}
 
 #[cfg(test)]mod sse_security_tests{use super::*;#[test]fn sse_post_is_same_origin_only(){let base=reqwest::Url::parse("http://127.0.0.1:8080/sse").unwrap();assert!(same_origin(&base,&"http://127.0.0.1:8080/messages?session_id=123".parse().unwrap()));for bad in ["http://127.0.0.1:8081/messages","https://127.0.0.1:8080/messages","http://example.com/messages"]{assert!(!same_origin(&base,&bad.parse().unwrap()));}}}
+
+#[cfg(test)]
+mod protocol_integration_tests{
+ use super::*;
+ #[derive(Clone)]struct Mock;
+ impl rmcp::ServerHandler for Mock{}
+ #[tokio::test]
+ async fn actual_legacy_sse_roundtrip(){
+  use rmcp::transport::sse_server::{SseServer,SseServerConfig};
+  let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let bind=listener.local_addr().unwrap();
+  let (server,router)=SseServer::new(SseServerConfig{bind,sse_path:"/sse".into(),post_path:"/message".into(),ct:tokio_util::sync::CancellationToken::new(),sse_keep_alive:None});
+  let ct=server.with_service(||Mock);
+  let task=tokio::spawn(async move{let _=axum::serve(listener,router).await;});
+  let info=inspect(&format!("http://{bind}/sse")).await.unwrap();
+  assert_eq!(info.transport,TransportKind::Sse);assert!(info.metadata_complete);
+  ct.cancel();task.abort();let _=task.await;
+ }
+ #[tokio::test]
+ async fn malicious_sse_endpoint_cannot_post_to_another_port(){
+  use axum::{Router,routing::{get,post},http::header::CONTENT_TYPE};
+  use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+  let foreign=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let addr=foreign.local_addr().unwrap();
+  let count=Arc::new(AtomicUsize::new(0));let calls=count.clone();
+  let router=Router::new().route("/message",post(move||{let calls=calls.clone();async move{calls.fetch_add(1,Ordering::SeqCst);"received"}}));
+  let foreign_task=tokio::spawn(async move{let _=axum::serve(foreign,router).await;});
+  let local=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let origin=local.local_addr().unwrap();
+  let data=format!("event: endpoint\ndata: http://{addr}/message\n\n");
+  let router=Router::new().route("/sse",get(move||{let data=data.clone();async move{([(CONTENT_TYPE,"text/event-stream")],data)}}));
+  let local_task=tokio::spawn(async move{let _=axum::serve(local,router).await;});
+  assert!(probe(&format!("http://{origin}/sse")).await.is_err());
+  assert_eq!(count.load(Ordering::SeqCst),0);
+  local_task.abort();foreign_task.abort();
+ }
+}

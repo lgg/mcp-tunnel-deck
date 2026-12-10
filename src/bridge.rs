@@ -90,7 +90,11 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
  std::fs::create_dir_all(&state_root)?;
  let marker=state_root.join(format!("{}.pending",settings.port));
  // The listener has already been bound; a second instance cannot own this port.
- if std::fs::symlink_metadata(&marker).is_ok(){bail!("Bridge dispatch marker exists; manually inspect prior outcome before clearing it");}
+ match std::fs::symlink_metadata(&marker){
+  Ok(_)=>bail!("Bridge dispatch marker exists; manually inspect prior outcome before clearing it"),
+  Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+  Err(e)=>return Err(e.into()),
+ }
  let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).kill_on_drop(true);
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
@@ -122,4 +126,26 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   std::fs::remove_file(&p).unwrap();begin_dispatch(&p).unwrap();
  }
  #[test]fn allowlist_requires_existing_tool(){let allowed=BTreeSet::from(["example".into()]);assert!(tool_subset(vec![],&allowed).is_err());}
+}
+
+#[cfg(test)]
+mod auth_tests{
+ use super::*;
+ #[tokio::test]
+ async fn local_http_auth_rejects_browser_origin_and_missing_token(){
+  let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let addr=listener.local_addr().unwrap();
+  let token="test-token-not-a-real-credential-123456";
+  let hash:[u8;32]=Sha256::digest(token.as_bytes()).into();
+  let router=Router::new().route("/mcp",axum::routing::get(||async{StatusCode::OK})).layer(middleware::from_fn_with_state(Auth{port:addr.port(),token_hash:Some(hash)},local_request));
+  let task=tokio::spawn(async move{let _=axum::serve(listener,router).await;});
+  let http=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+  let url=format!("http://{addr}/mcp");
+  assert_eq!(http.get(&url).send().await.unwrap().status(),StatusCode::UNAUTHORIZED);
+  assert_eq!(http.get(&url).bearer_auth("wrong").send().await.unwrap().status(),StatusCode::UNAUTHORIZED);
+  assert_eq!(http.get(&url).bearer_auth(token).header("Origin","https://example.com").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+  assert_eq!(http.get(&url).bearer_auth(token).header("Host","example.com").send().await.unwrap().status(),StatusCode::FORBIDDEN);
+  assert_eq!(http.get(&url).bearer_auth(token).send().await.unwrap().status(),StatusCode::OK);
+  task.abort();let _=task.await;
+ }
 }

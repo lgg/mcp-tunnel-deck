@@ -17,3 +17,5 @@ Windows CI 48518878833 passed tests, release compilation, archive creation and e
 ## Protocol audit follow-up
 
 Branch develop/protocol-audit adds same-origin legacy SSE, partial/paginated metadata reporting, request generation fencing for inspector results, vault-backed HTTP bearer probes, and a tools-only loopback STDIO bridge with explicit allowlist and authentication policy. Terminal runner states now require manual review before a repeat. These are source changes only; no new Windows verification has run yet. Native agent-specific recovery adapters, authenticated legacy SSE and forwarding of prompts/resources/sampling are not implemented. Existing v0.1.0 CI 48521395114 checks a different immutable head (676467c); do not claim these follow-up changes passed that build.
+
+Additional protocol follow-up: persistent per-session runner settings, durable bridge dispatch marker, JSON catalog extensions and real local protocol regression fixtures (legacy SSE roundtrip, blocked cross-origin SSE endpoint, bearer and Origin/Host policy). New tests are authored, not yet run. No additional CI was launched during the in-progress v0.1.0 workflow.
