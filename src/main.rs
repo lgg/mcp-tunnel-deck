@@ -364,7 +364,7 @@ impl eframe::App for Deck {
                             if ui.button(catalog.get("inspect")).clicked(){let _=self.controller.tx.send(Action::Inspect(found.endpoint.clone()));}
                             if ui.add_enabled(!self.config.profiles.iter().any(|p|p.endpoint==found.endpoint&&p.tunnel.is_none()),egui::Button::new(catalog.get("add"))).clicked(){self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:found.info.name.clone(),endpoint:found.endpoint.clone(),..Default::default()});self.page=Page::Profiles;}
                         });}
-                        if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {}",info.version,info.protocol_version));for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
+                        if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {} · {:?}",info.version,info.protocol_version,info.transport));if !info.metadata_complete{ui.small(catalog.get("metadata_partial"));}for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
                     }
                     Page::Updates=>{
                         ui.heading(catalog.get("updates"));ui.small(catalog.get("apply_hint"));

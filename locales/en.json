@@ -188,5 +188,6 @@
   "runner_retries": "Safe transient retries (0–5)",
   "runner_confirm": "I reviewed this executable and arguments, and authorize the bounded run.",
   "runner_start": "Save checkpoint and start runner",
-  "runner_ack": "Acknowledge uncertain run after manual inspection"
+  "runner_ack": "Acknowledge uncertain run after manual inspection",
+  "metadata_partial": "Metadata incomplete or paginated; handshake is not tool execution."
 }
