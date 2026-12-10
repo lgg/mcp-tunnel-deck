@@ -21,14 +21,14 @@ fn main()->anyhow::Result<()> {
 enum Page {Overview,Profiles,Settings,Relay,Diagnostics}
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
-    page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,
+    page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
 }
 impl Deck {
     fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File)->Self {
         let locale=if config.locale=="system"{system_locale()}else{config.locale.clone()};
         let catalog=Catalog::load(&locale,&portable.join("locales")).unwrap_or_else(|_|Catalog::load("en",std::path::Path::new(".")).expect("embedded English"));
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new())}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new()}
     }
     fn save(&mut self){
         match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input).and_then(|ips|{self.config.ip.allowed=ips;self.config.validate()}) {
@@ -140,7 +140,48 @@ impl eframe::App for Deck {
                         ui.label(catalog.get("secret_value"));ui.add(egui::TextEdit::singleline(&mut *self.secret_value).password(true));
                         if ui.button(catalog.get("save_secret")).clicked(){let result=DpapiVault::new(self.root.join("secrets")).put(&self.secret_id,self.secret_value.as_bytes());self.secret_value=Zeroizing::new(String::new());self.message=match result{Ok(())=>catalog.get("secret_saved").into(),Err(e)=>e.to_string()};}
                     }
-                    Page::Relay=>{ui.heading(catalog.get("relay"));ui.label(catalog.get("relay_unavailable"));}
+                    Page::Relay=>{
+                        ui.heading(catalog.get("relay"));
+                        ui.label(catalog.get(if snapshot.relay.alive{"running"}else if snapshot.relay.desired{"waiting"}else{"stopped"}));
+                        if !snapshot.relay.error.is_empty(){ui.label(&snapshot.relay.error);}
+                        ui.horizontal(|ui|{
+                            if snapshot.relay.enabled{
+                                if ui.button(catalog.get(if snapshot.relay.desired{"stop"}else{"start"})).clicked(){let _=self.controller.tx.send(if snapshot.relay.desired{Action::RelayStop}else{Action::RelayStart});}
+                            }
+                            if ui.button(catalog.get(if snapshot.relay.paused{"resume"}else{"pause"})).clicked(){let _=self.controller.tx.send(Action::RelayPause(!snapshot.relay.paused));}
+                        });
+                        ui.separator();ui.heading(catalog.get("jobs"));ui.small(catalog.get("relay_warning"));
+                        if snapshot.relay.jobs.is_empty(){ui.label(catalog.get("no_jobs"));}
+                        for job in &snapshot.relay.jobs{
+                            ui.push_id(&job.id,|ui|{
+                                ui.horizontal(|ui|{
+                                    ui.vertical(|ui|{ui.strong(format!("{} · {}",job.kind,job.target));ui.small(format!("{} · {}",job.status,job.detail));ui.small(format!("{} · UTC epoch {}",job.id,job.due));});
+                                    if job.status=="pending"&&ui.button(catalog.get("cancel")).clicked(){let _=self.controller.tx.send(Action::RelayCancel(job.id.clone()));}
+                                    if job.status=="uncertain"&&ui.button(catalog.get("resolve")).clicked(){let _=self.controller.tx.send(Action::RelayResolve(job.id.clone()));}
+                                });ui.separator();
+                            });
+                        }
+                        ui.collapsing(catalog.get("relay_settings"),|ui|{
+                            ui.small(catalog.get("apply_hint"));
+                            ui.checkbox(&mut self.config.relay_enabled,catalog.get("relay_enable"));
+                            ui.label(catalog.get("relay_port"));ui.add(egui::DragValue::new(&mut self.config.relay.port).range(1024..=65535));
+                            field(ui,catalog.get("neo_url"),&mut self.config.relay.neo_url);
+                            ui.checkbox(&mut self.config.relay.chat_enabled,catalog.get("relay_chat_enable"));
+                            let mut remove=None;
+                            for(alias,target)in &mut self.config.relay.targets{
+                                ui.push_id(alias,|ui|{ui.collapsing(alias,|ui|{
+                                    field(ui,catalog.get("target_url"),&mut target.url);ui.label(catalog.get("target_message"));ui.text_edit_multiline(&mut target.message);
+                                    ui.label(catalog.get("daily_budget"));ui.add(egui::DragValue::new(&mut target.max_per_day).range(1..=20));
+                                    ui.checkbox(&mut target.dry_run,catalog.get("dry_run"));
+                                    if ui.button(catalog.get("remove")).clicked(){remove=Some(alias.clone());}
+                                });});
+                            }
+                            if let Some(a)=remove{self.config.relay.targets.remove(&a);}
+                            field(ui,catalog.get("target_alias"),&mut self.target_alias);
+                            if ui.button(catalog.get("add_target")).clicked()&&!self.target_alias.trim().is_empty(){self.config.relay.targets.entry(self.target_alias.trim().to_owned()).or_default();self.target_alias.clear();}
+                            if ui.button(catalog.get("save")).clicked(){save=true;}
+                        });
+                    }
                     Page::Diagnostics=>{
                         ui.heading(catalog.get("diagnostics"));
                         for entry in &snapshot.entries{ui.strong(&entry.name);ui.label(format!("PID: {}",entry.pid.map(|v|v.to_string()).unwrap_or_else(||"—".into())));ui.label(catalog.get(state_key(entry.state)));if !entry.detail.is_empty(){ui.label(&entry.detail);}ui.separator();}

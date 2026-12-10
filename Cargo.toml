@@ -21,10 +21,13 @@ sha2 = "0.10"
 axum = "0.8"
 rmcp = { version = "=0.8.4", features = ["client", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
 schemars = "1"
+process-wrap = { version = "=8.2.2", features = ["tokio1"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_System_Threading"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [profile.release]
 lto = "thin"
 strip = true
+

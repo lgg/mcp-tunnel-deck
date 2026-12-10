@@ -1,104 +1,137 @@
-use crate::{config::{LaunchMode, Profile}, gate::Gate, vault::SecretProvider};
-use anyhow::{bail, Context, Result};
-use std::{process::Stdio, time::{Duration, Instant}};
-use tokio::process::{Child, Command};
+use crate::{config::{LaunchMode,Profile},gate::Gate,vault::SecretProvider};
+use anyhow::{bail,Context,Result};
+use std::{process::Stdio,sync::{Arc,Mutex},time::{Duration,Instant}};
+use tokio::{io::{AsyncRead,AsyncReadExt},process::Command};
+use process_wrap::tokio::{TokioChildWrapper,TokioCommandWrap,KillOnDrop};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State { Observed, Stopped, WaitingForIp, WaitingForDependency, Running, Backoff, Failed }
-pub struct Supervisor {
-    pub profile: Profile,
-    pub state: State,
-    pub desired: bool,
-    pub failures: u32,
-    pub detail: String,
-    child: Option<Child>,
-    started: Option<Instant>,
-    retry_at: Instant,
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum State{Observed,Stopped,WaitingForIp,WaitingForDependency,Running,Backoff,Failed}
+pub struct Supervisor{
+    pub profile:Profile,pub state:State,pub desired:bool,pub failures:u32,pub detail:String,
+    child:Option<Box<dyn TokioChildWrapper>>,started:Option<Instant>,retry_at:Instant,
+    hint:Arc<Mutex<Option<&'static str>>>,unhealthy_since:Option<Instant>,
 }
-impl Supervisor {
-    pub fn new(profile: Profile) -> Self {
-        let state = if profile.mode == LaunchMode::Observe { State::Observed } else { State::Stopped };
-        Self { profile,state,desired:false,failures:0,detail:String::new(),child:None,started:None,retry_at:Instant::now() }
+impl Supervisor{
+    pub fn new(profile:Profile)->Self{
+        let state=if profile.mode==LaunchMode::Observe{State::Observed}else{State::Stopped};
+        Self{profile,state,desired:false,failures:0,detail:String::new(),child:None,started:None,retry_at:Instant::now(),hint:Arc::new(Mutex::new(None)),unhealthy_since:None}
     }
-    pub fn request_start(&mut self) {
-        if self.profile.mode == LaunchMode::Observe { return; }
-        self.desired=true; self.failures=0; self.retry_at=Instant::now();
-        if self.child.is_none() { self.state=State::Stopped; }
+    pub fn request_start(&mut self){
+        if self.profile.mode==LaunchMode::Observe{return;}
+        self.desired=true;self.failures=0;self.retry_at=Instant::now();
+        if self.child.is_none(){self.state=State::Stopped;self.detail.clear();}
     }
-    pub async fn stop(&mut self) {
-        self.desired=false;
-        if let Some(mut child)=self.child.take() { let _=child.kill().await; let _=child.wait().await; }
-        self.state=if self.profile.mode==LaunchMode::Observe { State::Observed } else { State::Stopped };
+    async fn kill_owned(&mut self){
+        if let Some(mut child)=self.child.take(){
+            let _=child.start_kill();let _=tokio::time::timeout(Duration::from_secs(5),Box::into_pin(child.wait())).await;
+        }
+        self.started=None;self.unhealthy_since=None;
     }
-    pub fn block_conflict(&mut self) { self.desired=false; self.state=State::Failed; self.detail="Endpoint is already in use by another process; use observe mode".into(); }
-    pub fn pid(&self) -> Option<u32> { self.child.as_ref().and_then(Child::id) }
-    pub async fn tick(&mut self, gate: &Gate, dependency_ready: bool, stop_on_mismatch: bool, vault: &dyn SecretProvider) {
-        if self.profile.mode==LaunchMode::Observe { return; }
-        if let Some(child)=self.child.as_mut() {
-            match child.try_wait() {
-                Ok(Some(status)) => {
+    pub async fn stop(&mut self){self.desired=false;self.kill_owned().await;self.state=if self.profile.mode==LaunchMode::Observe{State::Observed}else{State::Stopped};}
+    pub fn block_conflict(&mut self){self.desired=false;self.state=State::Failed;self.detail="Endpoint already occupied; use observe mode or stop the existing process".into();}
+    pub fn pid(&self)->Option<u32>{self.child.as_ref().and_then(|c|c.id())}
+    pub async fn tick(&mut self,gate:&Gate,dependency_ready:bool,stop_on_mismatch:bool,reachable:Option<bool>,vault:&dyn SecretProvider){
+        if self.profile.mode==LaunchMode::Observe{return;}
+        if let Some(child)=self.child.as_mut(){
+            match child.try_wait(){
+                Ok(Some(status))=>{
+                    // Dropping the job handle also cleans up any surviving owned descendants.
                     self.child=None;
-                    if self.started.take().map(|t|t.elapsed() >= Duration::from_secs(60)).unwrap_or(false) { self.failures=0; }
-                    self.detail=format!("Process exited: {status}");
-                    self.schedule_retry();
+                    if self.started.take().map(|t|t.elapsed()>=Duration::from_secs(60)).unwrap_or(false){self.failures=0;}
+                    let hint=self.hint.lock().ok().and_then(|h|*h);
+                    self.detail=format!("Process exited: {status}{}",hint.map(|h|format!(" · {h}")).unwrap_or_default());
+                    self.unhealthy_since=None;self.schedule_retry();
                 }
-                Ok(None) => {
-                    if stop_on_mismatch && !gate.permits_start() {
-                        if let Some(mut child)=self.child.take() { let _=child.kill().await; let _=child.wait().await; }
-                        self.state=State::WaitingForIp;
-                    } else { self.state=State::Running; }
-                    return;
+                Ok(None)=>{
+                    if stop_on_mismatch&&!gate.permits_start(){self.kill_owned().await;self.state=State::WaitingForIp;return;}
+                    if !dependency_ready{self.kill_owned().await;self.state=State::WaitingForDependency;return;}
+                    // Give a fresh process time to initialize before restarting an unhealthy endpoint.
+                    if reachable==Some(false)&&self.started.map(|s|s.elapsed()>=Duration::from_secs(45)).unwrap_or(false){
+                        let since=*self.unhealthy_since.get_or_insert_with(Instant::now);
+                        if since.elapsed()>=Duration::from_secs(30)&&self.profile.restart{
+                            self.kill_owned().await;self.detail="MCP endpoint remained unavailable; restarting owned process".into();self.schedule_retry();return;
+                        }
+                    }else{self.unhealthy_since=None;}
+                    self.state=State::Running;return;
                 }
-                Err(_) => { self.detail="Unable to query child process".into(); self.state=State::Failed; return; }
+                Err(_)=>{self.detail="Unable to query child process".into();self.state=State::Failed;return;}
             }
         }
-        if !self.desired { return; }
-        if !gate.permits_start() { self.state=State::WaitingForIp; return; }
-        if !dependency_ready { self.state=State::WaitingForDependency; return; }
-        if self.failures >= 8 { self.state=State::Failed; return; }
-        if Instant::now() < self.retry_at { self.state=State::Backoff; return; }
-        match build_command(&self.profile,vault).and_then(|mut cmd|cmd.spawn().context("Process launch failed")) {
-            Ok(child) => { self.child=Some(child); self.started=Some(Instant::now()); self.state=State::Running; self.detail.clear(); }
-            Err(err) => { self.detail=format!("Launch failed: {err}"); self.schedule_retry(); }
+        if !self.desired{return;}
+        if !gate.permits_start(){self.state=State::WaitingForIp;return;}
+        if !dependency_ready{self.state=State::WaitingForDependency;return;}
+        if self.failures>=8{self.state=State::Failed;return;}
+        if Instant::now()<self.retry_at{self.state=State::Backoff;return;}
+        match build_command(&self.profile,vault).and_then(|mut cmd|cmd.spawn().context("Process launch failed")){
+            Ok(mut child)=>{
+                let hint=Arc::new(Mutex::new(None));self.hint=hint.clone();
+                if let Some(out)=child.stdout().take(){tokio::spawn(scan_diagnostics(out,hint.clone()));}
+                if let Some(err)=child.stderr().take(){tokio::spawn(scan_diagnostics(err,hint));}
+                self.child=Some(child);self.started=Some(Instant::now());self.state=State::Running;self.detail.clear();
+            }
+            Err(err)=>{
+                self.detail=format!("Launch failed: {err:#}");
+                if let Some(io)=err.downcast_ref::<std::io::Error>(){
+                    if matches!(io.kind(),std::io::ErrorKind::NotFound|std::io::ErrorKind::PermissionDenied|std::io::ErrorKind::InvalidInput){self.desired=false;self.state=State::Failed;return;}
+                }
+                self.schedule_retry();
+            }
         }
     }
-    fn schedule_retry(&mut self) {
-        self.failures=self.failures.saturating_add(1);
-        if !self.profile.restart || self.failures>=8 { self.desired=false; self.state=State::Failed; }
-        else { self.retry_at=Instant::now()+retry_delay(self.failures); self.state=State::Backoff; }
-    }
+    fn schedule_retry(&mut self){self.failures=self.failures.saturating_add(1);if !self.profile.restart||self.failures>=8{self.desired=false;self.state=State::Failed;}else{self.retry_at=Instant::now()+retry_delay(self.failures);self.state=State::Backoff;}}
 }
-pub fn retry_delay(failures: u32)->Duration { Duration::from_secs((1u64 << failures.saturating_sub(1).min(5)).min(30)) }
-fn build_command(profile:&Profile,vault:&dyn SecretProvider)->Result<Command> {
+pub fn retry_delay(failures:u32)->Duration{Duration::from_secs((1u64<<failures.saturating_sub(1).min(5)).min(30))}
+fn build_command(profile:&Profile,vault:&dyn SecretProvider)->Result<TokioCommandWrap>{
     profile.validate()?;
-    let mut cmd=match profile.mode {
+    let mut cmd=match profile.mode{
         LaunchMode::Observe=>bail!("Observed processes cannot be started"),
         LaunchMode::Direct=>{
-            let mut c=Command::new(&profile.executable); c.args(&profile.args); c
+            if cfg!(windows)&&profile.executable.to_ascii_lowercase().ends_with(".cmd"){bail!("Use CMD mode for .cmd scripts such as npx.cmd");}
+            let mut c=Command::new(&profile.executable);c.args(&profile.args);c
         }
         LaunchMode::Cmd=>{
-            if !cfg!(windows) { bail!("CMD is only available on Windows"); }
-            let mut c=Command::new("cmd.exe");
-            c.args(["/d","/s","/c"]).arg(&profile.shell_command); c
+            #[cfg(not(windows))] {bail!("CMD is only available on Windows");}
+            #[cfg(windows)] {
+                let root=std::env::var_os("SystemRoot").context("SystemRoot is missing")?;
+                let mut c=Command::new(std::path::PathBuf::from(root).join("System32/cmd.exe"));
+                c.args(["/d","/s","/c"]).raw_arg(format!("\"{}\"",profile.shell_command));c
+            }
         }
         LaunchMode::PowerShell=>{
-            let mut c=Command::new(if cfg!(windows) {"powershell.exe"} else {"pwsh"});
-            c.args(["-NoLogo","-NoProfile","-NonInteractive","-Command"]).arg(&profile.shell_command); c
+            let program=if cfg!(windows){std::path::PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot is missing")?).join("System32/WindowsPowerShell/v1.0/powershell.exe")}else{std::path::PathBuf::from("pwsh")};
+            let mut c=Command::new(program);c.args(["-NoLogo","-NoProfile","-NonInteractive","-Command"]).arg(&profile.shell_command);c
         }
     };
-    if let Some(cwd)=&profile.cwd { if !cwd.is_dir() { bail!("Working directory not found"); } cmd.current_dir(cwd); }
+    if let Some(cwd)=&profile.cwd{if !cwd.is_dir(){bail!("Working directory not found");}cmd.current_dir(cwd);}
     cmd.envs(&profile.env);
-    for (name,id) in &profile.secret_env {
-        let secret=vault.get(id).context("Missing or unavailable secret")?;
-        let value=std::str::from_utf8(&secret).context("Secret must be UTF-8")?;
-        cmd.env(name,value);
+    for(name,id)in &profile.secret_env{let secret=vault.get(id).context("Missing or unavailable secret")?;let value=std::str::from_utf8(&secret).context("Secret must be UTF-8")?;cmd.env(name,value);}
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
+    #[cfg(windows)]{
+        use process_wrap::tokio::{CreationFlags,JobObject};
+        if profile.hide_console{wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));}
+        // JobObject starts suspended, assigns the child, then resumes it; no attach-after-spawn race.
+        wrapped.wrap(JobObject);
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    #[cfg(windows)] if profile.hide_console { cmd.creation_flags(0x08000000); }
-    Ok(cmd)
+    #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
+    Ok(wrapped)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn backoff_bounded() { assert_eq!(retry_delay(1),Duration::from_secs(1)); assert_eq!(retry_delay(u32::MAX),Duration::from_secs(30)); }
+/// Read bounded chunks and retain only fixed diagnostic codes, never arbitrary subprocess text.
+async fn scan_diagnostics(mut input:impl AsyncRead+Unpin,hint:Arc<Mutex<Option<&'static str>>>){
+    let mut buf=[0_u8;4096];let mut carry=String::new();
+    loop{let n=match input.read(&mut buf).await{Ok(0)|Err(_)=>return,Ok(n)=>n};
+        carry.push_str(&String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+        if let Some(code)=classify_output(&carry){if let Ok(mut h)=hint.lock(){*h=Some(code);}}
+        if carry.len()>512{let mut start=carry.len()-512;while !carry.is_char_boundary(start){start+=1;}carry.drain(..start);}
+    }
 }
+pub fn classify_output(s:&str)->Option<&'static str>{
+    if s.contains("eaddrinuse")||s.contains("address already in use"){Some("Port already in use")}
+    else if s.contains("not recognized as an internal")||s.contains("command not found")||s.contains("enoent"){Some("Command or runtime not found; verify PATH and prerequisites")}
+    else if s.contains("cannot find module")||s.contains("module not found"){Some("Required package/module missing; check the configured command")}
+    else if s.contains("unauthorized")||s.contains("invalid api key")||s.contains("forbidden"){Some("Authentication or authorization failed")}
+    else if s.contains("adb")&&s.contains("device")&&s.contains("offline"){Some("ADB device offline")}
+    else if s.contains("permission denied")||s.contains("access is denied"){Some("Permission denied")}
+    else{None}
+}
+#[cfg(test)]mod tests{use super::*;#[test]fn backoff_bounded(){assert_eq!(retry_delay(1),Duration::from_secs(1));assert_eq!(retry_delay(u32::MAX),Duration::from_secs(30));}#[test]fn diagnostic_does_not_return_input(){assert_eq!(classify_output("invalid api key: secret"),Some("Authentication or authorization failed"));}}

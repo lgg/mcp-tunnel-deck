@@ -69,6 +69,7 @@ impl Config {
         if self.version != 1 { bail!("Unsupported config schema version"); }
         self.ip.validate()?;
         self.relay.validate()?;
+        if self.profiles.len() > 100 { bail!("Maximum 100 profiles"); }
         let mut ids = BTreeSet::new();
         for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }
         for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
