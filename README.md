@@ -50,3 +50,7 @@ The protocol-audit branch adds loopback legacy SSE inspection (use a URL ending 
 Place one recommendation JSON object per file in data/catalog/ (copy the shape from catalog/recommended.json), with a unique ID and HTTPS documentation/source links. Refresh the Recommended page to load extensions. Custom entries cannot claim an official direct installer URL; they are descriptive and cannot install or run commands automatically. Duplicate IDs or malformed extensions are rejected.
 
 Runner configuration is stored per session in runner-settings.json. Arguments and working directory are plain local settings: never put credentials in command-line arguments. The runner must obtain its credentials through its own supported local authentication.
+
+## Current published version and next release
+
+[v0.1.0 Windows x64 Portable](https://github.com/lgg/mcp-tunnel-deck/releases/tag/v0.1.0) is published. Windows automated tests, compile, portable preflight, three-frame GUI smoke and publication passed in [run 48521395114](https://github.com/lgg/mcp-tunnel-deck/actions/runs/48521395114). Real-machine acceptance remains distinct. This branch prepares v0.2.0 with authenticated SSE, allowlisted STDIO bridge, per-session runner settings, custom catalog entries and explicit Codex CLI resume. Its changes must pass their own final Windows gate before release. See docs/continuity-and-docker.md and docs/stdio-bridge.md.

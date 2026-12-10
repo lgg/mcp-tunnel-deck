@@ -23,3 +23,7 @@ Additional protocol follow-up: persistent per-session runner settings, durable b
 Further static review added same-origin authenticated SSE, a bounded SSE reconnect policy, per-session JSON editor synchronization, and opt-in IP stop-on-mismatch while a local runner is executing. Added authenticated SSE fixture. Changes remain uncompiled on the follow-up branch.
 
 Added an explicit Codex CLI adapter using documented noninteractive JSONL and explicit thread resume. It consumes a reviewed local checkpoint, saves only thread identity/outcome, and does not retry failed agent turns or bypass provider limits. Fixture tests authored; actual Windows/CLI acceptance still required.
+
+## Verified publication of v0.1.0
+
+The Windows job and publish job of run 48521395114 completed successfully. PR #13 merged into master at bf85cbce7cab483af24e618b2dac160c1859112e; v0.1.0 is published with Windows x64 ZIP and SHA-256. Prior sections describe historical development states, not the current publication status. Follow-up PR #18 targets v0.2.0 and requires a separate build. Full real-machine MCP/tunnel/VPN, provider acceptance, UX/resource measurements and richer bridge capabilities remain open. No claim that every issue is closed. #12 stays roadmap.
