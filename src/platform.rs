@@ -4,7 +4,7 @@ use std::path::Path;
 pub fn system_locale()->String{
     #[cfg(windows)]{
         let mut buffer=[0u16;85];
-        let count=unsafe{windows_sys::Win32::Globalization::GetUserDefaultLocaleName(buffer.as_mut_ptr(),buffer.len() as i32)};
+        let count=unsafe{use windows_sys::Win32::Globalization::*;let language=GetUserDefaultUILanguage();let n=LCIDToLocaleName(language as u32,buffer.as_mut_ptr(),buffer.len() as i32,0);if n>1{n}else{GetUserDefaultLocaleName(buffer.as_mut_ptr(),buffer.len() as i32)}};
         if count>1{return String::from_utf16_lossy(&buffer[..count as usize-1]);}
     }
     std::env::var("LANG").unwrap_or_else(|_|"en".into()).split('.').next().unwrap_or("en").replace('_',"-")

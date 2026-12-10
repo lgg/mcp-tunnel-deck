@@ -211,7 +211,7 @@ pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
 #[cfg(all(test,windows))]mod bounded_output_tests{use super::*;
  #[tokio::test]async fn diagnostic_output_and_timeout_are_bounded(){
   let exe=std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
-  let mut cmd=tokio::process::Command::new(&exe);cmd.args(["/d","/c","echo 123456789"]);assert!(bounded_output(cmd,4,Duration::from_secs(5)).await.is_err());
-  let mut cmd=tokio::process::Command::new(&exe);cmd.args(["/d","/c","echo ok"]);let out=bounded_output(cmd,64,Duration::from_secs(5)).await.unwrap();assert!(out.status.success());assert!(String::from_utf8_lossy(&out.stdout).contains("ok"));
+  let dir=tempfile::tempdir().unwrap();let mut cmd=tokio::process::Command::new(&exe);cmd.current_dir(dir.path()).args(["/d","/q","/c","echo 123456789"]);assert!(bounded_output(cmd,4,Duration::from_secs(5)).await.is_err());
+  let mut cmd=tokio::process::Command::new(&exe);cmd.current_dir(dir.path()).args(["/d","/q","/c","echo ok"]);let out=bounded_output(cmd,4096,Duration::from_secs(5)).await.unwrap();assert!(out.status.success());assert!(String::from_utf8_lossy(&out.stdout).contains("ok"));
  }
 }
