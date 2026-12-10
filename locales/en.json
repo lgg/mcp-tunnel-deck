@@ -230,6 +230,6 @@
   "widget_offline": "offline",
   "hide_view": "Hide",
   "update_restart_hint": "Apply stops only owned managed profiles and restores their requested state after successful GUI startup. Stop Relay and finish active jobs first.",
-  "update_interrupted": "An interrupted update intent exists. Review the current version and backups before clearing it. Automatic startup is suppressed on a normal launch.",
+  "update_interrupted": "An interrupted update exists. Check the version and backup. Acknowledgement preserves verified binaries; auto-start stays disabled until you manually start profiles.",
   "update_discard": "Clear intent (manual startup)"
 }

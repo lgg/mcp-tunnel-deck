@@ -57,11 +57,12 @@ fn run()->anyhow::Result<()> {
     fs::create_dir_all(&root)?;
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("instance.lock"))?;
     if fs2::FileExt::try_lock_exclusive(&lock).is_err(){anyhow::bail!("TunnelDeck is already running");}
+    if post_update.is_none()&&replace_app::helper_active(&root){anyhow::bail!("An update helper is still active; do not start a second instance");}
     replace_app::cleanup_helpers(&root);
     let config=Config::load(&root.join("config.json"))?;
     if smoke{anyhow::ensure!(!config.relay_enabled&&!config.profiles.iter().any(|p|p.auto_start),"Smoke requires no managed autostart");}
     if !root.join("config.json").exists(){config.save(&root.join("config.json"))?;}
-    let interrupted=post_update.is_none()&&mcp_tunnel_deck::update_resume::exists(&root);
+    let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
     let controller=Controller::launch(config.clone(),root.clone(),post_update.is_some()||interrupted)?;
     let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[2]>=640.&&v[3]>=460.&&v[2]<5000.&&v[3]<5000.);
     let mut viewport=egui::ViewportBuilder::default().with_inner_size([1120.,760.]).with_min_inner_size([640.,460.]).with_icon(egui::IconData{rgba:ui_design::icon_rgba(0),width:32,height:32});
@@ -75,7 +76,7 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool,tray_panel:bool,tray_anchor:Option<egui::Pos2>,tray_focused:bool,tray_signal:Arc<std::sync::Mutex<Option<TrayRequest>>>,tray_state:u8,tray_counts:Option<ui_design::Counts>,widget_position:Option<egui::Pos2>,widget_last_saved:Option<[f32;2]>,widget_seed:Option<egui::Pos2>, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,post_update_frames:u8,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,post_update_frames:u8,post_update_ready:bool,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -88,7 +89,7 @@ impl Deck {
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog,tray_signal.clone()).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,tray_counts:None,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,post_update_frames:0,smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,tray_counts:None,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,post_update_frames:0,post_update_ready:false,smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -453,7 +454,7 @@ impl eframe::App for Deck {
                         if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_updates"))).clicked(){let _=self.controller.tx.send(Action::CheckApp);}
                         if let Some(release)=&snapshot.updates.latest_app{ui.label(&release.tag_name);if let Some(body)=&release.body{ui.collapsing(catalog.get("release_notes"),|ui|{ui.label(body.chars().take(4000).collect::<String>());});}if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("stage_update"))).clicked(){let _=self.controller.tx.send(Action::StageApp);}}
                         if snapshot.updates.staged{ui.small(catalog.get("update_restart_hint"));if ui.add_enabled(!snapshot.updates.busy&&!snapshot.relay.desired&&!snapshot.relay.alive&&snapshot.runner_active.is_none()&&!snapshot.docker_probe_busy&&!snapshot.handoff_busy,egui::Button::new(catalog.get("apply_update"))).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}}
-                        if self.post_update.is_none()&&mcp_tunnel_deck::update_resume::exists(&self.root){ui.label(catalog.get("update_interrupted"));if ui.button(catalog.get("update_discard")).clicked(){let _=self.controller.tx.send(Action::DiscardUpdateIntent);}}
+                        if self.post_update.is_none()&&replace_app::interrupted(&self.root){ui.label(catalog.get("update_interrupted"));if ui.button(catalog.get("update_discard")).clicked(){let _=self.controller.tx.send(Action::DiscardUpdateIntent);}}
                         if snapshot.updates.busy{ui.spinner();}ui.label(&snapshot.updates.message);
                     }
                     Page::Diagnostics=>{
@@ -519,15 +520,21 @@ impl eframe::App for Deck {
             }else{ctx.request_repaint();}
         }
         if self.post_update.is_some(){self.post_update_frames=self.post_update_frames.saturating_add(1);}
-        if self.post_update.is_some()&&self.post_update_frames>=3{if let Some(nonce)=self.post_update.take(){
-            match replace_app::mark_started(&self.root,&nonce){
-                Ok(())=>match mcp_tunnel_deck::update_resume::Plan::take(&self.root,&self.config,&nonce){
-                    Ok(plan)=>{let _=self.controller.tx.send(Action::ResumeStartup(plan.map(|p|p.profiles)));},
-                    Err(e)=>self.message=format!("Update started; automatic resume blocked: {e}")
-                },
-                Err(e)=>self.message=e.to_string()
+        if self.post_update.is_some()&&self.post_update_frames>=3{
+            if !self.post_update_ready{
+                if let Some(nonce)=self.post_update.as_ref(){match replace_app::mark_started(&self.root,nonce){Ok(())=>self.post_update_ready=true,Err(e)=>self.message=e.to_string()}}
             }
-        }}
+            // The updater must finish committing the binary before any owned child is started.
+            if self.post_update_ready&&!replace_app::helper_active(&self.root){
+                if let Some(nonce)=self.post_update.take(){
+                    if self.root.join("update-transaction.json").exists(){self.message=catalog.get("update_interrupted").into();}
+                    else{match mcp_tunnel_deck::update_resume::Plan::take(&self.root,&self.config,&nonce){
+                        Ok(plan)=>{let _=self.controller.tx.send(Action::ResumeStartup(plan.map(|p|p.profiles)));},
+                        Err(e)=>self.message=format!("Update started; automatic resume blocked: {e}")
+                    }}
+                }
+            }
+        }
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}

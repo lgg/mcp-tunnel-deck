@@ -33,7 +33,7 @@ impl Release{
     }
 }
 pub async fn download(repo:&str,release:&Release,token:Option<&str>,directory:&Path)->Result<PathBuf>{
-    allowed_repo(repo)?;if repo==CLIENT_REPO&&token.is_some(){bail!("Unexpected token for public release");}
+    allowed_repo(repo)?;parse_tag(&release.tag_name)?;if release.draft||release.prerelease{bail!("Release is not stable");}if repo==CLIENT_REPO&&token.is_some(){bail!("Unexpected token for public release");}
     let asset=release.asset(repo)?;let expected=asset.digest.as_deref().and_then(|s|s.strip_prefix("sha256:")).context("Release has no SHA-256 asset digest; use manual download")?;
     if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||asset.size==0||asset.size>200*1024*1024{bail!("Invalid release asset metadata");}
     fs::create_dir_all(directory)?;
@@ -100,15 +100,18 @@ pub fn digest_file(path:&Path)->Result<String>{
 pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(PathBuf,String)>{
     let current=semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
     if parse_tag(&release.tag_name)?<=current{bail!("Release is not newer than the running application");}
-    let root=portable.join("data/staged").join(&release.tag_name);
-    if root.exists(){bail!("Staging already exists; remove it only after inspecting the previous attempt");}
+    // Each attempt has its own directory. An interrupted or failed preflight never blocks a retry.
+    let root=portable.join("data/staged").join(format!("{}-{}",release.tag_name,uuid::Uuid::new_v4().simple()));
     let archive=download(APP_REPO,release,Some(token),&portable.join("data/downloads")).await?;
     extract_verified(&archive,&root)?;
-    let binary=crate::tunnel::find_binary(&root,"TunnelDeck.exe")?;
-    let mut cmd=tokio::process::Command::new(&binary);cmd.arg("--self-check").kill_on_drop(true);
-    #[cfg(windows)]cmd.creation_flags(0x08000000);
-    let status=tokio::time::timeout(Duration::from_secs(15),cmd.status()).await??;
-    if !status.success(){bail!("New binary failed preflight; current executable is unchanged");}
-    let digest=digest_file(&binary)?;
-    Ok((binary,digest))
+    let result=async{
+        let binary=crate::tunnel::find_binary(&root,"TunnelDeck.exe")?;
+        let digest=digest_file(&binary)?;
+        let mut cmd=tokio::process::Command::new(&binary);cmd.arg("--self-check").kill_on_drop(true);
+        #[cfg(windows)]cmd.creation_flags(0x08000000);
+        let status=tokio::time::timeout(Duration::from_secs(15),cmd.status()).await??;
+        if !status.success()||digest_file(&binary)?!=digest{bail!("New binary failed verified preflight; current executable is unchanged");}
+        Ok((binary,digest))
+    }.await;
+    if result.is_err(){let _=fs::remove_dir_all(&root);}result
 }

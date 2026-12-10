@@ -136,7 +136,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         }
                     },
                     Some(Action::Summarize(owner,settings,input))=>{
-                        if !handoff_busy{handoff_busy=true;handoff_owner=owner;handoff_result=None;handoff_error.clear();let tx=results_tx.clone();let root=root.clone();
+                        if !handoff_busy&&!update.busy{handoff_busy=true;handoff_owner=owner;handoff_result=None;handoff_error.clear();let tx=results_tx.clone();let root=root.clone();
                             tokio::spawn(async move{
                                 let result=async{
                                     use crate::handoff_backend::Provider;
@@ -174,7 +174,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     });}}}
                     Some(Action::ApplyStaged)=>{
                         // Do not interrupt a scheduled tool dispatch or active runner. Only owned processes are stopped.
-                        if !update.busy&&!relay_desired&&relay.is_none()&&!docker_probe_busy&&runner_active.is_none()&&!handoff_busy{
+                        if !update.busy&&!crate::replace_app::interrupted(&root)&&!relay_desired&&relay.is_none()&&!docker_probe_busy&&runner_active.is_none()&&!handoff_busy{
                             if let Some((path,digest))=&staged{
                                 let desired=all.values().filter(|s|s.profile.mode!=LaunchMode::Observe&&(s.desired||s.pid().is_some())).map(|s|s.profile.id.clone()).collect::<Vec<_>>();
                                 match crate::update_resume::Plan::create(&root,&config,desired.clone()).and_then(|p|{p.save(&root)?;Ok(p)}){
@@ -197,7 +197,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         if defaults{relay_desired=config.relay_enabled;}
                         gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);
                     }
-                    Some(Action::DiscardUpdateIntent)=>{if !update.busy{message=match crate::update_resume::discard(&root){Ok(())=>"Interrupted update intent cleared; start profiles manually".into(),Err(e)=>e.to_string()};}}
+                    Some(Action::DiscardUpdateIntent)=>{if !update.busy{message=match crate::replace_app::acknowledge_interrupted(&root){Ok(())=>"Interrupted update intent cleared; start profiles manually".into(),Err(e)=>e.to_string()};}}
 
                     Some(Action::ExportDiagnostics)=>{
                         let payload=serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"events":events.recent(),"profiles":all.values().map(|s|serde_json::json!({"id":s.profile.id,"state":format!("{:?}",s.state),"pid":s.pid(),"restart_count":s.failures})).collect::<Vec<_>>(),"relay_running":relay.is_some(),"ip_guard_enabled":config.ip.enabled});
