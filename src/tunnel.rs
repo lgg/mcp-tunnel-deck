@@ -23,19 +23,31 @@ impl ClientSettings{
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
-pub struct Binding{pub profile_file:Option<PathBuf>,pub health_port:u16,pub tunnel_id_secret:String,pub api_key_secret:String}
-impl Default for Binding{fn default()->Self{Self{profile_file:None,health_port:8080,tunnel_id_secret:String::new(),api_key_secret:String::new()}}}
+pub struct Binding{
+ pub profile_file:Option<PathBuf>,pub health_port:u16,pub tunnel_id_secret:String,pub api_key_secret:String,
+ #[serde(skip_serializing_if="crate::tunnel_provider::Kind::is_default")]pub provider:crate::tunnel_provider::Kind,
+ #[serde(skip_serializing_if="String::is_empty")]pub provider_name:String,
+ #[serde(skip_serializing_if="String::is_empty")]pub provider_secret:String,
+ #[serde(skip_serializing_if="String::is_empty")]pub ready_path:String,
+ #[serde(skip_serializing_if="is_false")]pub external_route_ack:bool,
+}
+fn is_false(v:&bool)->bool{!*v}
+impl Default for Binding{fn default()->Self{Self{profile_file:None,health_port:8080,tunnel_id_secret:String::new(),api_key_secret:String::new(),provider:Default::default(),provider_name:String::new(),provider_secret:String::new(),ready_path:String::new(),external_route_ack:false}}}
 impl Binding{
     pub fn validate(&self,mode:&LaunchMode)->Result<()>{
         if self.health_port<1024{bail!("Tunnel health port must be 1024–65535");}
         if !matches!(mode,LaunchMode::Observe|LaunchMode::Direct){bail!("Tunnel supports observe or direct launch mode only");}
+        self.provider.adapter().validate(self,mode)
+    }
+    pub(crate) fn validate_openai(&self,mode:&LaunchMode)->Result<()>{
         if *mode==LaunchMode::Direct&&self.profile_file.is_none()&&(self.tunnel_id_secret.is_empty()||self.api_key_secret.is_empty()){bail!("New tunnel requires tunnel ID and API key secret references");}
         if let Some(path)=&self.profile_file{if !path.is_absolute(){bail!("Imported profile path must be absolute");}}
         Ok(())
     }
     pub fn health_url(&self)->String{format!("http://127.0.0.1:{}",self.health_port)}
 }
-pub fn prepare(profile:&Profile,settings:&ClientSettings,portable:&Path)->Result<Profile>{
+pub fn prepare(profile:&Profile,settings:&ClientSettings,portable:&Path)->Result<Profile>{match &profile.tunnel{Some(b)=>b.provider.adapter().prepare(profile,settings,portable),None=>Ok(profile.clone())}}
+pub(crate) fn prepare_openai(profile:&Profile,settings:&ClientSettings,portable:&Path)->Result<Profile>{
     let mut p=profile.clone();
     let Some(t)=&profile.tunnel else{return Ok(p);};
     if profile.mode==LaunchMode::Observe{return Ok(p);}
@@ -88,7 +100,8 @@ impl ImportedProfile{
 }
 pub fn valid_profile_name(s:&str)->bool{!s.is_empty()&&s.len()<=65&&s.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'||c==b'_')}
 pub fn default_inventory()->Result<Vec<ImportedProfile>>{let Some(root)=std::env::var_os("APPDATA")else{return Ok(vec![]);};inventory(&PathBuf::from(root).join("tunnel-client"))}
-pub async fn health(binding:&Binding)->Result<bool>{
+pub async fn health(binding:&Binding)->Result<bool>{binding.provider.adapter().health(binding).await}
+pub(crate) async fn health_openai(binding:&Binding)->Result<bool>{
     let url=binding.health_url();
     let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build()?;
     let live=client.get(format!("{url}/healthz")).send().await?.status().is_success();
@@ -104,7 +117,8 @@ pub async fn version(binary:&Path)->Result<String>{
     let version=s.split_whitespace().find_map(|s|semver::Version::parse(s.trim_start_matches('v')).ok()).context("Unrecognized tunnel-client version")?;
     Ok(version.to_string())
 }
-pub async fn doctor(profile:&Profile,vault:&dyn SecretProvider)->Result<String>{
+pub async fn doctor(profile:&Profile,vault:&dyn SecretProvider)->Result<String>{let b=profile.tunnel.as_ref().context("Missing tunnel binding")?;b.provider.adapter().doctor(profile,vault).await}
+pub(crate) async fn doctor_openai(profile:&Profile,vault:&dyn SecretProvider)->Result<String>{
     let mut p=profile.clone();
     if p.tunnel.is_none()||p.mode!=LaunchMode::Direct{bail!("Doctor requires a managed tunnel launch profile");}
     if p.args.first().map(String::as_str)!=Some("run"){bail!("Invalid tunnel command");}

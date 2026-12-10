@@ -4,6 +4,7 @@ use mcp_tunnel_deck::{adapter,config::{Config,LaunchMode,Profile},controller::{A
 use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint,handoff_backend,sessions,runner};
 use zeroize::Zeroizing;
+mod ui_design;
 
 fn main(){
     if let Err(error)=run(){
@@ -61,8 +62,8 @@ fn run()->anyhow::Result<()> {
     if smoke{anyhow::ensure!(!config.relay_enabled&&!config.profiles.iter().any(|p|p.auto_start),"Smoke requires no managed autostart");}
     if !root.join("config.json").exists(){config.save(&root.join("config.json"))?;}
     let controller=Controller::launch(config.clone(),root.clone())?;
-    let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[2]>=420.&&v[3]>=330.&&v[2]<5000.&&v[3]<5000.);
-    let mut viewport=egui::ViewportBuilder::default().with_inner_size([900.,600.]).with_min_inner_size([420.,330.]);
+    let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[2]>=640.&&v[3]>=460.&&v[2]<5000.&&v[3]<5000.);
+    let mut viewport=egui::ViewportBuilder::default().with_inner_size([1120.,760.]).with_min_inner_size([640.,460.]).with_icon(egui::IconData{rgba:ui_design::icon_rgba(0),width:32,height:32});
     if let Some(v)=bounds{viewport=viewport.with_inner_size([v[2],v[3]]).with_position([v[0],v[1]]);}
     let options=eframe::NativeOptions{viewport,renderer,..Default::default()};
     eframe::run_native("TunnelDeck",options,Box::new(move|cc|Ok(Box::new(Deck::new(config,controller,root,portable,lock,&cc.egui_ctx,autostart,post_update,smoke))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
@@ -72,8 +73,8 @@ fn run()->anyhow::Result<()> {
 enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagnostics,Updates}
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
-    page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,smoke_frames:Option<u32>,
+    page:Page,compact:bool,tray_panel:bool,tray_anchor:Option<egui::Pos2>,tray_focused:bool,tray_signal:Arc<std::sync::Mutex<Option<TrayRequest>>>,tray_state:u8,tray_counts:Option<ui_design::Counts>,widget_position:Option<egui::Pos2>,widget_last_saved:Option<[f32;2]>,widget_seed:Option<egui::Pos2>, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,post_update_frames:u8,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -81,11 +82,12 @@ impl Deck {
         let locale=if config.locale=="system"{system_locale()}else{config.locale.clone()};
         let catalog=Catalog::load(&locale,&portable.join("locales")).unwrap_or_else(|_|Catalog::load("en",std::path::Path::new(".")).expect("embedded English"));
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-        let exit=Arc::new(AtomicBool::new(false));
-        #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
+        let exit=Arc::new(AtomicBool::new(false));let tray_signal=Arc::new(std::sync::Mutex::new(None));
+        let widget_position=fs::read(root.join("widget-position.json")).ok().and_then(|b|serde_json::from_slice::<[f32;2]>(&b).ok()).filter(|p|p.iter().all(|n|n.is_finite()&&n.abs()<100000.)).map(|p|egui::pos2(p[0],p[1]));
+        #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog,tray_signal.clone()).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,tray_counts:None,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,post_update_frames:0,smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -97,21 +99,24 @@ impl Deck {
 }
 fn system_locale()->String{platform::system_locale()}
 impl eframe::App for Deck {
+    fn clear_color(&self,_:&egui::Visuals)->[f32;4]{[0.,0.,0.,0.]}
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         let snapshot=self.controller.snapshot.lock().map(|s|s.clone()).unwrap_or_default();
         if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");}}
         if snapshot.updates.exit_for_update{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
         if self.hide_first{self.hide_first=false;if self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}
+        if ctx.input(|i|i.key_pressed(egui::Key::Escape))&&self.tray_panel{self.tray_panel=false;}
         if ctx.input(|i|i.viewport().close_requested())&&self.config.close_to_tray&&self.tray_available()&&!self.exit.load(Ordering::SeqCst){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}
-        let mut visuals=if self.config.dark{egui::Visuals::dark()}else{egui::Visuals::light()};
-        let color=if self.config.dark{egui::Color32::from_gray(211)}else{egui::Color32::from_gray(35)};
-        visuals.override_text_color=Some(color);
-        visuals.panel_fill=if self.config.dark{egui::Color32::from_gray(30)}else{egui::Color32::from_gray(250)};
-        visuals.window_fill=visuals.panel_fill;
-        visuals.selection.bg_fill=if self.config.dark{egui::Color32::from_gray(65)}else{egui::Color32::from_gray(212)};
-        visuals.hyperlink_color=color;
-        ctx.set_visuals(visuals);
+        ui_design::style(ctx,self.config.dark);
         ctx.request_repaint_after(Duration::from_millis(700));
+        let request=self.tray_signal.lock().ok().and_then(|mut s|s.take());
+        match request{
+            Some(TrayRequest::Toggle(x,y))=>{self.tray_panel=!self.tray_panel;self.tray_focused=false;self.tray_anchor=Some(ui_design::anchor([x,y],320.,(218.+snapshot.entries.len().min(7) as f32*32.).min(450.),true));},
+            Some(TrayRequest::Open)=>{self.compact=false;self.tray_panel=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},
+            None=>{}
+        }
+        #[cfg(windows)]{let state=ui_design::state(&snapshot);let c=ui_design::counts(&snapshot);if let Some(tray)=&self.tray{if state!=self.tray_state{if let Ok(icon)=tray_icon::Icon::from_rgba(ui_design::icon_rgba(state),32,32){let _=tray.set_icon(Some(icon));}self.tray_state=state;}if self.tray_counts!=Some(c){let _=tray.set_tooltip(Some(format!("TunnelDeck · {} MCP · {} tunnels · {} offline",c.local,c.tunnels,c.offline)));self.tray_counts=Some(c);}}}
+        if self.smoke_frames.is_some(){self.page=Page::Settings;self.compact=true;self.tray_panel=true;}
         let mut save=false;let mut valid_json=true;
         let catalog=&self.catalog;
         egui::TopBottomPanel::top("top").show(ctx,|ui|{
@@ -121,42 +126,42 @@ impl eframe::App for Deck {
                 ui.small(concat!("v",env!("CARGO_PKG_VERSION")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button(catalog.get(if self.compact{"full_view"}else{"show_widget"})).clicked(){
-                        self.compact=!self.compact;self.page=Page::Overview;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.compact&&self.config.widget_always_on_top{egui::WindowLevel::AlwaysOnTop}else{egui::WindowLevel::Normal}));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(if self.compact{egui::vec2(460.,340.)}else{egui::vec2(900.,600.)}));
+                        self.compact=true;self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));
                     }
                 });
             });ui.add_space(5.);
         });
-        if !self.compact {egui::SidePanel::left("nav").default_width(150.).show(ctx,|ui|{
+        egui::SidePanel::left("nav").resizable(false).exact_width(178.).frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::BLACK}else{egui::Color32::from_gray(246)}).inner_margin(egui::Margin::same(12))).show(ctx,|ui|{
             ui.add_space(12.);
             for (p,key) in [(Page::Overview,"overview"),(Page::Profiles,"profiles"),(Page::Discovery,"discovery"),(Page::Recommended,"recommended"),(Page::Sessions,"sessions"),(Page::Relay,"relay"),(Page::Diagnostics,"diagnostics"),(Page::Settings,"settings"),(Page::Updates,"updates")] {
-                ui.selectable_value(&mut self.page,p,catalog.get(key));ui.add_space(6.);
+                let selected=self.page==p;let button=egui::Button::new(catalog.get(key)).selected(selected);if ui.add_sized([ui.available_width(),34.],button).clicked(){self.page=p;}ui.add_space(2.);
             }
-        });}
-        egui::CentralPanel::default().show(ctx,|ui|{
-            egui::ScrollArea::vertical().show(ui,|ui|{
+        });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::BLACK}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::same(22))).show(ctx,|ui|{
+            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
+                ui.set_width(ui.available_width().min(920.).max(80.));
                 match self.page{
                     Page::Overview=>{
                         ui.heading(catalog.get("overview"));ui.add_space(8.);
                         let gate_text=match &snapshot.gate{Gate::Disabled=>catalog.get("disabled").to_owned(),Gate::Allowed(ip)=>format!("{} · {ip}",catalog.get("ip_allowed")),Gate::Mismatch(ip)=>format!("{} · {ip}",catalog.get("ip_mismatch")),Gate::Unavailable=>catalog.get("ip_unavailable").into()};
                         ui.label(format!("{}: {gate_text}",catalog.get("ip_guard")));
-                        ui.horizontal(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}if !self.compact&&ui.button(catalog.get("restart_all")).clicked(){let _=self.controller.tx.send(Action::RestartAll);}});
+                        ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}if !self.compact&&ui.button(catalog.get("restart_all")).clicked(){let _=self.controller.tx.send(Action::RestartAll);}});
                         ui.separator();
                         for entry in &snapshot.entries{
-                            ui.horizontal(|ui|{
-                                ui.vertical(|ui|{ui.strong(&entry.name);ui.small(&entry.endpoint);});
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                    if entry.mode!=LaunchMode::Observe {
-                                        if ui.button(catalog.get(if entry.desired{"stop"}else{"start"})).clicked(){let a=if entry.desired{Action::Stop(entry.id.clone())}else{Action::Start(entry.id.clone())};let _=self.controller.tx.send(a);}if entry.desired&&!self.compact&&ui.button(catalog.get("restart_now")).clicked(){let _=self.controller.tx.send(Action::Restart(entry.id.clone()));}
-                                    }
+                            ui_design::section(ui,&entry.name,"",|ui|{
+                                if let Some(provider)=entry.provider{ui.small(provider.label());}
+                                ui.label(egui::RichText::new(&entry.endpoint).size(12.).monospace());
+                                ui.horizontal_wrapped(|ui|{
                                     ui.label(catalog.get(state_key(entry.state)));
-                                    ui.small(catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"}));
+                                    ui.label(format!("MCP: {}",catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"})));
+                                    if let Some(ready)=entry.tunnel_ready{ui.label(catalog.get(if ready{"provider_ready"}else{"unreachable"}));}
                                 });
+                                if entry.mode!=LaunchMode::Observe{ui.horizontal_wrapped(|ui|{
+                                    if ui.button(catalog.get(if entry.desired{"stop"}else{"start"})).clicked(){let _=self.controller.tx.send(if entry.desired{Action::Stop(entry.id.clone())}else{Action::Start(entry.id.clone())});}
+                                    if entry.desired&&ui.button(catalog.get("restart_now")).clicked(){let _=self.controller.tx.send(Action::Restart(entry.id.clone()));}
+                                });}
+                                if !entry.detail.is_empty(){ui.small(&entry.detail);}
                             });
-                            if let Some(ready)=entry.tunnel_ready{ui.small(format!("{}: {}",catalog.get("tunnel"),catalog.get(if ready{"running"}else{"unreachable"})));}
-                            if !entry.detail.is_empty(){ui.small(&entry.detail);}
-                            ui.separator();
                         }
                         if snapshot.entries.is_empty(){ui.label(catalog.get("no_profiles"));}
                     }
@@ -166,22 +171,50 @@ impl eframe::App for Deck {
                         for (i,p) in self.config.profiles.iter_mut().enumerate(){
                             ui.push_id(i,|ui|{
                                 egui::CollapsingHeader::new(&p.name).id_salt("profile").show(ui,|ui|{
-                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);field(ui,catalog.get("endpoint"),&mut p.endpoint);field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
+                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);if field(ui,catalog.get("endpoint"),&mut p.endpoint){if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
                                     egui::ComboBox::from_id_salt("mode").selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
-                                        ui.label(catalog.get("health_port"));ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535));
-                                        let mut file=t.profile_file.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
-                                        if field(ui,catalog.get("profile_file"),&mut file){t.profile_file=if file.is_empty(){None}else{Some(PathBuf::from(file))};}
-                                        if p.mode==LaunchMode::Direct{field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
-                                    }else if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);valid_json &= json_field(ui,catalog.get("args"),&mut p.args);}
+                                        use mcp_tunnel_deck::tunnel_provider::Kind;
+                                        let previous=t.provider;
+                                        egui::ComboBox::from_id_salt("provider").width(ui.available_width().min(360.)).selected_text(t.provider.label()).show_ui(ui,|ui|{for kind in Kind::ALL{ui.selectable_value(&mut t.provider,kind,kind.label());}});
+                                        if previous!=t.provider{
+                                            let kind=t.provider;let port=t.health_port;
+                                            *t=tunnel::Binding{provider:kind,health_port:port,ready_path:if kind==Kind::Custom{"/ready".into()}else{String::new()},..Default::default()};
+                                            p.mode=LaunchMode::Observe;p.auto_start=false;p.executable.clear();p.args.clear();p.env.clear();p.secret_env.clear();
+                                            self.message=catalog.get("provider_switched").into();
+                                        }
+                                        ui.hyperlink_to(catalog.get("official_install"),t.provider.docs());
+                                        ui.label(catalog.get("health_port"));if ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535)).changed(){t.external_route_ack=false;}
+                                        if t.provider==Kind::OpenAi||t.provider==Kind::Ngrok{
+                                            let mut file=t.profile_file.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
+                                            if field(ui,catalog.get("profile_file"),&mut file){t.profile_file=if file.is_empty(){None}else{Some(PathBuf::from(file))};t.external_route_ack=false;}
+                                        }
+                                        if t.provider==Kind::OpenAi{
+                                            if p.mode==LaunchMode::Direct{field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
+                                        }else{
+                                            ui.small(catalog.get("provider_external_hint"));
+                                            if t.provider==Kind::Ngrok{if field(ui,catalog.get("provider_name"),&mut t.provider_name){t.external_route_ack=false;}}
+                                            if matches!(t.provider,Kind::Cloudflare|Kind::Ngrok){if field(ui,catalog.get("provider_secret"),&mut t.provider_secret){t.external_route_ack=false;}}
+                                            if t.provider==Kind::Custom{if field(ui,catalog.get("provider_ready_path"),&mut t.ready_path){t.external_route_ack=false;}ui.small(catalog.get("provider_custom_hint"));}
+                                            if p.mode==LaunchMode::Direct{
+                                                if field(ui,catalog.get("executable"),&mut p.executable){t.external_route_ack=false;}
+                                                if t.provider==Kind::Custom{let old=p.args.clone();valid_json &= json_field(ui,catalog.get("args"),&mut p.args);if old!=p.args{t.external_route_ack=false;}}
+                                            }
+                                        }
+                                    }else{
+                                        if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);valid_json &= json_field(ui,catalog.get("args"),&mut p.args);}
+                                        if !p.endpoint.is_empty()&&ui.button(catalog.get("gemini_export")).clicked(){match mcp_tunnel_deck::tunnel_provider::gemini_config(p){Ok(s)=>{ctx.copy_text(s);self.message=catalog.get("gemini_copied").into();},Err(e)=>self.message=e.to_string()}}
+                                        ui.hyperlink_to("Gemini CLI MCP","https://geminicli.com/docs/tools/mcp-server/");
+                                    }
                                     if matches!(p.mode,LaunchMode::Cmd|LaunchMode::PowerShell){field(ui,catalog.get("shell_command"),&mut p.shell_command);}
                                     if p.mode!=LaunchMode::Observe{
                                         let mut cwd=p.cwd.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
                                         if field(ui,catalog.get("cwd"),&mut cwd){p.cwd=if cwd.is_empty(){None}else{Some(PathBuf::from(cwd))};}
-                                        valid_json &= json_field(ui,catalog.get("environment"),&mut p.env);valid_json &= json_field(ui,catalog.get("secret_environment"),&mut p.secret_env);
+                                        let old_env=p.env.clone();let old_secrets=p.secret_env.clone();valid_json &= json_field(ui,catalog.get("environment"),&mut p.env);valid_json &= json_field(ui,catalog.get("secret_environment"),&mut p.secret_env);if old_env!=p.env||old_secrets!=p.secret_env{if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
                                         let mut deps=p.depends_on.join(", ");if field(ui,catalog.get("deps"),&mut deps){p.depends_on=deps.split(',').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect();}
                                         ui.checkbox(&mut p.auto_start,catalog.get("autostart"));ui.checkbox(&mut p.restart,catalog.get("restart"));ui.checkbox(&mut p.hide_console,catalog.get("hide_console"));
                                     }
+                                    if p.mode==LaunchMode::Direct{if let Some(t)=&mut p.tunnel{if !t.provider.is_default(){ui.checkbox(&mut t.external_route_ack,catalog.get("provider_ack"));}}}
                                     if ui.button(catalog.get("remove")).clicked(){remove=Some(i);}
                                 });
                             });
@@ -189,7 +222,7 @@ impl eframe::App for Deck {
                         if let Some(i)=remove{self.config.profiles.remove(i);}
                         if ui.button(catalog.get("add")).clicked(){self.config.profiles.push(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Profile::default()});}
                         if ui.button(catalog.get("add_tunnel")).clicked(){let used:Vec<_>=self.config.profiles.iter().filter_map(|p|p.tunnel.as_ref().map(|t|t.health_port)).collect();if let Some(port)=(8080..=65535).find(|port|!used.contains(port)){self.config.profiles.push(Profile{id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:"Tunnel".into(),endpoint:"http://127.0.0.1:9010/mcp".into(),tunnel:Some(tunnel::Binding{health_port:port,..Default::default()}),restart:true,..Default::default()});}}
-                        if ui.button(catalog.get("import_tunnels")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}
+                        if ui.button(catalog.get("import_openai")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}
                         for imported in &self.imports{ui.horizontal(|ui|{ui.label(&imported.name);if ui.button(catalog.get("add")).clicked(){match imported.observed(){Ok(p) if !self.config.profiles.iter().any(|v|v.id==p.id)=>self.config.profiles.push(p),Ok(_)=>{},Err(e)=>self.message=e.to_string()}}});}
                         ui.separator();
                         if let Ok(adapters)=adapter::load_directory(&self.portable.join("adapters")){
@@ -198,24 +231,34 @@ impl eframe::App for Deck {
                         if ui.button(catalog.get("save")).clicked(){save=true;}
                     }
                     Page::Settings=>{
-                        ui.heading(catalog.get("settings"));
-                        ui.checkbox(&mut self.config.dark,catalog.get("theme"));
-                        egui::ComboBox::from_id_salt("language").selected_text(&self.config.locale).show_ui(ui,|ui|{for code in i18n::available(&self.portable.join("locales")){ui.selectable_value(&mut self.config.locale,code.clone(),code);}});
-                        ui.checkbox(&mut self.config.start_with_windows,catalog.get("windows_start"));
-                        ui.checkbox(&mut self.config.close_to_tray,catalog.get("close_tray"));
-                        ui.checkbox(&mut self.config.widget_always_on_top,catalog.get("always_top"));
-                        ui.separator();ui.checkbox(&mut self.config.ip.enabled,catalog.get("ip_guard"));
-                        field(ui,catalog.get("allowed_ips"),&mut self.ip_input);field(ui,catalog.get("lookup_url"),&mut self.config.ip.lookup_url);
-                        ui.checkbox(&mut self.config.ip.stop_on_mismatch,catalog.get("stop_mismatch"));
-                        ui.separator();ui.heading(catalog.get("tunnel_client"));
-                        ui.horizontal(|ui|{ui.selectable_value(&mut self.config.tunnel_client.mode,tunnel::ClientMode::External,catalog.get("external"));ui.selectable_value(&mut self.config.tunnel_client.mode,tunnel::ClientMode::Managed,catalog.get("managed"));});
-                        if self.config.tunnel_client.mode==tunnel::ClientMode::External{let mut exe=self.config.tunnel_client.external_exe.to_string_lossy().into_owned();if field(ui,catalog.get("executable"),&mut exe){self.config.tunnel_client.external_exe=PathBuf::from(exe);}}
-                        else{field(ui,catalog.get("managed_version"),&mut self.config.tunnel_client.managed_version);}
-                        field(ui,catalog.get("github_ref"),&mut self.config.github_token_secret);
-                        if ui.button(catalog.get("save")).clicked(){save=true;}
-                        ui.separator();field(ui,catalog.get("secret_name"),&mut self.secret_id);
-                        ui.label(catalog.get("secret_value"));ui.add(egui::TextEdit::singleline(&mut *self.secret_value).password(true));
-                        if ui.button(catalog.get("save_secret")).clicked(){let result=DpapiVault::new(self.root.join("secrets")).put(&self.secret_id,self.secret_value.as_bytes());self.secret_value=Zeroizing::new(String::new());self.message=match result{Ok(())=>catalog.get("secret_saved").into(),Err(e)=>e.to_string()};}
+                        ui.heading(catalog.get("settings"));ui.small(catalog.get("settings_intro"));
+                        ui_design::section(ui,catalog.get("appearance"),catalog.get("appearance_hint"),|ui|{
+                            ui.horizontal_wrapped(|ui|{ui.label(catalog.get("theme"));ui.selectable_value(&mut self.config.dark,true,catalog.get("dark_theme"));ui.selectable_value(&mut self.config.dark,false,catalog.get("light_theme"));});
+                            ui.label(catalog.get("language"));
+                            egui::ComboBox::from_id_salt("language").width(ui.available_width().min(320.)).selected_text(&self.config.locale).show_ui(ui,|ui|{for code in i18n::available(&self.portable.join("locales")){ui.selectable_value(&mut self.config.locale,code.clone(),code);}});
+                        });
+                        ui_design::section(ui,catalog.get("windows_behavior"),"",|ui|{
+                            ui.checkbox(&mut self.config.start_with_windows,catalog.get("windows_start"));
+                            ui.checkbox(&mut self.config.close_to_tray,catalog.get("close_tray"));
+                            ui.checkbox(&mut self.config.widget_always_on_top,catalog.get("always_top"));
+                        });
+                        ui_design::section(ui,catalog.get("ip_guard"),catalog.get("ip_guard_hint"),|ui|{
+                            ui.checkbox(&mut self.config.ip.enabled,catalog.get("ip_guard"));
+                            field(ui,catalog.get("allowed_ips"),&mut self.ip_input);field(ui,catalog.get("lookup_url"),&mut self.config.ip.lookup_url);
+                            ui.checkbox(&mut self.config.ip.stop_on_mismatch,catalog.get("stop_mismatch"));
+                        });
+                        ui_design::section(ui,"OpenAI tunnel-client",catalog.get("provider_update_hint"),|ui|{
+                            ui.horizontal_wrapped(|ui|{ui.selectable_value(&mut self.config.tunnel_client.mode,tunnel::ClientMode::External,catalog.get("external"));ui.selectable_value(&mut self.config.tunnel_client.mode,tunnel::ClientMode::Managed,catalog.get("managed"));});
+                            if self.config.tunnel_client.mode==tunnel::ClientMode::External{let mut exe=self.config.tunnel_client.external_exe.to_string_lossy().into_owned();if field(ui,catalog.get("executable"),&mut exe){self.config.tunnel_client.external_exe=PathBuf::from(exe);}}
+                            else{field(ui,catalog.get("managed_version"),&mut self.config.tunnel_client.managed_version);}
+                        });
+                        ui_design::section(ui,catalog.get("app_update_settings"),"",|ui|{field(ui,catalog.get("github_ref"),&mut self.config.github_token_secret);});
+                        if ui.add_sized([180.,38.],egui::Button::new(catalog.get("save"))).clicked(){save=true;}
+                        ui_design::section(ui,catalog.get("vault_title"),catalog.get("vault_hint"),|ui|{
+                            field(ui,catalog.get("secret_name"),&mut self.secret_id);
+                            ui.label(catalog.get("secret_value"));ui.add_sized([ui.available_width().min(600.).max(40.),34.],egui::TextEdit::singleline(&mut *self.secret_value).password(true));
+                            if ui.button(catalog.get("save_secret")).clicked(){let result=DpapiVault::new(self.root.join("secrets")).put(&self.secret_id,self.secret_value.as_bytes());self.secret_value=Zeroizing::new(String::new());self.message=match result{Ok(())=>catalog.get("secret_saved").into(),Err(e)=>e.to_string()};}
+                        });
                     }
                     Page::Relay=>{
                         ui.heading(catalog.get("relay"));
@@ -421,36 +464,81 @@ impl eframe::App for Deck {
                 if !snapshot.message.is_empty(){ui.label(&snapshot.message);}if !self.message.is_empty(){ui.label(&self.message);}
             });
         });
+        if self.compact&&!self.exit.load(Ordering::SeqCst){
+            let mut builder=egui::ViewportBuilder::default().with_title("TunnelDeck Mini").with_inner_size([310.,106.]).with_decorations(false).with_transparent(true).with_taskbar(false).with_resizable(false).with_window_level(if self.config.widget_always_on_top{egui::WindowLevel::AlwaysOnTop}else{egui::WindowLevel::Normal});
+            if let Some(pos)=self.widget_seed{builder=builder.with_position(pos);}
+            let mut open=false;let mut hide=false;let mut pos=None;let mut ready=false;
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("mini"),builder,|sub,class|{
+                if class==egui::ViewportClass::Embedded{open=true;return;}
+                self.smoke_mini=true;ready=true;
+                ui_design::style(sub,self.config.dark);
+                egui::CentralPanel::default().frame(ui_design::compact_frame(self.config.dark)).show(sub,|ui|{
+                    ui.horizontal(|ui|{
+                        let title=ui.add(egui::Label::new(egui::RichText::new("TUNNELDECK").size(12.).strong()).sense(egui::Sense::drag()));
+                        if title.drag_started(){sub.send_viewport_cmd(egui::ViewportCommand::StartDrag);}
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if ui.small_button("×").clicked(){hide=true;}if ui.small_button("↗").clicked(){open=true;}});
+                    });
+                    ui_design::summary(ui,&snapshot,catalog);
+                    ui.small(match &snapshot.gate{Gate::Disabled=>catalog.get("disabled"),Gate::Allowed(_)=>catalog.get("ip_allowed"),Gate::Mismatch(_)=>catalog.get("ip_mismatch"),Gate::Unavailable=>catalog.get("ip_unavailable")});
+                });
+                if sub.input(|i|i.viewport().close_requested()){hide=true;}
+                pos=sub.input(|i|i.viewport().outer_rect.map(|r|{let scale=i.viewport().native_pixels_per_point.unwrap_or(1.);egui::pos2(r.min.x*scale,r.min.y*scale)}));sub.request_repaint_after(Duration::from_millis(700));
+            });
+            if let Some(p)=pos{let a=[p.x,p.y];if a.iter().all(|n|n.is_finite())&&self.widget_last_saved!=Some(a){self.widget_last_saved=Some(a);self.widget_position=Some(p);if let Ok(b)=serde_json::to_vec(&a){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("widget-position.json"),&b);}}}
+            if ready&&!open&&!hide&&self.smoke_frames.is_none(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}
+            if open||hide{self.compact=false;self.widget_seed=None;if open||!self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}}
+        }
+        if self.tray_panel&&!self.exit.load(Ordering::SeqCst){
+            let height=(218.+snapshot.entries.len().min(7) as f32*32.).min(450.);
+            let mut builder=egui::ViewportBuilder::default().with_title("TunnelDeck Tray").with_inner_size([320.,height]).with_decorations(false).with_transparent(true).with_taskbar(false).with_resizable(false).with_always_on_top();
+            if let Some(pos)=self.tray_anchor{builder=builder.with_position(pos);}
+            let mut action=0;let mut focused=self.tray_focused;
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("tray-panel"),builder,|sub,class|{
+                if class==egui::ViewportClass::Embedded{action=1;return;}
+                self.smoke_tray=true;
+                ui_design::style(sub,self.config.dark);
+                egui::CentralPanel::default().frame(ui_design::compact_frame(self.config.dark)).show(sub,|ui|{
+                    ui.strong("TunnelDeck");ui_design::summary(ui,&snapshot,catalog);ui.separator();
+                    egui::ScrollArea::vertical().max_height((height-215.).max(22.)).show(ui,|ui|{for e in &snapshot.entries{ui.horizontal_wrapped(|ui|{ui.label(if e.tunnel_ready.or(e.reachable)==Some(true){"●"}else{"○"});ui.label(&e.name);ui.small(catalog.get(state_key(e.state)));});}});
+                    ui.separator();ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}});ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("open_window")).clicked(){action=1;}if ui.button(catalog.get("show_widget")).clicked(){action=2;}if ui.button(catalog.get("hide_view")).clicked(){action=3;}if ui.button(catalog.get("exit")).clicked(){action=4;}});
+                });
+                let f=sub.input(|i|i.viewport().focused);if f==Some(true){focused=true;}else if focused&&f==Some(false){action=5;}if sub.input(|i|i.viewport().close_requested()){action=5;}sub.request_repaint_after(Duration::from_millis(700));
+            });
+            self.tray_focused=focused;
+            if action!=0{self.tray_panel=false;match action{1=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},2=>{self.compact=!self.compact;if self.compact{self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));}else{ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}},3=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));},4=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},_=>{}}}
+        }
         if save&&valid_json{self.save();}else if save{self.message="Invalid JSON — correct the profile fields before saving".into();}
-        if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=420.&&bounds[3]>=330.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
+        if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
         if let Some(frames)=self.smoke_frames.as_mut(){
             *frames+=1;
-            if *frames>=3{
-                if let Err(e)=mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"three GUI frames"){self.message=e.to_string();}
+            if *frames>=3&&self.smoke_mini&&self.smoke_tray{
+                if let Err(e)=mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"settings and compact viewport frames"){self.message=e.to_string();}
                 self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }else{ctx.request_repaint();}
         }
-        if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}
+        if self.post_update.is_some(){self.post_update_frames=self.post_update_frames.saturating_add(1);}
+        if self.post_update.is_some()&&self.post_update_frames>=3{if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}
 fn mode_key(mode:&LaunchMode)->&'static str{match mode{LaunchMode::Observe=>"external",LaunchMode::Direct=>"direct",LaunchMode::Cmd=>"cmd",LaunchMode::PowerShell=>"powershell"}}
-fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{ui.label(label);ui.text_edit_singleline(value).changed()}
+fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{ui.add_space(3.);ui.label(egui::RichText::new(label).size(13.));ui.add_sized([ui.available_width().min(680.).max(40.),34.],egui::TextEdit::singleline(value).desired_width(f32::INFINITY)).changed()}
 fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,label:&str,value:&mut T)->bool{
     ui.label(label);
     // Retain editing text across frames, including invalid intermediate JSON.
     let id=ui.id().with(label);
     let canonical=serde_json::to_string(value).unwrap_or_default();
     let mut raw=ui.data_mut(|d|d.get_temp::<(String,String)>(id)).filter(|(_,previous)|previous==&canonical).map(|(raw,_)|raw).unwrap_or(canonical);
-    if ui.text_edit_multiline(&mut raw).changed(){if let Ok(v)=serde_json::from_str(&raw){*value=v;}}
+    if ui.add(egui::TextEdit::multiline(&mut raw).desired_width(ui.available_width().min(680.)).desired_rows(3).font(egui::TextStyle::Monospace)).changed(){if let Ok(v)=serde_json::from_str(&raw){*value=v;}}
     let valid=serde_json::from_str::<T>(&raw).is_ok();
     ui.data_mut(|d|d.insert_temp(id,(raw,serde_json::to_string(value).unwrap_or_default())));
     if !valid{ui.small("Invalid JSON — last valid value retained");}valid
 }
 
+enum TrayRequest{Toggle(f64,f64),Open}
 #[cfg(windows)]
-fn make_tray(ctx:&egui::Context,tx:tokio::sync::mpsc::UnboundedSender<Action>,exit:Arc<AtomicBool>,catalog:&Catalog)->anyhow::Result<tray_icon::TrayIcon>{
-    use tray_icon::{Icon,TrayIconBuilder,menu::{Menu,MenuItem,MenuEvent}};
+fn make_tray(ctx:&egui::Context,tx:tokio::sync::mpsc::UnboundedSender<Action>,exit:Arc<AtomicBool>,catalog:&Catalog,signal:Arc<std::sync::Mutex<Option<TrayRequest>>>)->anyhow::Result<tray_icon::TrayIcon>{
+    use tray_icon::{Icon,TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState,menu::{Menu,MenuItem,MenuEvent}};
     let menu=Menu::new();
     let open=MenuItem::new(catalog.get("open_window"),true,None);
     let start=MenuItem::new(catalog.get("start_all"),true,None);
@@ -458,14 +546,15 @@ fn make_tray(ctx:&egui::Context,tx:tokio::sync::mpsc::UnboundedSender<Action>,ex
     let quit=MenuItem::new(catalog.get("exit"),true,None);
     menu.append_items(&[&open,&start,&stop,&quit])?;
     let (a,b,c,d)=(open.id().clone(),start.id().clone(),stop.id().clone(),quit.id().clone());
+    let click_ctx=ctx.clone();let click_signal=signal.clone();
+    TrayIconEvent::set_event_handler(Some(move|event:TrayIconEvent|{if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=event{if let Ok(mut s)=click_signal.lock(){*s=Some(TrayRequest::Toggle(rect.position.x+rect.size.width as f64/2.,rect.position.y));}click_ctx.request_repaint_of(egui::ViewportId::ROOT);}}));
     let ctx=ctx.clone();
     MenuEvent::set_event_handler(Some(move|event:MenuEvent|{
-        if event.id==a{ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}
+        if event.id==a{if let Ok(mut s)=signal.lock(){*s=Some(TrayRequest::Open);}ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));}
         else if event.id==b{let _=tx.send(Action::StartAll);}
         else if event.id==c{let _=tx.send(Action::StopAll);}
         else if event.id==d{exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
-        ctx.request_repaint();
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
     }));
-    let mut rgba=vec![0;32*32*4];for y in 0..32{for x in 0..32{let i=(y*32+x)*4;let on=(6..26).contains(&x)&&((7..11).contains(&y)||(14..18).contains(&y)||(21..25).contains(&y));if on{rgba[i..i+4].copy_from_slice(&[200,200,200,255]);}}}
-    Ok(TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("TunnelDeck").with_icon(Icon::from_rgba(rgba,32,32)?).build()?)
+    Ok(TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip("TunnelDeck").with_icon(Icon::from_rgba(ui_design::icon_rgba(0),32,32)?).build()?)
 }
