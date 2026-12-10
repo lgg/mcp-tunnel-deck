@@ -192,5 +192,6 @@
   "metadata_partial": "Metadata incomplete or paginated; handshake is not tool execution.",
   "probe_auth": "Bearer probe vault reference (optional)",
   "inspect_saved": "Inspect saved profile",
-  "runner_save": "Save runner settings"
+  "runner_save": "Save runner settings",
+  "rec_extensions": "Add user-authored JSON entries under data/catalog; refresh to load. No automatic installation."
 }

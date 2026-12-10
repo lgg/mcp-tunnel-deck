@@ -44,3 +44,9 @@ The first unpublished release candidate now adds multiple independent developmen
 ## Protocol compatibility follow-up
 
 The protocol-audit branch adds loopback legacy SSE inspection (use a URL ending in /sse), authenticated Streamable HTTP inspection through a saved profile's vault reference, and an opt-in tools-only [STDIO → HTTP adapter](docs/stdio-bridge.md). These changes are not in the currently running v0.1.0 release candidate build. The branch requires its own Windows verification. No automatic tunnel or package install is performed.
+
+### User catalog extensions
+
+Place one recommendation JSON object per file in data/catalog/ (copy the shape from catalog/recommended.json), with a unique ID and HTTPS documentation/source links. Refresh the Recommended page to load extensions. Custom entries cannot claim an official direct installer URL; they are descriptive and cannot install or run commands automatically. Duplicate IDs or malformed extensions are rejected.
+
+Runner configuration is stored per session in runner-settings.json. Arguments and working directory are plain local settings: never put credentials in command-line arguments. The runner must obtain its credentials through its own supported local authentication.

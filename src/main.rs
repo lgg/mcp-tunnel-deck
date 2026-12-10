@@ -78,7 +78,8 @@ impl Deck {
         let exit=Arc::new(AtomicBool::new(false));
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,backend:Default::default(),summary_preview:None,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},#[cfg(windows)] tray}
+        let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -329,7 +330,8 @@ impl eframe::App for Deck {
                     }
                     Page::Recommended=>{
                         ui.heading(catalog.get("recommended"));
-                        ui.small(catalog.get("rec_intro"));
+                        ui.small(catalog.get("rec_intro"));ui.small(catalog.get("rec_extensions"));
+                        if ui.button(catalog.get("refresh")).clicked(){match recommended::load_extensions(&self.root.join("catalog")){Ok(rows)=>self.recommendations=rows,Err(e)=>self.message=e.to_string()}}
                         ui.text_edit_singleline(&mut self.rec_search);
                         let query=self.rec_search.to_lowercase();
                         for rec in &self.recommendations{

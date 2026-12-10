@@ -9,3 +9,7 @@ Example JSON (replace paths and the tool allowlist with actual values):
 ```
 
 This is a new source implementation, not yet Windows-tested. Set the saved profile's Bearer probe vault reference to the same token reference for authenticated health checks and inspection. The tunnel client's own authentication/header configuration remains separate. Never expose an unrestricted shell/filesystem gateway by default.
+
+## Interrupted operations
+
+Before a forwarded call the bridge writes a durable data/bridge-state/<port>.pending marker. Timeout, interruption, cancellation or ambiguous result leaves it in place. Subsequent forwarding and automatic restart are blocked. Stop the bridge and inspect the upstream result, then explicitly remove the marker only after resolving the uncertainty. The marker contains no arguments or secrets. Do not clear it automatically.

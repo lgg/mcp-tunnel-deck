@@ -26,7 +26,7 @@ impl Settings{
  pub fn load(path:&Path)->Result<Self>{if std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
 }
 #[derive(Clone)]
-struct Bridge{peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,ip:IpPolicy}
+struct Bridge{peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,marker:PathBuf,ip:IpPolicy}
 impl ServerHandler for Bridge{
  fn get_info(&self)->ServerInfo{ServerInfo{capabilities:ServerCapabilities::builder().enable_tools().build(),..Default::default()}}
  async fn list_tools(&self,_request:Option<PaginatedRequestParam>,_ctx:RequestContext<RoleServer>)->std::result::Result<ListToolsResult,McpError>{
@@ -39,12 +39,14 @@ impl ServerHandler for Bridge{
   if !self.ip.check(&HttpsIpProvider::new(self.ip.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("IP guard blocked tool forwarding",None));}
   if self.uncertain.load(Ordering::Acquire){return Err(McpError::internal_error("Previous upstream result uncertain; inspect and explicitly restart bridge",None));}
   // Set before dispatch. Dropping this future on cancellation must not permit replay.
+  if begin_dispatch(&self.marker).is_err(){return Err(McpError::internal_error("Cannot persist dispatch state; inspect bridge marker",None));}
   self.uncertain.store(true,Ordering::Release);
   let result=tokio::select!{
     _=ctx.ct.cancelled()=>Err(McpError::internal_error("Caller cancelled; upstream side effect may be uncertain",None)),
     res=tokio::time::timeout(Duration::from_secs(60),self.peer.call_tool(request))=>match res{Ok(Ok(v))=>Ok(v),_=>Err(McpError::internal_error("Upstream failed or timed out; inspect outcome, do not blindly retry",None))}
   }?;
   if serde_json::to_vec(&result).map(|v|v.len()>4*1024*1024).unwrap_or(true){return Err(McpError::internal_error("Upstream result too large; operation may already have executed",None));}
+  if std::fs::remove_file(&self.marker).is_err(){return Err(McpError::internal_error("Cannot clear dispatch marker; inspect upstream outcome",None));}
   self.uncertain.store(false,Ordering::Release);
   Ok(result)
  }
@@ -68,6 +70,12 @@ fn tool_subset(tools:Vec<Tool>,allowed:&BTreeSet<String>)->Result<Vec<Tool>>{
  for t in &out{if !seen.insert(t.name.to_string()){bail!("Duplicate upstream tool");}}
  if &seen!=allowed{bail!("An explicitly allowed tool is missing upstream");}Ok(out)
 }
+fn begin_dispatch(marker:&Path)->Result<()>{
+ use std::io::Write;
+ let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(marker)?;
+ f.write_all(b"An upstream dispatch may have occurred. Inspect before clearing.\n")?;
+ f.sync_all()?;Ok(())
+}
 pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
  settings.validate()?;
  if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks bridge startup");}
@@ -78,6 +86,11 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   Some(Sha256::digest(text.as_bytes()).into())
  };
  let listener=tokio::net::TcpListener::bind(("127.0.0.1",settings.port)).await.context("Bridge port unavailable")?;
+ let state_root=vault_root.parent().context("Missing portable data directory")?.join("bridge-state");
+ std::fs::create_dir_all(&state_root)?;
+ let marker=state_root.join(format!("{}.pending",settings.port));
+ // The listener has already been bound; a second instance cannot own this port.
+ if std::fs::symlink_metadata(&marker).is_ok(){bail!("Bridge dispatch marker exists; manually inspect prior outcome before clearing it");}
  let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).kill_on_drop(true);
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
@@ -93,7 +106,7 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   }bail!("Upstream tool list exceeds page limit")
  }).await??;
  let tools=tool_subset(tools,&settings.allowed_tools)?;
- let bridge=Bridge{peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),uncertain:Arc::new(AtomicBool::new(false)),ip:settings.ip};
+ let bridge=Bridge{peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),uncertain:Arc::new(AtomicBool::new(false)),marker,ip:settings.ip};
  let service=StreamableHttpService::new(move||Ok(bridge.clone()),LocalSessionManager::default().into(),Default::default());
  let router=Router::new().nest_service("/mcp",service).layer(middleware::from_fn_with_state(Auth{port:settings.port,token_hash},local_request));
  tokio::select!{
@@ -103,5 +116,10 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn marker_survives_restart_and_refuses_duplicate_dispatch(){
+  let d=tempfile::tempdir().unwrap();let p=d.path().join("9040.pending");
+  begin_dispatch(&p).unwrap();assert!(begin_dispatch(&p).is_err());
+  std::fs::remove_file(&p).unwrap();begin_dispatch(&p).unwrap();
+ }
  #[test]fn allowlist_requires_existing_tool(){let allowed=BTreeSet::from(["example".into()]);assert!(tool_subset(vec![],&allowed).is_err());}
 }
