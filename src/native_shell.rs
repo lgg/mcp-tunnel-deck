@@ -35,19 +35,19 @@ impl Drop for Shell{fn drop(&mut self){let _=self.tx.send(Request::Shutdown);if 
 struct Recover{main:HWND,exit:Arc<AtomicBool>,alive:Arc<AtomicBool>}
 impl Drop for Recover{fn drop(&mut self){self.alive.store(false,Ordering::Release);if !self.exit.load(Ordering::Acquire){unsafe{if IsWindow(self.main)!=0{ShowWindowAsync(self.main,SW_RESTORE);}}}}}
 #[derive(Clone,Default)]
-struct Model{dark:bool,counts:[usize;4],metrics:[String;4],status:String,rows:Vec<(String,String,bool)>,extra:String,actions:[String;6]}
+struct Model{dark:bool,counts:[usize;4],metrics:[String;4],status:String,rows:Vec<(String,String,bool)>,actions:[String;6]}
 fn locale(c:&Config)->String{if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale.clone()}}
 fn labels(c:&Catalog)->[String;6]{["open_window","toggle_widget","hide_view","start_all","stop_all","exit"].map(|k|c.get(k).to_owned())}
 fn model(s:&Snapshot,c:&Config,cat:&Catalog)->Model{
- let count=crate::ui_design::counts(s);let rows=s.entries.iter().take(4).map(|e|{
+ let count=crate::ui_design::counts(s);let rows=s.entries.iter().take(100).map(|e|{
   let ok=e.tunnel_ready.or(e.reachable)==Some(true);
   let key=if ok{"reachable"}else{match e.state{State::Observed=>"health_unknown",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}};
   (e.name.chars().take(90).collect(),cat.get(key).to_owned(),ok)
  }).collect();
  let status=match &s.gate{Gate::Disabled=>cat.get("disabled"),Gate::Allowed(_)=>cat.get("ip_allowed"),Gate::Mismatch(_)=>cat.get("ip_mismatch"),Gate::Unavailable=>cat.get("ip_unavailable")};
- Model{dark:c.dark,counts:[count.local,count.tunnels,count.waiting,count.offline],metrics:["widget_local","widget_tunnels","widget_waiting","widget_offline"].map(|k|cat.get(k).to_owned()),status:format!("{}: {status}",cat.get("ip_guard")),rows,extra:if s.entries.len()>4{format!("+ {}",s.entries.len()-4)}else{String::new()},actions:labels(cat)}
+ Model{dark:c.dark,counts:[count.local,count.tunnels,count.waiting,count.offline],metrics:["widget_local","widget_tunnels","widget_waiting","widget_offline"].map(|k|cat.get(k).to_owned()),status:format!("{}: {status}",cat.get("ip_guard")),rows,actions:labels(cat)}
 }
-thread_local!{static MODEL:RefCell<Model>=RefCell::new(Model::default());static EVENTS:RefCell<Vec<Request>>=const{RefCell::new(Vec::new())};static DOWN:Cell<Option<(isize,Request)>>=const{Cell::new(None)};}
+thread_local!{static MODEL:RefCell<Model>=RefCell::new(Model::default());static EVENTS:RefCell<Vec<Request>>=const{RefCell::new(Vec::new())};static DOWN:Cell<Option<(isize,Request)>>=const{Cell::new(None)};static SCROLL:Cell<usize>=const{Cell::new(0)};}
 fn event(r:Request){EVENTS.with(|q|{if let Ok(mut q)=q.try_borrow_mut(){q.push(r);}})}
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().filter(|n|*n!=0).chain(Some(0)).collect()}
 fn xy(l:LPARAM)->(i32,i32){((l as u16 as i16) as i32,((l>>16) as u16 as i16) as i32)}
@@ -70,6 +70,7 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
   WM_LBUTTONDOWN=>{let(x,y)=xy(l);let d=dpi(hwnd);DOWN.with(|a|a.set(hit(kind,logical(x,d),logical(y,d)).map(|r|(kind,r))));0},
   WM_LBUTTONUP=>{let(x,y)=xy(l);let d=dpi(hwnd);let up=hit(kind,logical(x,d),logical(y,d));let down=DOWN.with(|a|a.replace(None));if let Some(action)=up{if down==Some((kind,action)){event(action);}}0},
   WM_MOUSEMOVE=>{InvalidateRect(hwnd,null(),0);0},
+  WM_MOUSEWHEEL if kind==PANEL=>{let delta=((w>>16) as u16 as i16) as i32;let max=MODEL.with(|m|m.try_borrow().map(|m|m.rows.len().saturating_sub(4)).unwrap_or(0));SCROLL.with(|s|s.set(if delta>0{s.get().saturating_sub(1)}else{(s.get()+1).min(max)}));InvalidateRect(hwnd,null(),0);0},
   WM_ACTIVATE if kind==PANEL=>{if w as u16==WA_INACTIVE as u16{event(Request::PanelBlur);}0},
   WM_KEYDOWN if w==27=>{event(if kind==MINI{Request::MiniClose}else{Request::PanelClose});0},
   WM_CLOSE=>{event(if kind==MINI{Request::MiniClose}else{Request::PanelClose});0},
@@ -108,8 +109,9 @@ unsafe fn paint(hwnd:HWND,kind:isize){
   text(dc,[14,8,338,35],d,"TunnelDeck",18,true,fg,false);
   for i in 0..4{let x=12+i as i32*82;text(dc,[x,38,x+80,58],d,&format!("{} {}",m.counts[i],m.metrics[i]),12,true,fg,true);}
   fill(dc,[12,64,338,65],d,border);
-  for(i,(name,status,ok))in m.rows.iter().enumerate(){let y=70+i as i32*28;fill(dc,[14,y+11,21,y+18],d,if *ok{fg}else{muted});text(dc,[29,y,205,y+26],d,name,13,false,fg,false);text(dc,[210,y,338,y+26],d,status,12,false,muted,false);}
-  if !m.extra.is_empty(){text(dc,[14,179,338,194],d,&m.extra,11,false,muted,false);}
+  let offset=SCROLL.with(|s|s.get().min(m.rows.len().saturating_sub(4)));
+  for(i,(name,status,ok))in m.rows.iter().skip(offset).take(4).enumerate(){let y=70+i as i32*28;fill(dc,[14,y+11,21,y+18],d,if *ok{fg}else{muted});text(dc,[29,y,205,y+26],d,name,13,false,fg,false);text(dc,[210,y,338,y+26],d,status,12,false,muted,false);}
+  if m.rows.len()>4{text(dc,[14,179,338,194],d,&format!("{}–{} / {}  ↑↓",offset+1,(offset+4).min(m.rows.len()),m.rows.len()),11,false,muted,false);}
   for(i,(r,_))in PANEL_BUTTONS.iter().enumerate(){button(*r,&m.actions[i]);}
  }
  if dc==buffer{BitBlt(paint_dc,0,0,px(width,d),px(height,d),buffer,0,0,SRCCOPY);SelectObject(buffer,old);}
@@ -163,7 +165,7 @@ unsafe fn toggle_mini(main:HWND,mini:HWND,panel:HWND,ctx:&egui::Context,view:&At
  if !place_mini(mini,saved,top){show_main(main,mini,panel,ctx,view);return;}ShowWindow(mini,SW_SHOW);UpdateWindow(mini);SetForegroundWindow(mini);
  if IsWindowVisible(mini)!=0{ShowWindow(panel,SW_HIDE);ShowWindowAsync(main,SW_HIDE);view.store(View::Mini as u8,Ordering::Release);}
 }
-unsafe fn toggle_panel(panel:HWND,x:i32,top:i32,bottom:i32){if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);}else if place_panel(panel,x,top,bottom){ShowWindow(panel,SW_SHOW);UpdateWindow(panel);SetForegroundWindow(panel);}}
+unsafe fn toggle_panel(panel:HWND,x:i32,top:i32,bottom:i32){if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);}else if place_panel(panel,x,top,bottom){SCROLL.with(|s|s.set(0));ShowWindow(panel,SW_SHOW);UpdateWindow(panel);SetForegroundWindow(panel);}}
 unsafe fn click(hwnd:HWND,x:i32,y:i32){let d=dpi(hwnd);let l=((px(y,d) as isize)<<16)|(px(x,d) as isize&0xffff);PostMessageW(hwnd,WM_LBUTTONDOWN,1,l);PostMessageW(hwnd,WM_LBUTTONUP,0,l);}
 #[allow(clippy::too_many_arguments)]
 fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mutex<Snapshot>>,controller:tokio::sync::mpsc::UnboundedSender<Action>,ctx:egui::Context,exit:Arc<AtomicBool>,rx:mpsc::Receiver<Request>,ready:mpsc::SyncSender<Result<()>>,alive:Arc<AtomicBool>,view:Arc<AtomicU8>,smoke:Arc<AtomicU8>)->Result<()>{

@@ -18,3 +18,5 @@ The Windows portable smoke must render root Profiles/Settings, then actually hid
 
 ## Physical desktop checklist
 On the user's Windows 10, test repeated mini/main/tray switching, drag across displays with different DPI and unplug/reconnect, left and right tray click, click-away dismissal, hide and quit from each view, system/English/Russian settings, black theme and narrow-window forms. Confirm MCP calls before and after switches. Record actual screenshots and any startup-error/native-shell-error files. No claim of visual pixel-equivalence or physical acceptance until this is done.
+
+The tray status list is bounded to the configured maximum of 100 profiles, displays four rows at a time, and supports mouse-wheel navigation for additional profiles. Smoke also requires a marker from the actual native tray Quit button and clean process exit. Appearance-only save is tested with a real harmless managed child whose PID must remain unchanged.
