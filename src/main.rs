@@ -2,7 +2,7 @@
 use eframe::egui;
 use mcp_tunnel_deck::{adapter,config::{Config,LaunchMode,Profile},controller::{Action,Controller},gate::Gate,i18n::Catalog,supervisor::State,vault::{DpapiVault,SecretProvider}};
 use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,Ordering}}};
-use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint};
+use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint,handoff_backend};
 use zeroize::Zeroizing;
 
 fn main()->anyhow::Result<()> {
@@ -41,7 +41,7 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,recommendations:Vec<recommended::Recommendation>,rec_search:String,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
+    checkpoint:checkpoint::Checkpoint,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -52,7 +52,7 @@ impl Deck {
         let exit=Arc::new(AtomicBool::new(false));
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
         let checkpoint=checkpoint::Checkpoint::load(&root.join("checkpoint.json")).unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,backend:Default::default(),summary_preview:None,recommendations:recommended::bundled().unwrap_or_default(),rec_search:String::new(),rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -239,6 +239,27 @@ impl eframe::App for Deck {
                             if ui.button(catalog.get("save")).clicked(){self.message=match cp.save(&self.root.join("checkpoint.json")){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
                             if ui.button(catalog.get("session_export")).clicked(){self.message=match cp.handoff().and_then(|s|mcp_tunnel_deck::config::atomic_write(&self.root.join("handoff.md"),s.as_bytes())){Ok(())=>format!("{}: {}",catalog.get("session_export"),self.root.join("handoff.md").display()),Err(e)=>e.to_string()};}
                         });
+                        ui.separator();ui.heading(catalog.get("handoff_backend"));
+                        egui::ComboBox::from_id_salt("handoff_backend").selected_text(catalog.get(self.backend.provider.key())).show_ui(ui,|ui|{for p in handoff_backend::Provider::ALL{ui.selectable_value(&mut self.backend.provider,p,catalog.get(p.key()));}});
+                        if self.backend.provider!=handoff_backend::Provider::Script{
+                            field(ui,catalog.get("backend_model"),&mut self.backend.model);
+                            if self.backend.provider!=handoff_backend::Provider::Local{field(ui,catalog.get("backend_secret"),&mut self.backend.secret_ref);}
+                        }
+                        ui.small(catalog.get("backend_privacy"));
+                        if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("backend_preview"))).clicked(){
+                            match self.backend.validate().and_then(|_|cp.handoff()).and_then(|s|{handoff_backend::validate_input(&s)?;Ok(s)}){
+                                Ok(s)=>self.summary_preview=Some((self.backend.clone(),s)),Err(e)=>self.message=e.to_string(),
+                            }
+                        }
+                        let mut send=false;let mut discard=false;
+                        if let Some((settings,input))=&self.summary_preview{
+                            ui.group(|ui|{ui.strong(catalog.get(settings.provider.key()));ui.label(&settings.model);ui.label(catalog.get("backend_review"));egui::ScrollArea::vertical().id_salt("backend_preview").max_height(240.).show(ui,|ui|{ui.label(input);});
+                                ui.horizontal(|ui|{if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("backend_send"))).clicked(){send=true;}if ui.button(catalog.get("cancel")).clicked(){discard=true;}});
+                            });
+                        }
+                        if send{if let Some((settings,input))=self.summary_preview.take(){let _=self.controller.tx.send(Action::Summarize(settings,input));}}else if discard{self.summary_preview=None;}
+                        if snapshot.handoff_busy{ui.spinner();}if !snapshot.handoff_error.is_empty(){ui.label(&snapshot.handoff_error);}
+                        if let Some(result)=&snapshot.handoff_result{ui.group(|ui|{ui.strong(catalog.get("backend_draft"));ui.label(result);if ui.button(catalog.get("backend_copy")).clicked(){ctx.copy_text(result.clone());}});}
                     }
                     Page::Recommended=>{
                         ui.heading(catalog.get("recommended"));

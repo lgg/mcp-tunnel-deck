@@ -157,5 +157,18 @@
   "docker_inventory": "Проверить Docker MCP Toolkit",
   "docker_configured": "Docker Hub настроен в профиле; MCP-соединение не проверено",
   "docker_not_detected": "Docker Hub не найден по имени в списке",
-  "unknown_server": "Имя сервера не определено"
+  "unknown_server": "Имя сервера не определено",
+  "handoff_backend": "Бэкенд контекста",
+  "backend_script": "Скрипт (по умолчанию)",
+  "backend_local": "Локальный Ollama",
+  "backend_openai": "OpenAI API",
+  "backend_deepseek": "DeepSeek API",
+  "backend_model": "Идентификатор модели",
+  "backend_secret": "Ссылка на API-ключ в хранилище",
+  "backend_privacy": "Передаётся только явно проверенный несекретный контекст. Облачный API может быть платным. Нет инструментов и автоматических повторов.",
+  "backend_preview": "Подготовить предварительный просмотр",
+  "backend_review": "Проверьте содержимое перед отправкой. Удалите конфиденциальные данные.",
+  "backend_send": "Подтвердить и обработать",
+  "backend_draft": "Черновик контекста — проверьте перед использованием",
+  "backend_copy": "Копировать черновик"
 }

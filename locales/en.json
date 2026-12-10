@@ -157,5 +157,18 @@
   "docker_inventory": "Check Docker MCP Toolkit",
   "docker_configured": "Docker Hub is configured in a profile; handshake not verified",
   "docker_not_detected": "Docker Hub name not detected in inventory",
-  "unknown_server": "Unresolved server name"
+  "unknown_server": "Unresolved server name",
+  "handoff_backend": "Handoff backend",
+  "backend_script": "Script (default)",
+  "backend_local": "Local Ollama",
+  "backend_openai": "OpenAI API",
+  "backend_deepseek": "DeepSeek API",
+  "backend_model": "Model identifier",
+  "backend_secret": "API key vault reference",
+  "backend_privacy": "Only an explicitly reviewed non-secret handoff is sent. Cloud API calls may incur charges. No tools or automatic retries.",
+  "backend_preview": "Prepare exact input preview",
+  "backend_review": "Review all content below before sending. Remove confidential data.",
+  "backend_send": "Confirm and process",
+  "backend_draft": "Draft handoff — review before use",
+  "backend_copy": "Copy draft"
 }
