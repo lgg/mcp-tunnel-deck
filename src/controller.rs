@@ -12,9 +12,9 @@ pub struct UpdateView{pub latest_client:Option<updates::Release>,pub latest_app:
 pub struct Snapshot{
     pub entries:Vec<Entry>,pub gate:Gate,pub message:String,pub relay:RelayView,pub updates:UpdateView,
     pub found:Vec<discovery::Found>,pub scanning:bool,pub inspector:Option<discovery::ServerInfo>,pub events:Vec<Event>,
-    pub config_revision:u64,pub saved_config:Option<Config>,pub docker_status:String,pub docker_inventory:Option<crate::recommended::DockerInventory>,pub docker_probe:Option<crate::recommended::DockerProbe>,pub docker_probe_busy:bool,pub docker_probe_error:String,pub handoff_busy:bool,pub handoff_result:Option<String>,pub handoff_error:String,pub handoff_owner:String,pub runner_active:Option<String>,pub runner_message:String,
+    pub startup_pending:bool,pub config_revision:u64,pub saved_config:Option<Config>,pub docker_status:String,pub docker_inventory:Option<crate::recommended::DockerInventory>,pub docker_probe:Option<crate::recommended::DockerProbe>,pub docker_probe_busy:bool,pub docker_probe_error:String,pub handoff_busy:bool,pub handoff_result:Option<String>,pub handoff_error:String,pub handoff_owner:String,pub runner_active:Option<String>,pub runner_message:String,
 }
-impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],config_revision:0,saved_config:None,docker_status:String::new(),docker_inventory:None,docker_probe:None,docker_probe_busy:false,docker_probe_error:String::new(),handoff_busy:false,handoff_result:None,handoff_error:String::new(),handoff_owner:String::new(),runner_active:None,runner_message:String::new()}}}
+impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],startup_pending:false,config_revision:0,saved_config:None,docker_status:String::new(),docker_inventory:None,docker_probe:None,docker_probe_busy:false,docker_probe_error:String::new(),handoff_busy:false,handoff_result:None,handoff_error:String::new(),handoff_owner:String::new(),runner_active:None,runner_message:String::new()}}}
 pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),InspectProfile(String),DockerInventory,DockerProbe(String),Summarize(String,crate::handoff_backend::Settings,String),StartRunner(String,crate::runner::Settings),StopRunner,Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ResumeStartup(Option<Vec<String>>),DiscardUpdateIntent,ExportDiagnostics,Shutdown}
 enum ResultEvent{
     Gate(Gate,u64,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
@@ -26,7 +26,7 @@ pub struct Controller{pub tx:mpsc::UnboundedSender<Action>,pub snapshot:Arc<Mute
 impl Controller{
     pub fn launch(config:Config,root:PathBuf,defer_start:bool)->anyhow::Result<Self>{
         let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-        let(tx,rx)=mpsc::unbounded_channel();let snapshot=Arc::new(Mutex::new(Snapshot::default()));let target=snapshot.clone();
+        let(tx,rx)=mpsc::unbounded_channel();let snapshot=Arc::new(Mutex::new(Snapshot{startup_pending:defer_start,..Snapshot::default()}));let target=snapshot.clone();
         let thread=std::thread::Builder::new().name("tunneldeck-runtime".into()).spawn(move||runtime.block_on(run(config,root,rx,target,defer_start)))?;
         Ok(Self{tx,snapshot,thread:Some(thread)})
     }
@@ -218,7 +218,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         if defaults{relay_desired=config.relay_enabled;}
                         gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);
                     }
-                    Some(Action::DiscardUpdateIntent)=>{if !update.busy{message=match crate::replace_app::acknowledge_interrupted(&root){Ok(())=>{startup_pending=false;"Interrupted update intent cleared; start profiles manually".into()},Err(e)=>e.to_string()};}}
+                    Some(Action::DiscardUpdateIntent)=>{if !update.busy&&!update.exit_for_update{message=match crate::replace_app::acknowledge_interrupted(&root){Ok(())=>{startup_pending=false;"Interrupted update intent cleared; start profiles manually".into()},Err(e)=>e.to_string()};}}
 
                     Some(Action::ExportDiagnostics)=>{
                         let payload=serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"events":events.recent(),"profiles":all.values().map(|s|serde_json::json!({"id":s.profile.id,"state":format!("{:?}",s.state),"pid":s.pid(),"restart_count":s.failures})).collect::<Vec<_>>(),"relay_running":relay.is_some(),"ip_guard_enabled":config.ip.enabled});
@@ -280,7 +280,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
         let entries:Vec<_>=config.profiles.iter().filter_map(|p|all.get(&p.id)).map(|s|Entry{id:s.profile.id.clone(),name:s.profile.name.clone(),endpoint:s.profile.endpoint.clone(),mode:s.profile.mode.clone(),state:s.state,desired:s.desired,pid:s.pid(),reachable:health.get(&s.profile.id).copied(),tunnel_ready:tunnel_health.get(&s.profile.id).copied(),provider:s.profile.tunnel.as_ref().map(|t|t.provider),detail:s.detail.clone(),failures:s.failures}).collect();
         for e in &entries{let state=(e.state,e.pid,e.reachable,e.tunnel_ready);if previous_states.get(&e.id)!=Some(&state){previous_states.insert(e.id.clone(),state);let _=events.record(&e.id,&format!("{:?}",e.state),e.pid);}}
         let(paused,jobs)=if let Some(r)=&relay{(r.paused().unwrap_or(false),r.jobs().unwrap_or_default())}else if db_path.exists(){Queue::open(&db_path).map(|q|(q.paused().unwrap_or(false),q.list(100).unwrap_or_default())).unwrap_or_default()}else{(false,vec![])};
-        if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),events:events.recent(),config_revision:generation,saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),docker_probe:docker_probe.clone(),docker_probe_busy,docker_probe_error:docker_probe_error.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone(),runner_active:runner_active.clone(),runner_message:runner_message.clone()};}
+        if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),events:events.recent(),startup_pending,config_revision:generation,saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),docker_probe:docker_probe.clone(),docker_probe_busy,docker_probe_error:docker_probe_error.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone(),runner_active:runner_active.clone(),runner_message:runner_message.clone()};}
     }
 }
 

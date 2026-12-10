@@ -244,5 +244,10 @@
   "edit_profile": "Edit profile",
   "invalid_json": "Invalid JSON — correct the profile fields before saving",
   "save_requested": "Save requested; see controller status",
-  "controller_unavailable": "Controller is unavailable"
+  "controller_unavailable": "Controller is unavailable",
+  "save_blocked": "Settings cannot be saved during an update transaction.",
+  "unsaved_changes": "Unsaved changes",
+  "discard_draft": "Discard edits",
+  "draft_discarded": "Draft discarded",
+  "update_save_first": "Save or discard your settings changes before applying the update."
 }

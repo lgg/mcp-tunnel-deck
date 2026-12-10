@@ -98,6 +98,8 @@ impl Deck {
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
+        let blocked=self.controller.snapshot.lock().map(|s|s.startup_pending||s.updates.busy||s.updates.exit_for_update).unwrap_or(true);
+        if blocked{self.message=self.catalog.get("save_blocked").into();return;}
         match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input).and_then(|ips|{self.config.ip.allowed=ips;self.config.validate()}) {
             Ok(())=>{match self.controller.tx.send(Action::Apply(self.config.clone())){Ok(())=>self.message=self.catalog.get("save_requested").into(),Err(_)=>self.message=self.catalog.get("controller_unavailable").into()}}
             Err(e)=>self.message=e.to_string()
@@ -126,6 +128,10 @@ impl eframe::App for Deck {
         if self.smoke_frames.is_some(){self.page=Page::Settings;self.compact=true;self.tray_panel=true;}
         let mut save=false;let mut valid_json=true;
         let catalog=&self.catalog;
+        let draft_dirty=snapshot.saved_config.as_ref().is_some_and(|saved|{
+            let mut draft=self.config.clone();match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input){Ok(ips)=>draft.ip.allowed=ips,Err(_)=>return true};serde_json::to_value(&draft).ok()!=serde_json::to_value(saved).ok()
+        });
+        let mut discard_draft=false;
         egui::TopBottomPanel::top("top").show(ctx,|ui|{
             ui.add_space(5.);
             ui.horizontal(|ui|{
@@ -174,10 +180,11 @@ impl eframe::App for Deck {
                     }
                     Page::Profiles=>{
                         ui.heading(catalog.get("profiles"));ui.small(catalog.get("apply_hint"));
+                        if draft_dirty{ui.horizontal_wrapped(|ui|{ui.small(catalog.get("unsaved_changes"));if ui.button(catalog.get("discard_draft")).clicked(){discard_draft=true;}});}
                         ui.horizontal_wrapped(|ui|{if ui.add_sized([144.,36.],egui::Button::new(catalog.get("save"))).clicked(){save=true;}if ui.button(catalog.get("import_openai")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}});
                         let mut remove=None;let mut add_for=None;
                         for (i,p) in self.config.profiles.iter_mut().enumerate(){
-                            ui.push_id(i,|ui|{
+                            ui.push_id((i,p.id.clone()),|ui|{
                                 let heading=p.name.clone();let kind=p.tunnel.as_ref().map(|t|t.provider.label()).unwrap_or("MCP");
                                 ui_design::section(ui,&heading,kind,|ui|{
                                 if !p.endpoint.is_empty(){ui.label(egui::RichText::new(&p.endpoint).size(12.).monospace());}
@@ -253,6 +260,7 @@ impl eframe::App for Deck {
                     }
                     Page::Settings=>{
                         ui.heading(catalog.get("settings"));ui.small(catalog.get("settings_intro"));
+                        if draft_dirty{ui.horizontal_wrapped(|ui|{ui.small(catalog.get("unsaved_changes"));if ui.button(catalog.get("discard_draft")).clicked(){discard_draft=true;}});}
                         ui_design::section(ui,catalog.get("appearance"),catalog.get("appearance_hint"),|ui|{
                             ui.horizontal_wrapped(|ui|{ui.label(catalog.get("theme"));ui.selectable_value(&mut self.config.dark,true,catalog.get("dark_theme"));ui.selectable_value(&mut self.config.dark,false,catalog.get("light_theme"));});
                             ui.label(catalog.get("language"));
@@ -472,8 +480,9 @@ impl eframe::App for Deck {
                         ui.separator();ui.heading("TunnelDeck");ui.small(catalog.get("private_token_hint"));
                         if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_updates"))).clicked(){let _=self.controller.tx.send(Action::CheckApp);}
                         if let Some(release)=&snapshot.updates.latest_app{ui.label(&release.tag_name);if let Some(body)=&release.body{ui.collapsing(catalog.get("release_notes"),|ui|{ui.label(body.chars().take(4000).collect::<String>());});}if ui.add_enabled(!snapshot.updates.busy&&mcp_tunnel_deck::updates::parse_tag(&release.tag_name).ok().zip(semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()).is_some_and(|(new,current)|new>current),egui::Button::new(catalog.get("stage_update"))).clicked(){let _=self.controller.tx.send(Action::StageApp);}}
-                        if snapshot.updates.staged{ui.strong(format!("{} {}",catalog.get("staged_version"),snapshot.updates.staged_version));ui.small(catalog.get("update_restart_hint"));if ui.add_enabled(!snapshot.updates.busy&&!snapshot.relay.desired&&!snapshot.relay.alive&&snapshot.runner_active.is_none()&&!snapshot.docker_probe_busy&&!snapshot.handoff_busy,egui::Button::new(catalog.get("apply_update"))).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}}
-                        if self.post_update.is_none()&&replace_app::interrupted(&self.root){ui.label(catalog.get("update_interrupted"));if ui.button(catalog.get("update_discard")).clicked(){let _=self.controller.tx.send(Action::DiscardUpdateIntent);}}
+                        if draft_dirty{ui.small(catalog.get("update_save_first"));if ui.button(catalog.get("discard_draft")).clicked(){discard_draft=true;}}
+                        if snapshot.updates.staged{ui.strong(format!("{} {}",catalog.get("staged_version"),snapshot.updates.staged_version));ui.small(catalog.get("update_restart_hint"));if ui.add_enabled(!draft_dirty&&!snapshot.startup_pending&&!snapshot.updates.busy&&!snapshot.relay.desired&&!snapshot.relay.alive&&snapshot.runner_active.is_none()&&!snapshot.docker_probe_busy&&!snapshot.handoff_busy,egui::Button::new(catalog.get("apply_update"))).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}}
+                        if self.post_update.is_none()&&(snapshot.startup_pending||replace_app::interrupted(&self.root)){ui.label(catalog.get("update_interrupted"));if ui.button(catalog.get("update_discard")).clicked(){let _=self.controller.tx.send(Action::DiscardUpdateIntent);}}
                         if snapshot.updates.busy{ui.spinner();}ui.label(&snapshot.updates.message);
                     }
                     Page::Diagnostics=>{
@@ -546,7 +555,7 @@ impl eframe::App for Deck {
             if self.post_update_ready&&!replace_app::helper_active(&self.root){
                 if let Some(nonce)=self.post_update.take(){
                     if self.root.join("update-transaction.json").exists(){self.message=catalog.get("update_interrupted").into();}
-                    else{match mcp_tunnel_deck::update_resume::Plan::take(&self.root,&self.config,&nonce){
+                    else{match Config::load(&self.root.join("config.json")).and_then(|saved|mcp_tunnel_deck::update_resume::Plan::take(&self.root,&saved,&nonce)){
                         Ok(Some(plan))=>{let _=self.controller.tx.send(Action::ResumeStartup(Some(plan.profiles)));},
                         Ok(None) if !self.require_intent=>{let _=self.controller.tx.send(Action::ResumeStartup(None));},
                         Ok(None)=>self.message="Approved update intent missing; automatic startup blocked".into(),
@@ -556,7 +565,7 @@ impl eframe::App for Deck {
             }
         }
         // Finish borrowing catalog and drawing before mutating the entire application.
-        if save&&valid_json{self.save();}else if save{self.message=self.catalog.get("invalid_json").into();}
+        if discard_draft{if let Some(saved)=snapshot.saved_config{self.ip_input=saved.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");self.config=saved;self.message=self.catalog.get("draft_discarded").into();}}else if save&&valid_json{self.save();}else if save{self.message=self.catalog.get("invalid_json").into();}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}

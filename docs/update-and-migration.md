@@ -16,3 +16,5 @@ Runtime EN/RU defaults and the built-in Neo/Mobile adapter files are embedded in
 
 ## Verification
 Unit tests cover resume nonce/config binding, observed imports and health-port conflict, atomic replacement and interrupted transaction acknowledgement. scripts/windows-update-smoke.ps1 exercises the actual helper/restart path on isolated fixture directories (same executable on success and a deliberately invalid staged file for rollback); it checks retained configuration, sentinel data, verified backup, journal cleanup and one-shot intent. This does not substitute for different-version real-user update and actual live tunnel acceptance.
+
+The Windows fixture also enrolls a non-autostart harmless command that writes a local marker: successful replacement must restore it, while rollback and an enabled unavailable-IP guard must not. The settings editor now distinguishes draft from saved configuration; replacement is disabled while edits are unsaved. Manual stop during pending update cancels automatic resume. All of these cases require successful final CI before claiming verified.
