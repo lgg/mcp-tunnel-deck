@@ -27,3 +27,7 @@ Added an explicit Codex CLI adapter using documented noninteractive JSONL and ex
 ## Verified publication of v0.1.0
 
 The Windows job and publish job of run 48521395114 completed successfully. PR #13 merged into master at bf85cbce7cab483af24e618b2dac160c1859112e; v0.1.0 is published with Windows x64 ZIP and SHA-256. Prior sections describe historical development states, not the current publication status. Follow-up PR #18 targets v0.2.0 and requires a separate build. Full real-machine MCP/tunnel/VPN, provider acceptance, UX/resource measurements and richer bridge capabilities remain open. No claim that every issue is closed. #12 stays roadmap.
+
+## Follow-up update and migration audit
+
+The develop/update-continuity-audit branch extends the v0.3.0 candidate with profile cards, safe bulk observed import, dependency-aware tunnel creation, stable-release staging with version validation, a binary/configuration-bound one-shot update plan, transaction lock, verified atomic swap and recovery acknowledgement. User locale/adapter overrides live under data; runtime defaults are embedded. The helper/restart success and rollback PowerShell fixture is prepared for the next final Windows gate. No CI has yet compiled this branch. Existing v0.3.0 CI runs an earlier head; do not infer test results for this branch from that run. Live Neo/Mobile handover, actual Windows GUI visual acceptance and different-version update remain open.

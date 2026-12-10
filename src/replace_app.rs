@@ -78,6 +78,8 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     let config=crate::config::Config::load(&data.join("config.json"))?;
     let plan=crate::update_resume::Plan::read(&data,&config,nonce)?.context("Missing approved update intent")?;
     if plan.target_digest!=expected{bail!("Staged digest does not match approved update");}
+    let marker=data.join(format!("update-started-{nonce}"));
+    if marker.exists(){bail!("Unexpected preexisting startup marker; manual recovery required");}
     let current=root.join("TunnelDeck.exe");
     let backup=root.join("data/backups").join(format!("TunnelDeck-{}.exe",uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(backup.parent().context("Backup directory")?)?;
@@ -91,9 +93,7 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     verified_copy(&staged,&swap,expected)?;
     replace_file(&swap,&current)?;
     drop(lock);
-    let marker=root.join("data").join(format!("update-started-{nonce}"));
-    if marker.exists(){bail!("Unexpected preexisting startup marker; manual recovery required");}
-    let launched=Command::new(&current).arg("--post-update").arg(&nonce).current_dir(&root).spawn();
+    let launched=Command::new(&current).arg("--post-update").arg(&nonce).arg("--resume-intent").current_dir(&root).spawn();
     match launched{
         Ok(mut child)=>{
             if wait_started(&mut child,&marker){fs::remove_file(&journal)?;let _=fs::remove_file(marker);return Ok(());}
