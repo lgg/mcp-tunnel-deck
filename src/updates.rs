@@ -1,0 +1,96 @@
+//! Verified release downloads. Official client and private app use separate trust/auth scopes.
+use anyhow::{bail,Context,Result};
+use serde::Deserialize;
+use sha2::{Digest,Sha256};
+use std::{fs,io::{Read,Write},path::{Path,PathBuf},time::Duration};
+const API:&str="https://api.github.com";
+pub const CLIENT_REPO:&str="openai/tunnel-client";
+pub const APP_REPO:&str="lgg/mcp-tunnel-deck";
+#[derive(Clone,Debug,Deserialize)]
+pub struct Release{pub tag_name:String,pub name:Option<String>,pub body:Option<String>,pub draft:bool,pub prerelease:bool,pub assets:Vec<Asset>}
+#[derive(Clone,Debug,Deserialize)]
+pub struct Asset{pub id:u64,pub name:String,pub size:u64,pub digest:Option<String>}
+pub fn parse_tag(tag:&str)->Result<semver::Version>{
+    let version=semver::Version::parse(tag.strip_prefix('v').context("Expected v-prefixed release tag")?)?;
+    if !version.pre.is_empty()||!version.build.is_empty()||format!("v{version}")!=tag{bail!("Only stable canonical release tags are accepted");}Ok(version)
+}
+fn allowed_repo(repo:&str)->Result<()>{if !matches!(repo,CLIENT_REPO|APP_REPO){bail!("Untrusted release repository");}Ok(())}
+fn http()->Result<reqwest::Client>{Ok(reqwest::Client::builder().user_agent("MCP-TunnelDeck").timeout(Duration::from_secs(90)).redirect(reqwest::redirect::Policy::none()).build()?)}
+pub async fn latest(repo:&str,token:Option<&str>)->Result<Release>{
+    allowed_repo(repo)?;if repo==CLIENT_REPO&&token.is_some(){bail!("Do not send private credentials to the public client repository");}
+    let client=http()?;let mut req=client.get(format!("{API}/repos/{repo}/releases/latest")).header("Accept","application/vnd.github+json");
+    if let Some(token)=token{req=req.bearer_auth(token);}
+    let mut res=req.send().await?.error_for_status()?;let mut bytes=Vec::new();
+    while let Some(chunk)=res.chunk().await?{if bytes.len()+chunk.len()>2*1024*1024{bail!("Release metadata too large");}bytes.extend_from_slice(&chunk);}
+    let release:Release=serde_json::from_slice(&bytes)?;parse_tag(&release.tag_name)?;
+    if release.draft||release.prerelease{bail!("Release is not stable");}Ok(release)
+}
+impl Release{
+    pub fn asset(&self,repo:&str)->Result<&Asset>{
+        allowed_repo(repo)?;
+        let expected=if repo==CLIENT_REPO{format!("tunnel-client-{}-windows-amd64.zip",self.tag_name)}else{format!("TunnelDeck-{}-windows-x64.zip",self.tag_name)};
+        self.assets.iter().find(|a|a.name==expected).context("Windows x64 release asset not found")
+    }
+}
+pub async fn download(repo:&str,release:&Release,token:Option<&str>,directory:&Path)->Result<PathBuf>{
+    allowed_repo(repo)?;if repo==CLIENT_REPO&&token.is_some(){bail!("Unexpected token for public release");}
+    let asset=release.asset(repo)?;let expected=asset.digest.as_deref().and_then(|s|s.strip_prefix("sha256:")).context("Release has no SHA-256 asset digest; use manual download")?;
+    if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||asset.size==0||asset.size>200*1024*1024{bail!("Invalid release asset metadata");}
+    fs::create_dir_all(directory)?;
+    let client=http()?;
+    let mut request=client.get(format!("{API}/repos/{repo}/releases/assets/{}",asset.id)).header("Accept","application/octet-stream");
+    if let Some(token)=token{request=request.bearer_auth(token);}
+    let mut response=request.send().await?;
+    if response.status().is_redirection(){
+        let url=reqwest::Url::parse(response.headers().get("location").context("Missing release redirect")?.to_str()?)?;
+        let host=url.host_str().unwrap_or("");
+        if url.scheme()!="https"||!url.username().is_empty()||url.password().is_some()||!matches!(host,"release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"){bail!("Unexpected release download redirect");}
+        // Never forward the authorization header to the CDN.
+        response=client.get(url).send().await?;
+    }
+    let mut response=response.error_for_status()?;
+    let mut tmp=tempfile::NamedTempFile::new_in(directory)?;let mut hash=Sha256::new();let mut count=0_u64;
+    while let Some(chunk)=response.chunk().await?{count=count.saturating_add(chunk.len() as u64);if count>asset.size{bail!("Release asset exceeds expected size");}hash.update(&chunk);tmp.write_all(&chunk)?;}
+    if count!=asset.size||format!("{:x}",hash.finalize())!=expected.to_ascii_lowercase(){bail!("Release asset digest or size mismatch");}
+    tmp.as_file().sync_all()?;let dest=directory.join(&asset.name);tmp.persist(&dest).map_err(|e|e.error)?;Ok(dest)
+}
+pub fn extract_verified(archive:&Path,destination:&Path)->Result<()>{
+    if destination.exists(){bail!("Destination already exists");}
+    let parent=destination.parent().context("No extraction parent")?;fs::create_dir_all(parent)?;
+    let staging=tempfile::tempdir_in(parent)?;
+    let mut zip=zip::ZipArchive::new(fs::File::open(archive)?)?;
+    if zip.len()>512{bail!("Archive has too many entries");}
+    let mut total=0_u64;let mut seen=std::collections::BTreeSet::new();
+    for i in 0..zip.len(){
+        let mut file=zip.by_index(i)?;let rel=file.enclosed_name().context("Unsafe archive path")?;
+        let rel=rel.to_path_buf();
+        if rel.components().any(|c|!matches!(c,std::path::Component::Normal(_)))||rel.as_os_str().is_empty(){bail!("Unsafe archive entry");}
+        if rel.to_string_lossy().contains(':')||file.unix_mode().map(|m|m&0o170000==0o120000).unwrap_or(false){bail!("Unsupported archive entry");}
+        if !seen.insert(rel.to_string_lossy().to_ascii_lowercase()){bail!("Duplicate archive entry");}
+        let dest=staging.path().join(&rel);
+        if file.is_dir(){fs::create_dir_all(&dest)?;continue;}
+        total=total.checked_add(file.size()).context("Archive size overflow")?;if total>500*1024*1024{bail!("Expanded archive too large");}
+        if let Some(dir)=dest.parent(){fs::create_dir_all(dir)?;}
+        let size=file.size();let mut out=fs::OpenOptions::new().create_new(true).write(true).open(&dest)?;
+        let copied=std::io::copy(&mut file.by_ref().take(size+1),&mut out)?;
+        if copied!=size{bail!("Archive entry size mismatch");}
+        out.sync_all()?;
+    }
+    fs::rename(staging.path(),destination)?;Ok(())
+}
+pub async fn install_client(portable:&Path,release:&Release)->Result<PathBuf>{
+    let root=portable.join("bin/tunnel-client");let target=root.join(&release.tag_name);
+    if target.exists(){bail!("Version already installed; select or remove it manually");}
+    let downloads=portable.join("data/downloads");let archive=download(CLIENT_REPO,release,None,&downloads).await?;
+    extract_verified(&archive,&target)?;
+    let binary=match crate::tunnel::find_binary(&target,"tunnel-client.exe"){Ok(p)=>p,Err(e)=>{let _=fs::remove_dir_all(&target);return Err(e);}};
+    if crate::tunnel::version(&binary).await.is_err(){let _=fs::remove_dir_all(&target);bail!("Downloaded client failed its version check");}
+    Ok(binary)
+}
+pub fn digest_file(path:&Path)->Result<String>{
+    let mut f=fs::File::open(path)?;let mut hasher=Sha256::new();let mut buf=[0u8;65536];loop{let n=f.read(&mut buf)?;if n==0{break;}hasher.update(&buf[..n]);}Ok(format!("{:x}",hasher.finalize()))
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn tags_strict(){assert!(parse_tag("v0.1.0").is_ok());assert!(parse_tag("../bad").is_err());assert!(parse_tag("v0.1.0-beta.1").is_err());}
+}

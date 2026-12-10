@@ -86,6 +86,7 @@ fn build_command(profile:&Profile,vault:&dyn SecretProvider)->Result<TokioComman
     let mut cmd=match profile.mode{
         LaunchMode::Observe=>bail!("Observed processes cannot be started"),
         LaunchMode::Direct=>{
+            if profile.executable.trim().is_empty(){bail!("Executable is not configured");}
             if cfg!(windows)&&profile.executable.to_ascii_lowercase().ends_with(".cmd"){bail!("Use CMD mode for .cmd scripts such as npx.cmd");}
             let mut c=Command::new(&profile.executable);c.args(&profile.args);c
         }

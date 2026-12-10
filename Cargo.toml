@@ -18,6 +18,8 @@ zeroize = "1"
 fs2 = "0.4"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
+semver = "1"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
 axum = "0.8"
 rmcp = { version = "=0.8.4", features = ["client", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
 schemars = "1"

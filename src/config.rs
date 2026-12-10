@@ -11,6 +11,7 @@ pub enum LaunchMode { #[default] Observe, Direct, Cmd, PowerShell }
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
     pub id: String,
+    pub tunnel: Option<crate::tunnel::Binding>,
     pub name: String,
     pub endpoint: String,
     pub mode: LaunchMode,
@@ -30,9 +31,10 @@ impl Profile {
     pub fn validate(&self) -> Result<()> {
         if self.id.is_empty() || self.id.len() > 80 || !self.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') { bail!("Invalid profile ID"); }
         if self.name.trim().is_empty() { bail!("Profile name is empty"); }
+        if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; }
         if !self.endpoint.is_empty() { crate::discovery::validate_endpoint(&self.endpoint)?; }
         match self.mode {
-            LaunchMode::Direct if self.executable.trim().is_empty() => bail!("Executable is required"),
+            LaunchMode::Direct if self.tunnel.is_none() && self.executable.trim().is_empty() => bail!("Executable is required"),
             LaunchMode::Cmd | LaunchMode::PowerShell if self.shell_command.trim().is_empty() => bail!("Shell command is required"),
             _ => {}
         }
@@ -53,12 +55,13 @@ pub struct Config {
     pub dark: bool,
     pub ip: IpPolicy,
     pub relay_enabled: bool,
+    pub tunnel_client: crate::tunnel::ClientSettings,
     pub relay: crate::relay_config::RelayConfig,
     pub profiles: Vec<Profile>,
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { version: 1, locale: "system".into(), dark: true, ip: IpPolicy::default(), relay_enabled: false, relay: crate::relay_config::RelayConfig::default(), profiles: vec![
+        Self { version: 1, locale: "system".into(), dark: true, ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
             Profile { id: "browser-neo".into(), name: "BrowserOS Neo".into(), endpoint: "http://127.0.0.1:9010/mcp".into(), ..Profile::default() },
             Profile { id: "mobile-mcp".into(), name: "Mobile MCP".into(), endpoint: "http://127.0.0.1:9020/mcp".into(), ..Profile::default() },
         ] }
@@ -69,10 +72,13 @@ impl Config {
         if self.version != 1 { bail!("Unsupported config schema version"); }
         self.ip.validate()?;
         self.relay.validate()?;
+        self.tunnel_client.validate()?;
         if self.profiles.len() > 100 { bail!("Maximum 100 profiles"); }
         let mut ids = BTreeSet::new();
         for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }
         for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
+        let mut health_ports=BTreeSet::new();
+        for p in &self.profiles { if let Some(t)=&p.tunnel { if !health_ports.insert(t.health_port) { bail!("Duplicate tunnel health port"); } } }
         self.start_order()?;
         Ok(())
     }

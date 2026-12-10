@@ -1,9 +1,9 @@
 //! UI-independent runtime and safe state snapshots.
-use crate::{config::{Config,LaunchMode},discovery,gate::{Gate,HttpsIpProvider},supervisor::{State,Supervisor},vault::DpapiVault,relay::{Job,Queue},relay_service::RelayRuntime};
+use crate::{config::{Config,LaunchMode},discovery,gate::{Gate,HttpsIpProvider},supervisor::{State,Supervisor},vault::DpapiVault,relay::{Job,Queue},relay_service::RelayRuntime,tunnel};
 use std::{collections::BTreeMap,path::PathBuf,sync::{Arc,Mutex},time::Duration};
 use tokio::sync::mpsc;
 #[derive(Clone,Debug)]
-pub struct Entry{pub id:String,pub name:String,pub endpoint:String,pub mode:LaunchMode,pub state:State,pub desired:bool,pub pid:Option<u32>,pub reachable:Option<bool>,pub detail:String}
+pub struct Entry{pub id:String,pub name:String,pub endpoint:String,pub mode:LaunchMode,pub state:State,pub desired:bool,pub pid:Option<u32>,pub reachable:Option<bool>,pub tunnel_ready:Option<bool>,pub detail:String}
 #[derive(Clone,Debug,Default)]
 pub struct RelayView{pub enabled:bool,pub desired:bool,pub alive:bool,pub paused:bool,pub jobs:Vec<Job>,pub error:String}
 #[derive(Clone,Debug)]
@@ -20,7 +20,7 @@ impl Controller{
     }
 }
 impl Drop for Controller{fn drop(&mut self){let _=self.tx.send(Action::Shutdown);if let Some(t)=self.thread.take(){let _=t.join();}}}
-fn make_supervisors(config:&Config)->BTreeMap<String,Supervisor>{config.profiles.iter().cloned().map(|p|(p.id.clone(),Supervisor::new(p))).collect()}
+fn make_supervisors(config:&Config,portable:&std::path::Path)->BTreeMap<String,Supervisor>{config.profiles.iter().map(|p|{let s=match tunnel::prepare(p,&config.tunnel_client,portable){Ok(p)=>Supervisor::new(p),Err(e)=>{let mut s=Supervisor::new(p.clone());s.detail=format!("{e:#}");s.state=State::Failed;s}};(p.id.clone(),s)}).collect()}
 fn request_with_dependencies(id:&str,all:&mut BTreeMap<String,Supervisor>){
     let Some(s)=all.get(id)else{return;};let dependencies=s.profile.depends_on.clone();
     for dep in dependencies{request_with_dependencies(&dep,all);}
@@ -32,12 +32,13 @@ async fn occupied(endpoint:&str)->bool{
 }
 async fn stop_relay(relay:&mut Option<RelayRuntime>){if let Some(runtime)=relay.take(){runtime.stop().await;}}
 async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Action>,shared:Arc<Mutex<Snapshot>>){
-    let vault=DpapiVault::new(root.join("secrets"));let mut all=make_supervisors(&config);
+    let portable=root.parent().unwrap_or(&root).to_path_buf();
+    let vault=DpapiVault::new(root.join("secrets"));let mut all=make_supervisors(&config,&portable);
     let initial:Vec<_>=config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect();for id in initial{request_with_dependencies(&id,&mut all);}
     let db_path=root.join("relay.sqlite3");
     let mut relay:Option<RelayRuntime>=None;let mut relay_desired=config.relay_enabled;let mut relay_error=String::new();
     let mut tick=tokio::time::interval(Duration::from_secs(3));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut health:BTreeMap<String,bool>=BTreeMap::new();let mut message=String::new();let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
+    let mut health:BTreeMap<String,bool>=BTreeMap::new();let mut tunnel_health:BTreeMap<String,bool>=BTreeMap::new();let mut message=String::new();let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
     loop{
         tokio::select!{biased;
             action=rx.recv()=>{
@@ -54,7 +55,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::Apply(next))=>{
                         if relay_desired||relay.is_some()||all.values().any(|s|s.desired||s.pid().is_some()){message="Stop managed profiles and Relay before changing configuration".into();}
                         else{match next.save(&root.join("config.json")){
-                            Ok(())=>{config=next;all=make_supervisors(&config);health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
+                            Ok(())=>{config=next;all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
                             Err(e)=>message=format!("Configuration not saved: {e}"),
                         }}
                     }
@@ -72,19 +73,21 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     match RelayRuntime::start(config.relay.clone(),&db_path,true).await{Ok(r)=>{relay=Some(r);relay_error.clear();},Err(e)=>{relay_desired=false;relay_error=format!("{e:#}");}}
                 }
                 let mut tasks=tokio::task::JoinSet::new();
-                for s in all.values(){let endpoint=s.profile.endpoint.clone();let id=s.profile.id.clone();if !endpoint.is_empty(){tasks.spawn(async move{(id,discovery::probe(&endpoint).await.is_ok())});}}
-                while let Some(Ok((id,ok)))=tasks.join_next().await{health.insert(id,ok);}
+                for s in all.values(){let endpoint=s.profile.endpoint.clone();let id=s.profile.id.clone();let binding=s.profile.tunnel.clone();if !endpoint.is_empty(){tasks.spawn(async move{let mcp=discovery::probe(&endpoint).await.is_ok();let ready=match binding{Some(t)=>Some(tunnel::health(&t).await.unwrap_or(false)),None=>None};(id,mcp,ready)});}}
+                while let Some(Ok((id,ok,ready)))=tasks.join_next().await{health.insert(id.clone(),ok);if let Some(v)=ready{tunnel_health.insert(id,v);}}
                 for id in config.start_order().unwrap_or_default(){
                     let Some(s)=all.get(&id)else{continue;};
-                    let ready=s.profile.depends_on.iter().all(|dep|all.get(dep).map(|d|if d.profile.endpoint.is_empty(){d.state==State::Running}else{health.get(dep)==Some(&true)}).unwrap_or(false));
+                    let ready=s.profile.depends_on.iter().all(|dep|all.get(dep).map(|d|if d.profile.tunnel.is_some(){tunnel_health.get(dep)==Some(&true)}else if d.profile.endpoint.is_empty(){d.state==State::Running}else{health.get(dep)==Some(&true)}).unwrap_or(false)) && (s.profile.tunnel.is_none()||health.get(&id)==Some(&true));
                     let check_conflict=s.desired&&s.pid().is_none()&&!s.profile.endpoint.is_empty()&&gate.permits_start()&&ready;
-                    let conflict=if check_conflict{occupied(&s.profile.endpoint).await}else{false};
+                    let collision_endpoint=s.profile.tunnel.as_ref().map(|t|t.health_url()).unwrap_or_else(||s.profile.endpoint.clone());
+                    let conflict=if check_conflict{occupied(&collision_endpoint).await}else{false};
                     let s=all.get_mut(&id).expect("known supervisor");if conflict{s.block_conflict();continue;}
-                    s.tick(&gate,ready,config.ip.stop_on_mismatch,health.get(&id).copied(),&vault).await;
+                    let reachable=if s.profile.tunnel.is_some(){tunnel_health.get(&id).copied()}else{health.get(&id).copied()};
+                    s.tick(&gate,ready,config.ip.stop_on_mismatch,reachable,&vault).await;
                 }
             }
         }
-        let entries=config.profiles.iter().filter_map(|p|all.get(&p.id)).map(|s|Entry{id:s.profile.id.clone(),name:s.profile.name.clone(),endpoint:s.profile.endpoint.clone(),mode:s.profile.mode.clone(),state:s.state,desired:s.desired,pid:s.pid(),reachable:health.get(&s.profile.id).copied(),detail:s.detail.clone()}).collect();
+        let entries=config.profiles.iter().filter_map(|p|all.get(&p.id)).map(|s|Entry{id:s.profile.id.clone(),name:s.profile.name.clone(),endpoint:s.profile.endpoint.clone(),mode:s.profile.mode.clone(),state:s.state,desired:s.desired,pid:s.pid(),reachable:health.get(&s.profile.id).copied(),tunnel_ready:tunnel_health.get(&s.profile.id).copied(),detail:s.detail.clone()}).collect();
         let(paused,jobs)=if let Some(r)=&relay{(r.paused().unwrap_or(false),r.jobs().unwrap_or_default())}else if db_path.exists(){Queue::open(&db_path).map(|q|(q.paused().unwrap_or(false),q.list(100).unwrap_or_default())).unwrap_or_default()}else{(false,vec![])};
         if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()}};}
     }

@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::{net::IpAddr, time::Duration};
 pub fn validate_endpoint(input: &str) -> Result<reqwest::Url> {
     let url = reqwest::Url::parse(input)?;
-    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() { bail!("Invalid MCP endpoint"); }
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() || url.query().is_some() { bail!("Invalid MCP endpoint"); }
     let host = url.host_str().context("No endpoint host")?;
     let host = host.trim_matches(['[', ']']);
     if !host.parse::<IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false) { bail!("Use a literal loopback IP (127.0.0.1 or ::1)"); }

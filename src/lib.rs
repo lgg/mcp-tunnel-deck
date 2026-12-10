@@ -10,3 +10,4 @@ pub mod controller;
 pub mod adapter;
 pub mod relay_service;
 pub mod relay_config;
+pub mod updates;
