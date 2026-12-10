@@ -61,4 +61,4 @@ See [provider architecture and setup](docs/tunnel-providers.md). OpenAI, Cloudfl
 
 ## Updating and migrating existing profiles
 
-See [update transaction and migration acceptance](docs/update-and-migration.md). The follow-up candidate includes recovery fencing, embedded runtime assets, safe observed import, version-specific staging and restart continuity. Real-machine verification is required; the currently executing v0.3.0 CI does not contain these follow-up changes.
+See [update transaction and migration acceptance](docs/update-and-migration.md). The v0.3.1 candidate includes recovery fencing, embedded runtime assets, safe observed import, version-specific staging and restart continuity. Real-machine verification is required. v0.3.0 is a published stable release; the v0.3.1 update/rollback fixtures must pass a separate release gate.

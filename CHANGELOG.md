@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — update continuity and migration
+## v0.3.1 — update continuity and migration
 
 - Transaction lock, verified backup, atomic executable swap, interrupted-update acknowledgement and one-shot managed profile restoration behind IP checks.
 - Explicit staged release version, retryable isolated staging, embedded current runtime assets and custom override directories.

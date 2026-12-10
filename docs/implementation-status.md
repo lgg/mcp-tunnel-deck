@@ -31,3 +31,7 @@ The Windows job and publish job of run 48521395114 completed successfully. PR #1
 ## Follow-up update and migration audit
 
 The develop/update-continuity-audit branch extends the v0.3.0 candidate with profile cards, safe bulk observed import, dependency-aware tunnel creation, stable-release staging with version validation, a binary/configuration-bound one-shot update plan, transaction lock, verified atomic swap and recovery acknowledgement. User locale/adapter overrides live under data; runtime defaults are embedded. The helper/restart success and rollback PowerShell fixture is prepared for the next final Windows gate. No CI has yet compiled this branch. Existing v0.3.0 CI runs an earlier head; do not infer test results for this branch from that run. Live Neo/Mobile handover, actual Windows GUI visual acceptance and different-version update remain open.
+
+## Verified v0.3.0 baseline
+
+Windows job 149122491115 in run 48538035769 passed the unit/integration suite, release build, portable preflight and multi-viewport GUI smoke. Only Cargo.lock changed in the final dependency pin. PR #20 merged at d909200e9d6011165205361b2a2698746af45d06, and recovery publication run 48541723814 published stable v0.3.0 with the verified artifact. The update-continuity branch now incorporates that baseline and prepares v0.3.1. The final gate uses a pre-pinned lockfile to avoid changing the PR head during publishing, and includes the isolated Windows update transaction fixture.
