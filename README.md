@@ -1,6 +1,6 @@
 # MCP TunnelDeck
 
-Private, personal Windows-first portable MCP infrastructure dashboard and task relay. Planned first release: v0.1.0. No implementation or release yet.
+Private, personal Windows-first portable MCP infrastructure dashboard and task relay. First release candidate: v0.1.0. Windows x64 only. See [migration and acceptance](docs/windows-acceptance.md) and [implementation status](docs/implementation-status.md).
 
 ## Product decisions
 
@@ -22,3 +22,11 @@ Implement and review all first-release issues, unit and integration tests (fake 
 ## Implementation backlog
 
 First-release issues [#1–#11](https://github.com/lgg/mcp-tunnel-deck/issues) are the implementation contract; [#12](https://github.com/lgg/mcp-tunnel-deck/issues/12) is deferred. Work through dependencies: architecture → vault/lifecycle/supervisor → tunnel/discovery/relay → UI/diagnostics/updater → release gate. Keep a single development branch/PR; do not trigger intermediate CI. Mark issues complete only with evidence, not merely stubs. Preserve existing tunnel configuration until explicit migration confirmation; do not alter the old relay repository.
+
+## Getting started
+
+Download the Windows x64 portable ZIP from [private Releases](https://github.com/lgg/mcp-tunnel-deck/releases) when the release gate has passed. Extract to a writable user-owned directory, run `TunnelDeck.exe`. No installer, services or elevation. Existing services default to observe mode; enable autostart only after reviewing their commands and optionally setting an IP allowlist. Settings, DPAPI ciphertext, Relay queue and logs live beside the executable. Do not copy these folders into Git.
+
+Private GitHub update checks require a user-provided fine-grained read-only token scoped to this repository (Contents: read). Enter it locally into the vault under `github-release-token`; no token is required for offline operation. External tunnel-client installations are never automatically replaced. The managed client is downloaded from official OpenAI GitHub Releases and verified against GitHub's published asset digest.
+
+Build locally: `cargo test --all-targets`, `cargo build --release`. The release workflow is deliberately opt-in (manual or the initial dedicated release-workflow commit), not a build on normal pushes.
