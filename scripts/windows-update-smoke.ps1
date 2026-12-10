@@ -26,11 +26,11 @@ function Invoke-Fixture([bool]$Rollback) {
         $config = Join-Path $data 'config.json'
         Set-Content -LiteralPath $config -Value '{"profiles":[],"relay_enabled":false}' -Encoding utf8NoBOM
         $configDigest = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash.ToLowerInvariant()
-        $plan = @{ schema=1; nonce=$nonce; config_digest=$configDigest; created=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); profiles=@() }
+        $plan = @{ schema=1; nonce=$nonce; config_digest=$configDigest; target_digest=$newDigest; created=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); profiles=@() }
         $plan | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $data 'update-resume.json') -Encoding utf8NoBOM
         Set-Content -LiteralPath (Join-Path $data 'sentinel.txt') -Value 'preserve user data' -Encoding ascii
-        $args = "--apply-update `"$root`" `"$next`" $newDigest $nonce"
-        $proc = Start-Process -FilePath $helper -ArgumentList $args -PassThru
+         $arguments = "--apply-update `"$root`" `"$next`" $newDigest $nonce"
+        $proc = Start-Process -FilePath $helper -ArgumentList $arguments -PassThru
         if (!$proc.WaitForExit(60000)) { throw 'Update helper timed out' }
         $proc.Refresh()
         if ($Rollback) {

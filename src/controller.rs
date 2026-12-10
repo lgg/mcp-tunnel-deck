@@ -181,7 +181,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                             if let Some((version,path,digest))=&staged{
                                 if update.latest_app.as_ref().map(|r|&r.tag_name)!=Some(version){update.message="Stage the current selected release again".into();continue;}
                                 let desired=all.values().filter(|s|s.profile.mode!=LaunchMode::Observe&&(s.desired||s.pid().is_some())).map(|s|s.profile.id.clone()).collect::<Vec<_>>();
-                                match crate::update_resume::Plan::create(&root,&config,desired.clone()).and_then(|p|{p.save(&root)?;Ok(p)}){
+                                match crate::update_resume::Plan::create(&root,&config,desired.clone(),digest).and_then(|p|{p.save(&root)?;Ok(p)}){
                                     Ok(plan)=>{
                                         update.busy=true;
                                         for id in config.start_order().unwrap_or_default().into_iter().rev(){if let Some(s)=all.get_mut(&id){s.stop().await;}}

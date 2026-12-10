@@ -75,24 +75,24 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(data.join("instance.lock"))?;
     let start=Instant::now();
     loop{if fs2::FileExt::try_lock_exclusive(&lock).is_ok(){break;}if start.elapsed()>=Duration::from_secs(30){bail!("Existing app did not exit; update cancelled");}std::thread::sleep(Duration::from_millis(200));}
+    let config=crate::config::Config::load(&data.join("config.json"))?;
+    let plan=crate::update_resume::Plan::read(&data,&config,nonce)?.context("Missing approved update intent")?;
+    if plan.target_digest!=expected{bail!("Staged digest does not match approved update");}
     let current=root.join("TunnelDeck.exe");
     let backup=root.join("data/backups").join(format!("TunnelDeck-{}.exe",uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(backup.parent().context("Backup directory")?)?;
     let swap=root.join("TunnelDeck.update.tmp");
     if swap.exists(){bail!("Existing update swap file; inspect before retry");}
-    fs::copy(&staged,&swap)?;
-    if crate::updates::digest_file(&swap)?!=expected{let _=fs::remove_file(&swap);bail!("Copied executable digest mismatch");}
     // Keep the previous executable at its normal path until the replacement is ready.
     let old_digest=crate::updates::digest_file(&current)?;
-    fs::copy(&current,&backup)?;
-    fs::OpenOptions::new().write(true).open(&backup)?.sync_all()?;
-    if crate::updates::digest_file(&backup)?!=old_digest{bail!("Previous executable backup verification failed");}
-    fs::OpenOptions::new().write(true).open(&swap)?.sync_all()?;
+    verified_copy(&current,&backup,&old_digest)?;
     let record=Journal{schema:1,nonce:nonce.to_owned(),previous_sha256:old_digest.clone(),new_sha256:expected.to_owned(),backup:backup.file_name().and_then(|s|s.to_str()).context("Backup name")?.to_owned()};
     crate::config::atomic_write(&journal,&serde_json::to_vec_pretty(&record)?)?;
+    verified_copy(&staged,&swap,expected)?;
     replace_file(&swap,&current)?;
     drop(lock);
     let marker=root.join("data").join(format!("update-started-{nonce}"));
+    if marker.exists(){bail!("Unexpected preexisting startup marker; manual recovery required");}
     let launched=Command::new(&current).arg("--post-update").arg(&nonce).current_dir(&root).spawn();
     match launched{
         Ok(mut child)=>{
@@ -110,14 +110,19 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     fs::copy(&current,&failed)?;
     let restore=root.join("TunnelDeck.rollback.tmp");
     if restore.exists(){bail!("Existing rollback swap; inspect before retry");}
-    fs::copy(&backup,&restore)?;fs::OpenOptions::new().write(true).open(&restore)?.sync_all()?;
-    if crate::updates::digest_file(&restore)?!=old_digest{bail!("Rollback copy failed verification");}
+    verified_copy(&backup,&restore,&old_digest)?;
     replace_file(&restore,&current)?;
     fs::remove_file(&journal)?;
     // Keep the one-shot intent if the older application cannot resume it; manual recovery is safe.
     drop(rollback_lock);drop(_transaction);
     let _=Command::new(&current).current_dir(&root).spawn();
     bail!("Replacement failed startup; previous executable restored")
+}
+fn verified_copy(from:&Path,to:&Path,expected:&str)->Result<()>{
+    let mut input=fs::File::open(from)?;let mut tmp=tempfile::NamedTempFile::new_in(to.parent().context("Missing destination directory")?)?;
+    std::io::copy(&mut input,tmp.as_file_mut())?;tmp.as_file().sync_all()?;
+    if crate::updates::digest_file(tmp.path())?!=expected{bail!("Copied executable digest mismatch");}
+    tmp.persist_noclobber(to).map_err(|e|e.error)?;Ok(())
 }
 fn wait_started(child:&mut Child,marker:&Path)->bool{
     let start=Instant::now();
@@ -157,6 +162,7 @@ fn replace_file(from:&Path,to:&Path)->Result<()>{fs::rename(from,to)?;Ok(())}
   crate::config::atomic_write(&data.join(JOURNAL),&serde_json::to_vec(&j).unwrap()).unwrap();(d,data,j)
  }
  #[test]fn acknowledge_keeps_verified_binary_and_backup(){let(d,data,j)=fixture();assert!(interrupted(&data));acknowledge_interrupted(&data).unwrap();assert!(!interrupted(&data));assert_eq!(fs::read(d.path().join("TunnelDeck.exe")).unwrap(),b"new");assert!(data.join("backups").join(j.backup).exists());}
+ #[test]fn verified_copy_never_publishes_invalid_or_existing_file(){let d=tempfile::tempdir().unwrap();let a=d.path().join("from.exe");let b=d.path().join("to.exe");fs::write(&a,b"test").unwrap();assert!(verified_copy(&a,&b,&"0".repeat(64)).is_err());assert!(!b.exists());let digest=crate::updates::digest_file(&a).unwrap();verified_copy(&a,&b,&digest).unwrap();assert!(verified_copy(&a,&b,&digest).is_err());assert_eq!(fs::read(b).unwrap(),b"test");}
  #[test]fn modified_files_are_not_discarded(){let(d,data,_)=fixture();fs::write(d.path().join("TunnelDeck.exe"),b"unrecognized").unwrap();assert!(acknowledge_interrupted(&data).is_err());assert!(interrupted(&data));}
  #[test]fn cannot_acknowledge_active_helper(){let(_d,data,_)=fixture();let _lock=transaction_lock(&data).unwrap();assert!(helper_active(&data));assert!(acknowledge_interrupted(&data).is_err());}
 }

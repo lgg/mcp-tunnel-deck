@@ -50,6 +50,7 @@ fn run()->anyhow::Result<()> {
         return replace_app::apply(Path::new(&args[1]),Path::new(&args[2]),args[3].to_str().ok_or_else(||anyhow::anyhow!("Invalid digest"))?,args[4].to_str().ok_or_else(||anyhow::anyhow!("Invalid update nonce"))?);
     }
     let post_update=if args.first().and_then(|s|s.to_str())==Some("--post-update"){args.get(1).and_then(|s|s.to_str()).map(str::to_owned)}else{None};
+    if args.first().and_then(|s|s.to_str())==Some("--post-update"){anyhow::ensure!(post_update.as_deref().is_some_and(mcp_tunnel_deck::update_resume::valid_nonce),"Invalid post-update nonce");}
     let autostart=args.first().and_then(|s|s.to_str())==Some("--autostart");
     let smoke=args.iter().any(|a|a=="--smoke-gui");
     let renderer=args.windows(2).find(|a|a[0]=="--renderer").and_then(|a|a[1].to_str()).unwrap_or("wgpu").parse::<eframe::Renderer>().map_err(anyhow::Error::msg)?;
