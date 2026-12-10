@@ -1,6 +1,23 @@
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
-use std::{net::IpAddr, time::Duration};
+use std::{net::IpAddr, time::{Duration,Instant,SystemTime}};
+
+/// Both clocks must agree that a reading is recent; suspend or a backwards wall clock
+/// must not extend previously granted launch authority.
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct ObservedAt{pub(crate) monotonic:Instant,pub(crate) wall:SystemTime}
+impl ObservedAt{
+    pub(crate) fn now()->Self{Self{monotonic:Instant::now(),wall:SystemTime::now()}}
+    pub(crate) fn fresh(self,limit:Duration)->bool{self.monotonic.elapsed()<=limit&&self.wall.elapsed().is_ok_and(|age|age<=limit)}
+}
+#[derive(Clone,Copy,Debug)]
+pub(crate) enum Authorization{Disabled,Blocked,Fresh(ObservedAt)}
+impl Authorization{
+    pub(crate) fn from_gate(enabled:bool,gate:&Gate,at:Option<ObservedAt>)->Self{
+        if !enabled{Self::Disabled}else if matches!(gate,Gate::Allowed(_)){at.map(Self::Fresh).unwrap_or(Self::Blocked)}else{Self::Blocked}
+    }
+    pub(crate) fn permits(self)->bool{match self{Self::Disabled=>true,Self::Blocked=>false,Self::Fresh(at)=>at.fresh(Duration::from_secs(4))}}
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

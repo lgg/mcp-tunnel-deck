@@ -1,6 +1,6 @@
 //! UI-independent runtime; network, discovery and downloads never block the UI thread.
-use crate::{config::{Config,LaunchMode},discovery,gate::{Gate,HttpsIpProvider},supervisor::{State,Supervisor},vault::{DpapiVault,SecretProvider},relay::{Job,Queue},relay_service::RelayRuntime,tunnel,updates,platform,event_log::{Event,EventLog}};
-use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::{Arc,Mutex},time::{Duration,Instant,SystemTime}};
+use crate::{config::{Config,LaunchMode},discovery,gate::{Gate,HttpsIpProvider,ObservedAt,Authorization},supervisor::{State,Supervisor},vault::{DpapiVault,SecretProvider},relay::{Job,Queue},relay_service::RelayRuntime,tunnel,updates,platform,event_log::{Event,EventLog}};
+use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::{Arc,Mutex},time::{Duration,Instant}};
 use tokio::sync::mpsc;
 #[derive(Clone,Debug)]
 pub struct Entry{pub id:String,pub name:String,pub endpoint:String,pub mode:LaunchMode,pub state:State,pub desired:bool,pub pid:Option<u32>,pub reachable:Option<bool>,pub tunnel_ready:Option<bool>,pub provider:Option<crate::tunnel_provider::Kind>,pub detail:String,pub failures:u32}
@@ -16,13 +16,7 @@ pub struct Snapshot{
 }
 impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],startup_pending:false,config_revision:0,saved_config:None,docker_status:String::new(),docker_inventory:None,docker_probe:None,docker_probe_busy:false,docker_probe_error:String::new(),handoff_busy:false,handoff_result:None,handoff_error:String::new(),handoff_owner:String::new(),runner_active:None,runner_message:String::new()}}}
 pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),InspectProfile(String),DockerInventory,DockerProbe(String),Summarize(String,crate::handoff_backend::Settings,String),StartRunner(String,crate::runner::Settings),StopRunner,Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ResumeStartup(Option<Vec<String>>),DiscardUpdateIntent,ExportDiagnostics,Shutdown}
-/// Both clocks must agree that a reading is recent. A sleep or backwards wall-clock change
-/// cannot extend a previously granted authorization.
-#[derive(Clone,Copy,Debug)]struct ObservedAt{monotonic:Instant,wall:SystemTime}
-impl ObservedAt{
-    fn now()->Self{Self{monotonic:Instant::now(),wall:SystemTime::now()}}
-    fn fresh(self,limit:Duration)->bool{self.monotonic.elapsed()<=limit&&self.wall.elapsed().is_ok_and(|age|age<=limit)}
-}
+
 #[derive(Clone,Copy,Debug)]struct Reading{ok:bool,at:ObservedAt}
 impl Reading{fn now(ok:bool)->Self{Self{ok,at:ObservedAt::now()}}fn fresh(self)->Option<bool>{self.at.fresh(Duration::from_secs(60)).then_some(self.ok)}}
 fn launch_gate(enabled:bool,gate:&Gate,at:Option<ObservedAt>)->Gate{
@@ -269,12 +263,12 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     if !running_gate_time.is_some_and(|t|t.fresh(Duration::from_secs(8))){gate=Gate::Unavailable;}
                     if !gate_pending&&!gate_time.is_some_and(|t|t.fresh(Duration::from_secs(3))){gate_pending=true;let policy=config.ip.clone();let tx=results_tx.clone();let g=generation;let e=gate_epoch;tokio::spawn(async move{let provider=HttpsIpProvider::new(policy.lookup_url.clone());let value=policy.check(&provider).await;let _=tx.send(ResultEvent::Gate(value,ObservedAt::now(),g,e));});}
                 }else{gate=Gate::Unavailable;gate_time=None;running_gate_time=None;if gate_pending{gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}
-                let fresh_gate=launch_gate(config.ip.enabled,&gate,gate_time);
-                if let Some(r)=&relay{r.set_allowed(fresh_gate.permits_start());}
+                let authorization=Authorization::from_gate(config.ip.enabled,&gate,gate_time);
+                if let Some(r)=&relay{r.set_authorization(authorization);}
                 if relay.is_some()&&config.ip.stop_on_mismatch&&!gate.permits_start(){stop_relay(&mut relay).await;}
                 if relay.as_ref().map(|r|!r.alive()).unwrap_or(false){stop_relay(&mut relay).await;relay_desired=false;relay_error="Relay server or worker stopped unexpectedly".into();}
                 if relay_desired&&relay.is_none()&&launch_gate(config.ip.enabled,&gate,gate_time).permits_start()&&!update.busy{
-                    match RelayRuntime::start(config.relay.clone(),&db_path,true).await{Ok(r)=>{relay=Some(r);relay_error.clear();},Err(e)=>{relay_desired=false;relay_error=format!("{e:#}");}}
+                    match RelayRuntime::start_guarded(config.relay.clone(),&db_path,authorization).await{Ok(r)=>{relay=Some(r);relay_error.clear();},Err(e)=>{relay_desired=false;relay_error=format!("{e:#}");}}
                 }
                 if !health_pending&&health_time.map(|t|t.elapsed()>=Duration::from_secs(8)).unwrap_or(true){health_pending=true;let tx=results_tx.clone();let c=config.clone();let g=generation;let root=root.clone();tokio::spawn(async move{let(h,t)=health_batch(c,root).await;let _=tx.send(ResultEvent::Health(h,t,g));});}
                 for id in config.start_order().unwrap_or_default(){
@@ -301,9 +295,9 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 
 #[cfg(test)]mod dependency_stop_tests{use super::*;#[test]fn stop_cascades_in_reverse_order(){let mut c=Config::default();c.profiles[1].depends_on=vec!["browser-neo".into()];let mut leaf=c.profiles[0].clone();leaf.id="leaf".into();leaf.endpoint.clear();leaf.depends_on=vec!["mobile-mcp".into()];c.profiles.push(leaf);assert_eq!(dependent_stop_order("browser-neo",&c),vec!["leaf","mobile-mcp","browser-neo"]);assert_eq!(dependent_stop_order("leaf",&c),vec!["leaf"]);assert!(dependent_stop_order("unknown",&c).is_empty());}}
 
-#[cfg(test)]mod freshness_tests{use super::*;#[test]fn stale_ready_is_unknown(){let mut m=BTreeMap::new();m.insert("a".into(),Reading{ok:true,at:ObservedAt{monotonic:Instant::now()-Duration::from_secs(61),wall:SystemTime::now()}});assert_eq!(reading(&m,"a"),None);m.insert("a".into(),Reading::now(false));assert_eq!(reading(&m,"a"),Some(false));}}
+#[cfg(test)]mod freshness_tests{use super::*;use std::time::SystemTime;#[test]fn stale_ready_is_unknown(){let mut m=BTreeMap::new();m.insert("a".into(),Reading{ok:true,at:ObservedAt{monotonic:Instant::now()-Duration::from_secs(61),wall:SystemTime::now()}});assert_eq!(reading(&m,"a"),None);m.insert("a".into(),Reading::now(false));assert_eq!(reading(&m,"a"),Some(false));}}
 
-#[cfg(test)]mod gate_freshness_tests{use super::*;
+#[cfg(test)]mod gate_freshness_tests{use super::*;use std::time::SystemTime;
  #[test]fn delayed_or_sleep_aged_observation_never_grants_start(){let g=Gate::Allowed("203.0.113.1".parse().unwrap());let sample=ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()-Duration::from_secs(10)};assert_eq!(launch_gate(true,&g,Some(sample)),Gate::Unavailable);assert_eq!(launch_gate(true,&g,None),Gate::Unavailable);assert_eq!(launch_gate(true,&g,Some(ObservedAt::now())),g);assert_eq!(launch_gate(false,&g,None),Gate::Disabled);}
- #[test]fn backwards_clock_is_not_fresh(){let sample=ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()+Duration::from_secs(30)};assert!(!sample.fresh(Duration::from_secs(4)));assert!(!Reading{ok:true,at:sample}.fresh().is_some());}
+ #[test]fn backwards_clock_is_not_fresh(){let sample=ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()+Duration::from_secs(30)};assert!(!sample.fresh(Duration::from_secs(4)));assert_eq!((Reading{ok:true,at:sample}).fresh(),None);}
 }
