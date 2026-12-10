@@ -16,7 +16,9 @@ impl Kind{
 }
 pub type Probe<'a>=Pin<Box<dyn Future<Output=Result<bool>>+Send+'a>>;
 pub type Diagnose<'a>=Pin<Box<dyn Future<Output=Result<String>>+Send+'a>>;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum UpdatePolicy{ManagedOpenAi,External}
 pub trait TunnelProvider:Send+Sync{
+ fn update_policy(&self)->UpdatePolicy{UpdatePolicy::External}
  fn validate(&self,b:&Binding,mode:&LaunchMode)->Result<()>;
  fn prepare(&self,p:&Profile,settings:&ClientSettings,portable:&Path)->Result<Profile>;
  fn health<'a>(&'a self,b:&'a Binding)->Probe<'a>;
@@ -24,6 +26,7 @@ pub trait TunnelProvider:Send+Sync{
 }
 struct OpenAi;struct Cloudflare;struct Ngrok;struct Custom;
 impl TunnelProvider for OpenAi{
+ fn update_policy(&self)->UpdatePolicy{UpdatePolicy::ManagedOpenAi}
  fn validate(&self,b:&Binding,mode:&LaunchMode)->Result<()>{b.validate_openai(mode)}
  fn prepare(&self,p:&Profile,s:&ClientSettings,root:&Path)->Result<Profile>{crate::tunnel::prepare_openai(p,s,root)}
  fn health<'a>(&'a self,b:&'a Binding)->Probe<'a>{Box::pin(crate::tunnel::health_openai(b))}
@@ -53,9 +56,9 @@ fn http()->Result<reqwest::Client>{Ok(reqwest::Client::builder().no_proxy().redi
 async fn status(b:&Binding,path:&str)->Result<bool>{if !valid_path(path){bail!("Invalid loopback health path");}Ok(http()?.get(format!("{}{path}",b.health_url())).send().await?.status().is_success())}
 async fn diagnose_external(p:&Profile)->Result<String>{
  let b=p.tunnel.as_ref().context("Missing tunnel binding")?;
- let endpoint=crate::discovery::probe(&p.endpoint).await.is_ok();
+ let endpoint=if p.probe_auth_secret.is_empty(){Some(crate::discovery::probe(&p.endpoint).await.is_ok())}else{None};
  let ready=b.provider.adapter().health(b).await.unwrap_or(false);
- Ok(format!("Local MCP: {} · provider local readiness: {} · remote routing/authentication not verified",if endpoint{"ready"}else{"unavailable"},if ready{"ready"}else{"unavailable"}))
+ Ok(format!("Local MCP: {} · provider local readiness: {} · remote routing/authentication not verified",match endpoint{Some(true)=>"ready",Some(false)=>"unavailable",None=>"authenticated probe is shown in Inspector"},if ready{"ready"}else{"unavailable"}))
 }
 impl TunnelProvider for Cloudflare{
  fn validate(&self,b:&Binding,m:&LaunchMode)->Result<()>{

@@ -86,7 +86,7 @@ impl Config {
         for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }
         for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
         let mut endpoint_ports=BTreeSet::new();let mut endpoints=BTreeSet::new();
-        for p in &self.profiles { if p.tunnel.is_none()&&!p.endpoint.is_empty(){let url=crate::discovery::validate_endpoint(&p.endpoint)?;if !endpoints.insert(url.to_string()){bail!("Duplicate local MCP endpoint");}endpoint_ports.insert(url.port_or_known_default().context("Endpoint port missing")?);}}
+        for p in &self.profiles { if !p.endpoint.is_empty(){let url=crate::discovery::validate_endpoint(&p.endpoint)?;if p.tunnel.is_none()&&!endpoints.insert(url.to_string()){bail!("Duplicate local MCP endpoint");}endpoint_ports.insert(url.port_or_known_default().context("Endpoint port missing")?);}}
         let mut health_ports=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();let mut external_ids=BTreeSet::new();
         for p in &self.profiles { if let Some(t)=&p.tunnel {
             if !health_ports.insert(t.health_port)||endpoint_ports.contains(&t.health_port)||(self.relay_enabled&&t.health_port==self.relay.port) { bail!("Conflicting tunnel health port"); }

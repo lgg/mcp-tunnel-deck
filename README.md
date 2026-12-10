@@ -54,3 +54,7 @@ Runner configuration is stored per session in runner-settings.json. Arguments an
 ## Current published version and next release
 
 [v0.1.0 Windows x64 Portable](https://github.com/lgg/mcp-tunnel-deck/releases/tag/v0.1.0) is published. Windows automated tests, compile, portable preflight, three-frame GUI smoke and publication passed in [run 48521395114](https://github.com/lgg/mcp-tunnel-deck/actions/runs/48521395114). Real-machine acceptance remains distinct. This branch prepares v0.2.0 with authenticated SSE, allowlisted STDIO bridge, per-session runner settings, custom catalog entries and explicit Codex CLI resume. Its changes must pass their own final Windows gate before release. See docs/continuity-and-docker.md and docs/stdio-bridge.md.
+
+## v0.3.0: multiple providers and redesigned Windows surfaces
+
+See [provider architecture and setup](docs/tunnel-providers.md). OpenAI, Cloudflare, ngrok and Custom coexist; Gemini CLI configuration can be copied without credentials. A new black theme, grouped settings, separate translucent Mini View and custom tray popover follow HomeRun's behavior while retaining monochrome styling. Existing v0.2.0 OpenAI profile data stays compatible. No automatic public exposure or unverified remote access claim.

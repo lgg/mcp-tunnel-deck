@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.0
+
+- Per-profile tunnel provider abstraction with OpenAI compatibility, externally managed Cloudflare and ngrok, and configurable custom command adapter.
+- Gemini CLI local MCP configuration export.
+- True black monochrome theme, grouped settings, wider form controls and card-based dashboard.
+- Independent translucent Mini View, position recovery, custom tray panel and dynamic monochrome tray status.
+- Multi-viewport Windows smoke test and provider regression tests; real desktop and provider acceptance remains to be verified.
+
 ## v0.2.0 — release candidate
 
 - Legacy SSE and authenticated Streamable HTTP/SSE probing; same-origin restrictions and accurate incomplete metadata.

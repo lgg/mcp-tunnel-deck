@@ -5,7 +5,7 @@ pub fn style(ctx:&egui::Context,dark:bool){
  let mut s=(*ctx.style()).clone();let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};
  let gray=|d,l|Color32::from_gray(if dark{d}else{l});
  v.panel_fill=gray(0,250);v.window_fill=gray(12,255);v.extreme_bg_color=gray(22,245);v.faint_bg_color=gray(12,242);v.code_bg_color=gray(22,240);
- v.override_text_color=Some(gray(224,32));v.hyperlink_color=gray(220,35);v.selection.bg_fill=gray(56,212);v.selection.stroke=Stroke::new(1.,gray(235,25));
+ v.override_text_color=None;v.warn_fg_color=gray(210,55);v.error_fg_color=gray(235,20);v.hyperlink_color=gray(220,35);v.selection.bg_fill=gray(56,212);v.selection.stroke=Stroke::new(1.,gray(235,25));
  for (w,fill,border) in [(&mut v.widgets.noninteractive,12,35),(&mut v.widgets.inactive,22,48),(&mut v.widgets.hovered,35,75),(&mut v.widgets.active,50,100),(&mut v.widgets.open,28,65)]{
   w.bg_fill=gray(fill,245);w.weak_bg_fill=gray(fill,245);w.bg_stroke=Stroke::new(1.,gray(border,212));w.fg_stroke=Stroke::new(1.,gray(224,40));w.corner_radius=CornerRadius::same(7);w.expansion=0.;
  }
@@ -64,3 +64,24 @@ pub fn anchor(physical:[f64;2],width:f32,height:f32,above:bool)->egui::Pos2{
 #[cfg(not(windows))]
 pub fn anchor(physical:[f64;2],_:f32,_:f32,_:bool)->egui::Pos2{egui::pos2(physical[0] as f32,physical[1] as f32)}
 #[cfg(test)]mod tests{use super::*;#[test]fn empty_summary_is_zero(){assert_eq!(counts(&Snapshot::default()),Counts::default());assert_eq!(icon_rgba(1).len(),4096);assert_ne!(icon_rgba(1),icon_rgba(2));}}
+
+#[cfg(windows)]
+pub fn widget_anchor(saved:Option<egui::Pos2>)->egui::Pos2{
+ use windows_sys::Win32::{Foundation::POINT,Graphics::Gdi::{MonitorFromPoint,GetMonitorInfoW,MONITORINFO,MONITOR_DEFAULTTONULL,MONITOR_DEFAULTTOPRIMARY},UI::HiDpi::{GetDpiForMonitor,MDT_EFFECTIVE_DPI}};
+ unsafe{
+  let point=saved.map(|p|POINT{x:p.x.round() as i32,y:p.y.round() as i32}).unwrap_or(POINT{x:0,y:0});
+  let mut monitor=MonitorFromPoint(point,MONITOR_DEFAULTTONULL);
+  let usable=saved.is_some()&&!monitor.is_null();
+  if !usable{monitor=MonitorFromPoint(POINT{x:0,y:0},MONITOR_DEFAULTTOPRIMARY);}
+  let mut info:MONITORINFO=std::mem::zeroed();info.cbSize=std::mem::size_of::<MONITORINFO>() as u32;
+  let mut dx=96;let mut dy=96;let _=GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&mut dx,&mut dy);let scale=(dx as f32/96.).max(1.);
+  if GetMonitorInfoW(monitor,&mut info)!=0{
+   let r=info.rcWork;let min_x=r.left as f32/scale+12.;let min_y=r.top as f32/scale+12.;
+   let max_x=(r.right as f32/scale-322.).max(min_x);let max_y=(r.bottom as f32/scale-118.).max(min_y);
+   return if usable{egui::pos2((point.x as f32/scale).clamp(min_x,max_x),(point.y as f32/scale).clamp(min_y,max_y))}else{egui::pos2(max_x,min_y)};
+  }
+  egui::pos2(20.,20.)
+ }
+}
+#[cfg(not(windows))]
+pub fn widget_anchor(saved:Option<egui::Pos2>)->egui::Pos2{saved.unwrap_or(egui::pos2(20.,20.))}

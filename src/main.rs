@@ -62,7 +62,7 @@ fn run()->anyhow::Result<()> {
     if smoke{anyhow::ensure!(!config.relay_enabled&&!config.profiles.iter().any(|p|p.auto_start),"Smoke requires no managed autostart");}
     if !root.join("config.json").exists(){config.save(&root.join("config.json"))?;}
     let controller=Controller::launch(config.clone(),root.clone())?;
-    let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[2]>=420.&&v[3]>=330.&&v[2]<5000.&&v[3]<5000.);
+    let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[2]>=640.&&v[3]>=460.&&v[2]<5000.&&v[3]<5000.);
     let mut viewport=egui::ViewportBuilder::default().with_inner_size([1120.,760.]).with_min_inner_size([640.,460.]).with_icon(egui::IconData{rgba:ui_design::icon_rgba(0),width:32,height:32});
     if let Some(v)=bounds{viewport=viewport.with_inner_size([v[2],v[3]]).with_position([v[0],v[1]]);}
     let options=eframe::NativeOptions{viewport,renderer,..Default::default()};
@@ -74,7 +74,7 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool,tray_panel:bool,tray_anchor:Option<egui::Pos2>,tray_focused:bool,tray_signal:Arc<std::sync::Mutex<Option<TrayRequest>>>,tray_state:u8,widget_position:Option<egui::Pos2>,widget_last_saved:Option<[f32;2]>,widget_seed:Option<egui::Pos2>, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,smoke_frames:Option<u32>,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -87,7 +87,7 @@ impl Deck {
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog,tray_signal.clone()).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -115,6 +115,7 @@ impl eframe::App for Deck {
             None=>{}
         }
         #[cfg(windows)]{let state=ui_design::state(&snapshot);if state!=self.tray_state{if let Some(tray)=&self.tray{if let Ok(icon)=tray_icon::Icon::from_rgba(ui_design::icon_rgba(state),32,32){let _=tray.set_icon(Some(icon));}let c=ui_design::counts(&snapshot);let _=tray.set_tooltip(Some(format!("TunnelDeck · {} MCP · {} tunnels · {} offline",c.local,c.tunnels,c.offline)));}self.tray_state=state;}}
+        if self.smoke_frames.is_some(){self.page=Page::Settings;self.compact=true;self.tray_panel=true;}
         let mut save=false;let mut valid_json=true;
         let catalog=&self.catalog;
         egui::TopBottomPanel::top("top").show(ctx,|ui|{
@@ -124,7 +125,7 @@ impl eframe::App for Deck {
                 ui.small(concat!("v",env!("CARGO_PKG_VERSION")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button(catalog.get(if self.compact{"full_view"}else{"show_widget"})).clicked(){
-                        self.compact=true;self.widget_seed=self.widget_position;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        self.compact=true;self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                     }
                 });
             });ui.add_space(5.);
@@ -143,22 +144,23 @@ impl eframe::App for Deck {
                         ui.heading(catalog.get("overview"));ui.add_space(8.);
                         let gate_text=match &snapshot.gate{Gate::Disabled=>catalog.get("disabled").to_owned(),Gate::Allowed(ip)=>format!("{} · {ip}",catalog.get("ip_allowed")),Gate::Mismatch(ip)=>format!("{} · {ip}",catalog.get("ip_mismatch")),Gate::Unavailable=>catalog.get("ip_unavailable").into()};
                         ui.label(format!("{}: {gate_text}",catalog.get("ip_guard")));
-                        ui.horizontal(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}if !self.compact&&ui.button(catalog.get("restart_all")).clicked(){let _=self.controller.tx.send(Action::RestartAll);}});
+                        ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}if !self.compact&&ui.button(catalog.get("restart_all")).clicked(){let _=self.controller.tx.send(Action::RestartAll);}});
                         ui.separator();
                         for entry in &snapshot.entries{
-                            ui.horizontal(|ui|{
-                                ui.vertical(|ui|{ui.strong(&entry.name);ui.small(&entry.endpoint);});
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                                    if entry.mode!=LaunchMode::Observe {
-                                        if ui.button(catalog.get(if entry.desired{"stop"}else{"start"})).clicked(){let a=if entry.desired{Action::Stop(entry.id.clone())}else{Action::Start(entry.id.clone())};let _=self.controller.tx.send(a);}if entry.desired&&!self.compact&&ui.button(catalog.get("restart_now")).clicked(){let _=self.controller.tx.send(Action::Restart(entry.id.clone()));}
-                                    }
+                            ui_design::section(ui,&entry.name,"",|ui|{
+                                if let Some(provider)=entry.provider{ui.small(provider.label());}
+                                ui.label(egui::RichText::new(&entry.endpoint).size(12.).monospace());
+                                ui.horizontal_wrapped(|ui|{
                                     ui.label(catalog.get(state_key(entry.state)));
-                                    ui.small(catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"}));
+                                    ui.label(format!("MCP: {}",catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"})));
+                                    if let Some(ready)=entry.tunnel_ready{ui.label(catalog.get(if ready{"provider_ready"}else{"unreachable"}));}
                                 });
+                                if entry.mode!=LaunchMode::Observe{ui.horizontal_wrapped(|ui|{
+                                    if ui.button(catalog.get(if entry.desired{"stop"}else{"start"})).clicked(){let _=self.controller.tx.send(if entry.desired{Action::Stop(entry.id.clone())}else{Action::Start(entry.id.clone())});}
+                                    if entry.desired&&ui.button(catalog.get("restart_now")).clicked(){let _=self.controller.tx.send(Action::Restart(entry.id.clone()));}
+                                });}
+                                if !entry.detail.is_empty(){ui.small(&entry.detail);}
                             });
-                            if let Some(provider)=entry.provider{ui.small(format!("{} · {}",provider.label(),catalog.get("provider_local_status")));}if let Some(ready)=entry.tunnel_ready{ui.small(catalog.get(if ready{"provider_ready"}else{"unreachable"}));}
-                            if !entry.detail.is_empty(){ui.small(&entry.detail);}
-                            ui.separator();
                         }
                         if snapshot.entries.is_empty(){ui.label(catalog.get("no_profiles"));}
                     }
@@ -467,6 +469,7 @@ impl eframe::App for Deck {
             let mut open=false;let mut hide=false;let mut pos=None;
             ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("mini"),builder,|sub,class|{
                 if class==egui::ViewportClass::Embedded{open=true;return;}
+                self.smoke_mini=true;
                 ui_design::style(sub,self.config.dark);
                 egui::CentralPanel::default().frame(ui_design::compact_frame(self.config.dark)).show(sub,|ui|{
                     ui.horizontal(|ui|{
@@ -478,7 +481,7 @@ impl eframe::App for Deck {
                     ui.small(match &snapshot.gate{Gate::Disabled=>catalog.get("disabled"),Gate::Allowed(_)=>catalog.get("ip_allowed"),Gate::Mismatch(_)=>catalog.get("ip_mismatch"),Gate::Unavailable=>catalog.get("ip_unavailable")});
                 });
                 if sub.input(|i|i.viewport().close_requested()){hide=true;}
-                pos=sub.input(|i|i.viewport().outer_rect.map(|r|r.min));sub.request_repaint_after(Duration::from_millis(700));
+                pos=sub.input(|i|i.viewport().outer_rect.map(|r|{let scale=i.viewport().native_pixels_per_point.unwrap_or(1.);egui::pos2(r.min.x*scale,r.min.y*scale)}));sub.request_repaint_after(Duration::from_millis(700));
             });
             if let Some(p)=pos{let a=[p.x,p.y];if a.iter().all(|n|n.is_finite())&&self.widget_last_saved!=Some(a){self.widget_last_saved=Some(a);self.widget_position=Some(p);if let Ok(b)=serde_json::to_vec(&a){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("widget-position.json"),&b);}}}
             if open||hide{self.compact=false;self.widget_seed=None;if open||!self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}}
@@ -490,6 +493,7 @@ impl eframe::App for Deck {
             let mut action=0;let mut focused=self.tray_focused;
             ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("tray-panel"),builder,|sub,class|{
                 if class==egui::ViewportClass::Embedded{action=1;return;}
+                self.smoke_tray=true;
                 ui_design::style(sub,self.config.dark);
                 egui::CentralPanel::default().frame(ui_design::compact_frame(self.config.dark)).show(sub,|ui|{
                     ui.strong("TunnelDeck");ui_design::summary(ui,&snapshot,catalog);ui.separator();
@@ -502,15 +506,15 @@ impl eframe::App for Deck {
             if action!=0{self.tray_panel=false;match action{1=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},2=>{self.compact=!self.compact;if self.compact{self.widget_seed=self.widget_position;}ctx.send_viewport_cmd(egui::ViewportCommand::Visible(!self.compact));},3=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));},4=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},_=>{}}}
         }
         if save&&valid_json{self.save();}else if save{self.message="Invalid JSON — correct the profile fields before saving".into();}
-        if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=420.&&bounds[3]>=330.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
+        if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
         if let Some(frames)=self.smoke_frames.as_mut(){
             *frames+=1;
-            if *frames>=3{
-                if let Err(e)=mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"three GUI frames"){self.message=e.to_string();}
+            if *frames>=3&&self.smoke_mini&&self.smoke_tray{
+                if let Err(e)=mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"settings and compact viewport frames"){self.message=e.to_string();}
                 self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }else{ctx.request_repaint();}
         }
-        if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}
+        if self.post_update.is_some()&&ctx.cumulative_frame_nr()>=3{if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}
