@@ -213,5 +213,20 @@
   "provider_local_status": "Local readiness",
   "provider_ready": "Provider ready locally",
   "gemini_export": "Copy Gemini CLI MCP configuration",
-  "gemini_copied": "Copied configuration without secrets. Merge into your Gemini settings manually."
+  "gemini_copied": "Copied configuration without secrets. Merge into your Gemini settings manually.",
+  "settings_intro": "Appearance, background behavior, security and client configuration.",
+  "appearance": "Appearance",
+  "appearance_hint": "A consistent monochrome interface.",
+  "dark_theme": "Dark",
+  "light_theme": "Light",
+  "windows_behavior": "Windows behavior",
+  "ip_guard_hint": "Block new managed starts until the observed public IP is allowed.",
+  "app_update_settings": "Application updates",
+  "vault_title": "Credential vault",
+  "vault_hint": "Stored locally using Windows DPAPI. Values are never displayed after saving.",
+  "widget_local": "MCP",
+  "widget_tunnels": "tunnels",
+  "widget_waiting": "waiting",
+  "widget_offline": "offline",
+  "hide_view": "Hide"
 }

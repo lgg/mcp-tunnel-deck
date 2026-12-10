@@ -213,5 +213,20 @@
   "provider_local_status": "Локальная готовность",
   "provider_ready": "Провайдер готов локально",
   "gemini_export": "Копировать конфигурацию Gemini CLI",
-  "gemini_copied": "Конфигурация без секретов скопирована. Добавьте её в настройки Gemini вручную."
+  "gemini_copied": "Конфигурация без секретов скопирована. Добавьте её в настройки Gemini вручную.",
+  "settings_intro": "Внешний вид, работа в фоне, безопасность и настройка клиентов.",
+  "appearance": "Внешний вид",
+  "appearance_hint": "Единый монохромный интерфейс.",
+  "dark_theme": "Тёмная",
+  "light_theme": "Светлая",
+  "windows_behavior": "Работа в Windows",
+  "ip_guard_hint": "Блокировка запусков до проверки разрешённого внешнего IP.",
+  "app_update_settings": "Обновления приложения",
+  "vault_title": "Хранилище секретов",
+  "vault_hint": "Локальное хранение Windows DPAPI. После сохранения значения не отображаются.",
+  "widget_local": "MCP",
+  "widget_tunnels": "туннели",
+  "widget_waiting": "ожид.",
+  "widget_offline": "выкл.",
+  "hide_view": "Скрыть"
 }
