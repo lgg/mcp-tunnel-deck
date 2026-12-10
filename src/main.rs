@@ -29,7 +29,10 @@ fn main()->anyhow::Result<()> {
     let config=Config::load(&root.join("config.json"))?;
     if !root.join("config.json").exists(){config.save(&root.join("config.json"))?;}
     let controller=Controller::launch(config.clone(),root.clone())?;
-    let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([900.,600.]).with_min_inner_size([420.,330.]),..Default::default()};
+    let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[2]>=420.&&v[3]>=330.&&v[2]<5000.&&v[3]<5000.);
+    let mut viewport=egui::ViewportBuilder::default().with_inner_size([900.,600.]).with_min_inner_size([420.,330.]);
+    if let Some(v)=bounds{viewport=viewport.with_inner_size([v[2],v[3]]).with_position([v[0],v[1]]);}
+    let options=eframe::NativeOptions{viewport,..Default::default()};
     eframe::run_native("TunnelDeck",options,Box::new(move|cc|Ok(Box::new(Deck::new(config,controller,root,portable,lock,&cc.egui_ctx,autostart,post_update))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
     Ok(())
 }
@@ -38,7 +41,7 @@ enum Page {Overview,Profiles,Discovery,Settings,Relay,Diagnostics,Updates}
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    imports:Vec<tunnel::ImportedProfile>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
+    imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
@@ -48,7 +51,7 @@ impl Deck {
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         let exit=Arc::new(AtomicBool::new(false));
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog).ok();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),imports:vec![],seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,catalog,ip_input,message:String::new(),secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -104,14 +107,14 @@ impl eframe::App for Deck {
                         ui.heading(catalog.get("overview"));ui.add_space(8.);
                         let gate_text=match &snapshot.gate{Gate::Disabled=>catalog.get("disabled").to_owned(),Gate::Allowed(ip)=>format!("{} · {ip}",catalog.get("ip_allowed")),Gate::Mismatch(ip)=>format!("{} · {ip}",catalog.get("ip_mismatch")),Gate::Unavailable=>catalog.get("ip_unavailable").into()};
                         ui.label(format!("{}: {gate_text}",catalog.get("ip_guard")));
-                        ui.horizontal(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}});
+                        ui.horizontal(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}if !self.compact&&ui.button(catalog.get("restart_all")).clicked(){let _=self.controller.tx.send(Action::RestartAll);}});
                         ui.separator();
                         for entry in &snapshot.entries{
                             ui.horizontal(|ui|{
                                 ui.vertical(|ui|{ui.strong(&entry.name);ui.small(&entry.endpoint);});
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                                     if entry.mode!=LaunchMode::Observe {
-                                        if ui.button(catalog.get(if entry.desired{"stop"}else{"start"})).clicked(){let a=if entry.desired{Action::Stop(entry.id.clone())}else{Action::Start(entry.id.clone())};let _=self.controller.tx.send(a);}
+                                        if ui.button(catalog.get(if entry.desired{"stop"}else{"start"})).clicked(){let a=if entry.desired{Action::Stop(entry.id.clone())}else{Action::Start(entry.id.clone())};let _=self.controller.tx.send(a);}if entry.desired&&!self.compact&&ui.button(catalog.get("restart_now")).clicked(){let _=self.controller.tx.send(Action::Restart(entry.id.clone()));}
                                     }
                                     ui.label(catalog.get(state_key(entry.state)));
                                     ui.small(catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"}));
@@ -156,7 +159,7 @@ impl eframe::App for Deck {
                         for imported in &self.imports{ui.horizontal(|ui|{ui.label(&imported.name);if ui.button(catalog.get("add")).clicked(){match imported.observed(){Ok(p) if !self.config.profiles.iter().any(|v|v.id==p.id)=>self.config.profiles.push(p),Ok(_)=>{},Err(e)=>self.message=e.to_string()}}});}
                         ui.separator();
                         if let Ok(adapters)=adapter::load_directory(&self.portable.join("adapters")){
-                            for a in adapters{if !self.config.profiles.iter().any(|p|p.id==a.id)&&ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.profile(){self.config.profiles.push(p);}}}
+                            for a in adapters{if !self.config.profiles.iter().any(|p|p.id==a.id){ui.horizontal(|ui|{if ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.profile(){self.config.profiles.push(p);}}if !a.setup_hint.is_empty(){ui.small(&a.setup_hint);}});}}
                         }
                         if ui.button(catalog.get("save")).clicked(){save=true;}
                     }
@@ -256,6 +259,7 @@ impl eframe::App for Deck {
             });
         });
         if save&&valid_json{self.save();}else if save{self.message="Invalid JSON — correct the profile fields before saving".into();}
+        if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=420.&&bounds[3]>=330.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
         if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}
     }
 }

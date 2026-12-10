@@ -119,5 +119,7 @@
   "doctor": "Run doctor",
   "events": "Recent events",
   "open_window": "Open",
-  "exit": "Exit"
+  "exit": "Exit",
+  "restart_all": "Restart all",
+  "restart_now": "Restart"
 }

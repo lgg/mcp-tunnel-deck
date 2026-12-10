@@ -147,18 +147,37 @@ fn decode(mut v:Value)->Option<(&'static str,&'static str)>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[derive(Clone)]
+    struct FakeNeo{tool_router:ToolRouter<Self>}
+    #[derive(Deserialize,schemars::JsonSchema)]struct FakeRun{code:String,timeout:u64}
+    #[tool_router]
+    impl FakeNeo{
+        fn new()->Self{Self{tool_router:Self::tool_router()}}
+        #[tool(description="Fake local test peer; never opens a browser.")]
+        fn run(&self,Parameters(a):Parameters<FakeRun>)->CallToolResult{
+            if a.code.contains("neo_reachable")&&a.timeout==30000{CallToolResult::structured(json!({"ok":true,"value":{"status":"succeeded","reason":"neo_reachable"}}))}else{CallToolResult::error(vec![Content::text("Unexpected test input")])}
+        }
+    }
+    #[tool_handler]
+    impl ServerHandler for FakeNeo{fn get_info(&self)->ServerInfo{ServerInfo{capabilities:ServerCapabilities::builder().enable_tools().build(),..Default::default()}}}
     #[tokio::test]
     async fn relay_mcp_roundtrip(){
         let dir=tempfile::tempdir().unwrap();
         let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let port=listener.local_addr().unwrap().port();drop(listener);
-        let mut cfg=RelayConfig::default();cfg.port=port;if port==9010{cfg.neo_url="http://127.0.0.1:9011/mcp".into();}
+        let peer=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let neo_port=peer.local_addr().unwrap().port();
+        let fake=StreamableHttpService::new(||Ok(FakeNeo::new()),LocalSessionManager::default().into(),Default::default());
+        let peer_task=tokio::spawn(async move{let _=axum::serve(peer,Router::new().nest_service("/mcp",fake)).await;});
+        let mut cfg=RelayConfig::default();cfg.port=port;cfg.neo_url=format!("http://127.0.0.1:{neo_port}/mcp");
         let runtime=RelayRuntime::start(cfg,&dir.path().join("relay.sqlite3"),true).await.unwrap();
         let url=format!("http://127.0.0.1:{port}/mcp");
         let info=crate::discovery::inspect(&url).await.unwrap();assert_eq!(info.tools.len(),7);
         let client=ClientInfo::default().serve(StreamableHttpClientTransport::with_client(reqwest::Client::builder().no_proxy().build().unwrap(),StreamableHttpClientTransportConfig::with_uri(url))).await.unwrap();
-        let result=client.call_tool(CallToolRequestParam{name:"schedule_probe".into(),arguments:json!({"delay_seconds":60,"request_key":"test-roundtrip"}).as_object().cloned()}).await.unwrap();
+        let result=client.call_tool(CallToolRequestParam{name:"schedule_probe".into(),arguments:json!({"delay_seconds":5,"request_key":"test-roundtrip"}).as_object().cloned()}).await.unwrap();
         assert_ne!(result.is_error,Some(true));assert_eq!(runtime.jobs().unwrap().len(),1);
-        let _=client.cancel().await;runtime.stop().await;
+        let _=client.cancel().await;
+        tokio::time::timeout(Duration::from_secs(15),async{loop{if runtime.jobs().unwrap().first().map(|j|j.status.as_str()=="succeeded").unwrap_or(false){break;}tokio::time::sleep(Duration::from_millis(250)).await;}}).await.unwrap();
+        runtime.stop().await;peer_task.abort();
     }
     #[test]fn decodes_only_known_outcomes(){assert_eq!(decode(json!({"ok":true,"value":{"status":"succeeded","reason":"neo_reachable"}})),Some(("succeeded","neo_reachable")));assert!(decode(json!({"status":"succeeded","reason":"arbitrary"})).is_none());}
     #[test]fn message_is_json_literal(){let t=Target{message:"quote \" newline\nend".into(),..Target::default()};let code=chat_code(&t).unwrap();assert!(code.contains("quote \\\" newline\\nend"));}

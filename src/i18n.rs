@@ -22,3 +22,6 @@ pub fn available(custom:&Path)->Vec<String>{
     codes.into_iter().collect()
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn builtin_keys_match(){let c=Catalog::load("ru",Path::new(".")).unwrap();assert_eq!(c.fallback.keys().collect::<Vec<_>>(),c.selected.keys().collect::<Vec<_>>());}#[test]fn region_fallback(){let c=Catalog::load("ru-RU",Path::new(".")).unwrap();assert_eq!(c.get("start"),"Запустить");}}
+
+#[cfg(test)]
+#[test]fn custom_locale_without_code_changes(){let dir=tempfile::tempdir().unwrap();std::fs::write(dir.path().join("de.json"),r#"{"start":"Starten"}"#).unwrap();let cat=Catalog::load("de-DE",dir.path()).unwrap();assert_eq!(cat.get("start"),"Starten");assert!(available(dir.path()).contains(&"de".to_string()));}

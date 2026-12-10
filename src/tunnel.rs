@@ -128,6 +128,14 @@ pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[tokio::test]
+    async fn health_checks_distinguish_ready(){
+        use axum::{Router,routing::get,http::StatusCode};
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let task=tokio::spawn(async move{let _=axum::serve(listener,Router::new().route("/healthz",get(||async{StatusCode::OK})).route("/readyz",get(||async{StatusCode::SERVICE_UNAVAILABLE}))).await;});
+        assert!(!health(&Binding{health_port:port,..Default::default()}).await.unwrap());task.abort();
+    }
     #[test]fn inventory_read_only(){
         let d=tempfile::tempdir().unwrap();let path=d.path().join("mobile-mcp.yaml");let body="health:\n  listen_addr: '127.0.0.1:8081'\nmcp:\n  server_urls:\n  - channel: main\n    url: 'http://127.0.0.1:9020/mcp'\n";
         std::fs::write(&path,body).unwrap();let profiles=inventory(d.path()).unwrap();assert_eq!(profiles[0].observed().unwrap().tunnel.unwrap().health_port,8081);assert_eq!(std::fs::read_to_string(path).unwrap(),body);

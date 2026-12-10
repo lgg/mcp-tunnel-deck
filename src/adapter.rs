@@ -23,7 +23,7 @@ pub struct Adapter {
 impl Adapter {
     pub fn load(path: &Path) -> Result<Self> {
         if std::fs::metadata(path)?.len() > 65536 { bail!("Adapter too large"); }
-        let a: Self=serde_json::from_slice(&std::fs::read(path)?)?;
+        let raw=std::fs::read_to_string(path)?;let a:Self=if path.extension().and_then(|s|s.to_str())==Some("toml"){toml::from_str(&raw)?}else{serde_json::from_str(&raw)?};
         if a.schema!=1 { bail!("Unsupported adapter schema"); }
         a.profile()?.validate()?;
         Ok(a)
@@ -38,7 +38,7 @@ pub fn load_directory(path:&Path)->Result<Vec<Adapter>> {
     let mut result=Vec::new();
     for entry in std::fs::read_dir(path)? {
         let p=entry?.path();
-        if p.extension().and_then(|v|v.to_str())==Some("json") && p.is_file() {
+        if matches!(p.extension().and_then(|v|v.to_str()),Some("json"|"toml")) && p.is_file() {
             result.push(Adapter::load(&p).with_context(||format!("Invalid adapter: {}",p.display()))?);
         }
     }
