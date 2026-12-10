@@ -21,3 +21,5 @@ Branch develop/protocol-audit adds same-origin legacy SSE, partial/paginated met
 Additional protocol follow-up: persistent per-session runner settings, durable bridge dispatch marker, JSON catalog extensions and real local protocol regression fixtures (legacy SSE roundtrip, blocked cross-origin SSE endpoint, bearer and Origin/Host policy). New tests are authored, not yet run. No additional CI was launched during the in-progress v0.1.0 workflow.
 
 Further static review added same-origin authenticated SSE, a bounded SSE reconnect policy, per-session JSON editor synchronization, and opt-in IP stop-on-mismatch while a local runner is executing. Added authenticated SSE fixture. Changes remain uncompiled on the follow-up branch.
+
+Added an explicit Codex CLI adapter using documented noninteractive JSONL and explicit thread resume. It consumes a reviewed local checkpoint, saves only thread identity/outcome, and does not retry failed agent turns or bypass provider limits. Fixture tests authored; actual Windows/CLI acceptance still required.

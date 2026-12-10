@@ -10,7 +10,7 @@ fn main(){
         let text=format!("{error:#}");
         eprintln!("{text}");
         let args:Vec<_>=std::env::args_os().skip(1).collect();
-        let smoke=args.iter().any(|a|a=="--smoke-gui"||a=="--self-check"||a=="--apply-update"||a=="--bridge");
+        let smoke=args.iter().any(|a|a=="--smoke-gui"||a=="--self-check"||a=="--apply-update"||a=="--bridge"||a=="--codex-runner");
         if let Ok(exe)=std::env::current_exe(){if let Some(dir)=exe.parent(){let path=dir.join("startup-error.txt");let safe=if text.starts_with("GUI failed:"){text.chars().take(2000).collect::<String>()}else{"Startup failed before GUI initialization. Check portable directory permissions, existing instance and configuration.".into()};let _=fs::write(path,safe);}}
         #[cfg(windows)]if !smoke{
             let message:Vec<u16>="TunnelDeck could not start. Check startup-error.txt beside the executable. Try --renderer glow if DirectX is unavailable.".encode_utf16().chain(Some(0)).collect();
@@ -28,6 +28,12 @@ fn run()->anyhow::Result<()> {
         Queue::open(&temp.path().join("relay.sqlite3"))?;
         #[cfg(windows)] {let vault=DpapiVault::new(temp.path().join("secrets"));vault.put("self-check",b"test")?;let value=vault.get("self-check")?;anyhow::ensure!(value.as_slice()==b"test","DPAPI roundtrip failed");}
         return Ok(());
+    }
+    if args.first().and_then(|s|s.to_str())==Some("--codex-runner"){
+        anyhow::ensure!(args.len()==3,"Use --codex-runner <absolute Codex executable> <session UUID or new>");
+        let mode=args[2].to_str().ok_or_else(||anyhow::anyhow!("Invalid session ID"))?;
+        let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        return rt.block_on(mcp_tunnel_deck::codex_adapter::run(Path::new(&args[1]),mode));
     }
     if args.first().and_then(|s|s.to_str())==Some("--bridge"){
         anyhow::ensure!(args.len()==2,"Use --bridge <absolute settings JSON path>");

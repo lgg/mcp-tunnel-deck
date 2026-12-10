@@ -20,3 +20,4 @@ pub mod handoff_backend;
 pub mod sessions;
 pub mod runner;
 pub mod bridge;
+pub mod codex_adapter;
