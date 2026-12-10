@@ -43,3 +43,7 @@ Source-only audit on develop/discovery-vault-audit: saved endpoints are prioriti
 ## v0.3.1 combined recovery candidate
 
 Run 48544166597 passed compilation, automated tests, GUI and actual update/resume fixture; rollback fixture timed out using corrupt executable bytes. No stable v0.3.1 was published. Follow-up fixes suppress Windows loader/error dialogs for update processes, reject malformed PE before replacement, add bounded child termination and phase diagnostics, test immediate-exit and hung valid Windows executables plus malformed PE rejection, and wait for legacy/new readiness handshake completion. Discovery/vault audit integrated into the same release candidate. All follow-up changes require the single final Windows gate; live desktop, actual external MCP handover and different-version update remain open.
+
+## Lifecycle follow-up
+
+Source-only audit of current release candidate found a queued IP result could be stamped when the controller received it, rather than when it was actually observed, and one tick reused authorization across sequential awaited port checks. Follow-up records both monotonic and wall-clock observation times, requires fresh authorization immediately before each launch, expires health readings across wall-clock sleep/adjustment, retains a bounded existing-workload grace period during explicit launch rechecks, and performs a fresh IP check before an explicitly requested doctor. Unit fixtures added. This follow-up is separate from the in-flight v0.3.1 gate and has not been compiled or run.

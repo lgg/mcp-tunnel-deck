@@ -1,6 +1,6 @@
 //! UI-independent runtime; network, discovery and downloads never block the UI thread.
 use crate::{config::{Config,LaunchMode},discovery,gate::{Gate,HttpsIpProvider},supervisor::{State,Supervisor},vault::{DpapiVault,SecretProvider},relay::{Job,Queue},relay_service::RelayRuntime,tunnel,updates,platform,event_log::{Event,EventLog}};
-use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::{Arc,Mutex},time::{Duration,Instant}};
+use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::{Arc,Mutex},time::{Duration,Instant,SystemTime}};
 use tokio::sync::mpsc;
 #[derive(Clone,Debug)]
 pub struct Entry{pub id:String,pub name:String,pub endpoint:String,pub mode:LaunchMode,pub state:State,pub desired:bool,pub pid:Option<u32>,pub reachable:Option<bool>,pub tunnel_ready:Option<bool>,pub provider:Option<crate::tunnel_provider::Kind>,pub detail:String,pub failures:u32}
@@ -16,11 +16,21 @@ pub struct Snapshot{
 }
 impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],startup_pending:false,config_revision:0,saved_config:None,docker_status:String::new(),docker_inventory:None,docker_probe:None,docker_probe_busy:false,docker_probe_error:String::new(),handoff_busy:false,handoff_result:None,handoff_error:String::new(),handoff_owner:String::new(),runner_active:None,runner_message:String::new()}}}
 pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),InspectProfile(String),DockerInventory,DockerProbe(String),Summarize(String,crate::handoff_backend::Settings,String),StartRunner(String,crate::runner::Settings),StopRunner,Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ResumeStartup(Option<Vec<String>>),DiscardUpdateIntent,ExportDiagnostics,Shutdown}
-#[derive(Clone,Copy,Debug)]struct Reading{ok:bool,at:Instant}
-impl Reading{fn now(ok:bool)->Self{Self{ok,at:Instant::now()}}fn fresh(self)->Option<bool>{(self.at.elapsed()<=Duration::from_secs(60)).then_some(self.ok)}}
+/// Both clocks must agree that a reading is recent. A sleep or backwards wall-clock change
+/// cannot extend a previously granted authorization.
+#[derive(Clone,Copy,Debug)]struct ObservedAt{monotonic:Instant,wall:SystemTime}
+impl ObservedAt{
+    fn now()->Self{Self{monotonic:Instant::now(),wall:SystemTime::now()}}
+    fn fresh(self,limit:Duration)->bool{self.monotonic.elapsed()<=limit&&self.wall.elapsed().is_ok_and(|age|age<=limit)}
+}
+#[derive(Clone,Copy,Debug)]struct Reading{ok:bool,at:ObservedAt}
+impl Reading{fn now(ok:bool)->Self{Self{ok,at:ObservedAt::now()}}fn fresh(self)->Option<bool>{self.at.fresh(Duration::from_secs(60)).then_some(self.ok)}}
+fn launch_gate(enabled:bool,gate:&Gate,at:Option<ObservedAt>)->Gate{
+    if !enabled{Gate::Disabled}else if at.is_some_and(|t|t.fresh(Duration::from_secs(4))){gate.clone()}else{Gate::Unavailable}
+}
 fn reading(map:&BTreeMap<String,Reading>,id:&str)->Option<bool>{map.get(id).copied().and_then(Reading::fresh)}
 enum ResultEvent{
-    Gate(Gate,u64,u64),Health(BTreeMap<String,Reading>,BTreeMap<String,Reading>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
+    Gate(Gate,ObservedAt,u64,u64),Health(BTreeMap<String,Reading>,BTreeMap<String,Reading>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
     Inspect(u64,anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<crate::recommended::DockerInventory>),DockerProbe(u64,anyhow::Result<crate::recommended::DockerProbe>),Summary(anyhow::Result<String>),Runner(u64,anyhow::Result<crate::runner::RunState>),Doctor(anyhow::Result<String>),
     ClientCheck(anyhow::Result<updates::Release>),Version(anyhow::Result<String>),
     ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<(String,PathBuf,String)>),
@@ -103,7 +113,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut tick=tokio::time::interval(Duration::from_secs(1));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let(mut health,mut tunnel_health)=(BTreeMap::new(),BTreeMap::new());
     let mut message=if defer_start{"Waiting for update verification or interruption acknowledgement".into()}else{String::new()};let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
-    let mut gate_time:Option<Instant>=None;let mut gate_pending=false;let mut gate_epoch=0_u64;let mut health_pending=false;let mut health_time:Option<Instant>=None;
+    let mut gate_time:Option<ObservedAt>=None;let mut running_gate_time:Option<ObservedAt>=None;let mut gate_pending=false;let mut gate_epoch=0_u64;let mut health_pending=false;let mut health_time:Option<Instant>=None;
     let mut generation=0_u64;
     let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
     let mut update=UpdateView::default();let mut staged:Option<(String,PathBuf,String)>=None;
@@ -128,7 +138,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::Apply(next))=>{
                         if !idle(&all,relay_desired,&relay)||update.busy||docker_probe_busy||runner_active.is_some(){message="Stop managed profiles and Relay before changing configuration".into();}
                         else{match save_config(&config,&next,&root){
-                            Ok(())=>{config=next;generation=generation.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
+                            Ok(())=>{config=next;generation=generation.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;running_gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
                             Err(e)=>message=format!("Configuration not saved: {e}"),
                         }}
                     }
@@ -175,7 +185,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         }
                     },
                     Some(Action::StopRunner)=>{if let Some(task)=runner_task.take(){task.abort();let _=task.await;}if let Some(id)=runner_active.take(){let _=crate::runner::mark_uncertain(&root,&id);}runner_epoch=runner_epoch.wrapping_add(1);runner_message="Runner stopped; verify uncertain work before restarting".into();},
-                    Some(Action::Doctor(id))=>{if !gate.permits_start(){message="IP guard blocks doctor subprocess".into();}else if let Some(s)=all.get(&id){let p=s.profile.clone();let tx=results_tx.clone();let root=root.clone();tokio::spawn(async move{let v=DpapiVault::new(root.join("secrets"));let _=tx.send(ResultEvent::Doctor(tunnel::doctor(&p,&v).await));});}}
+                    Some(Action::Doctor(id))=>{if let Some(s)=all.get(&id){let p=s.profile.clone();let tx=results_tx.clone();let root=root.clone();let policy=config.ip.clone();tokio::spawn(async move{let gate=policy.check(&HttpsIpProvider::new(policy.lookup_url.clone())).await;let result=if gate.permits_start(){let v=DpapiVault::new(root.join("secrets"));tunnel::doctor(&p,&v).await}else{Err(anyhow::anyhow!("IP guard blocks doctor subprocess"))};let _=tx.send(ResultEvent::Doctor(result));});}}
                     Some(Action::CheckClient)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::ClientCheck(updates::latest(updates::CLIENT_REPO,None).await));});}}
                     Some(Action::CheckClientVersion)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();let path=config.tunnel_client.binary(&portable);tokio::spawn(async move{let r=match path{Ok(p)=>tunnel::version(&p).await,Err(e)=>Err(e)};let _=tx.send(ResultEvent::Version(r));});}}
                     Some(Action::InstallClient)=>{
@@ -232,7 +242,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
             },
             result=results_rx.recv()=>{
                 match result{
-                    Some(ResultEvent::Gate(value,g,e)) if g==generation&&e==gate_epoch=>{gate=value;gate_time=Some(Instant::now());gate_pending=false;},
+                    Some(ResultEvent::Gate(value,at,g,e)) if g==generation&&e==gate_epoch=>{gate=value;gate_time=Some(at);running_gate_time=Some(at);gate_pending=false;},
                     Some(ResultEvent::Health(h,t,g)) if g==generation=>{health=h;tunnel_health=t;health_time=Some(Instant::now());health_pending=false;},
                     Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("Found {} MCP endpoints",found.len());},Err(e)=>message=e.to_string(),}},
                     Some(ResultEvent::Inspect(epoch,r)) if epoch==inspect_epoch=>match r{Ok(v)=>{message=if v.metadata_complete{"MCP handshake and metadata succeeded; tool execution not tested"}else{"MCP handshake succeeded; metadata incomplete or paginated"}.into();inspector=Some(v);},Err(e)=>{inspector=None;message=e.to_string();}},
@@ -244,7 +254,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(ResultEvent::ClientCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Official client release {}",v.tag_name);update.latest_client=Some(v);},Err(e)=>update.message=e.to_string()}},
                     Some(ResultEvent::Version(r))=>{update.busy=false;match r{Ok(v)=>update.version=v,Err(e)=>update.message=e.to_string()}},
                     Some(ResultEvent::ClientInstall(r))=>{update.busy=false;match r{
-                        Ok(tag)=>{let mut next=config.clone();next.tunnel_client.managed_version=tag.clone();match save_config(&config,&next,&root){Ok(())=>{config=next;generation=generation.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();health_pending=false;gate_pending=false;health_time=None;gate_time=None;update.version=tag;update.message="Managed client installed; previous versions retained".into();},Err(e)=>update.message=e.to_string()}},
+                        Ok(tag)=>{let mut next=config.clone();next.tunnel_client.managed_version=tag.clone();match save_config(&config,&next,&root){Ok(())=>{config=next;generation=generation.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();health_pending=false;gate_pending=false;health_time=None;gate_time=None;running_gate_time=None;gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};update.version=tag;update.message="Managed client installed; previous versions retained".into();},Err(e)=>update.message=e.to_string()}},
                         Err(e)=>update.message=e.to_string()
                     }},
                     Some(ResultEvent::AppCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Application release {}",v.tag_name);update.latest_app=Some(v);},Err(e)=>update.message=format!("Private release check failed: {e}")}},
@@ -256,27 +266,27 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                 let wants_work=relay_desired||relay.is_some()||all.values().any(|s|s.desired||s.pid().is_some());
                 if !config.ip.enabled{gate=Gate::Disabled;}
                 else if wants_work{
-                    if gate_time.map(|t|t.elapsed()>Duration::from_secs(8)).unwrap_or(false){gate=Gate::Unavailable;}
-                    if !gate_pending&&gate_time.map(|t|t.elapsed()>=Duration::from_secs(3)).unwrap_or(true){gate_pending=true;let policy=config.ip.clone();let tx=results_tx.clone();let g=generation;let e=gate_epoch;tokio::spawn(async move{let provider=HttpsIpProvider::new(policy.lookup_url.clone());let value=policy.check(&provider).await;let _=tx.send(ResultEvent::Gate(value,g,e));});}
-                }else{gate=Gate::Unavailable;gate_time=None;}
-                let fresh_gate=if config.ip.enabled&&gate_time.map(|t|t.elapsed()>Duration::from_secs(4)).unwrap_or(true){Gate::Unavailable}else{gate.clone()};
+                    if !running_gate_time.is_some_and(|t|t.fresh(Duration::from_secs(8))){gate=Gate::Unavailable;}
+                    if !gate_pending&&!gate_time.is_some_and(|t|t.fresh(Duration::from_secs(3))){gate_pending=true;let policy=config.ip.clone();let tx=results_tx.clone();let g=generation;let e=gate_epoch;tokio::spawn(async move{let provider=HttpsIpProvider::new(policy.lookup_url.clone());let value=policy.check(&provider).await;let _=tx.send(ResultEvent::Gate(value,ObservedAt::now(),g,e));});}
+                }else{gate=Gate::Unavailable;gate_time=None;running_gate_time=None;if gate_pending{gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}
+                let fresh_gate=launch_gate(config.ip.enabled,&gate,gate_time);
                 if let Some(r)=&relay{r.set_allowed(fresh_gate.permits_start());}
                 if relay.is_some()&&config.ip.stop_on_mismatch&&!gate.permits_start(){stop_relay(&mut relay).await;}
                 if relay.as_ref().map(|r|!r.alive()).unwrap_or(false){stop_relay(&mut relay).await;relay_desired=false;relay_error="Relay server or worker stopped unexpectedly".into();}
-                if relay_desired&&relay.is_none()&&fresh_gate.permits_start()&&!update.busy{
+                if relay_desired&&relay.is_none()&&launch_gate(config.ip.enabled,&gate,gate_time).permits_start()&&!update.busy{
                     match RelayRuntime::start(config.relay.clone(),&db_path,true).await{Ok(r)=>{relay=Some(r);relay_error.clear();},Err(e)=>{relay_desired=false;relay_error=format!("{e:#}");}}
                 }
                 if !health_pending&&health_time.map(|t|t.elapsed()>=Duration::from_secs(8)).unwrap_or(true){health_pending=true;let tx=results_tx.clone();let c=config.clone();let g=generation;let root=root.clone();tokio::spawn(async move{let(h,t)=health_batch(c,root).await;let _=tx.send(ResultEvent::Health(h,t,g));});}
                 for id in config.start_order().unwrap_or_default(){
                     let Some(s)=all.get(&id)else{continue;};
                     let ready=s.profile.depends_on.iter().all(|dep|all.get(dep).map(|d|{let owned_ready=d.profile.mode==LaunchMode::Observe||(d.desired&&d.pid().is_some()&&d.state==State::Running);owned_ready&&if d.profile.tunnel.is_some(){reading(&tunnel_health,dep)==Some(true)}else if d.profile.endpoint.is_empty(){d.state==State::Running}else{reading(&health,dep)==Some(true)}}).unwrap_or(false))&&(s.profile.tunnel.is_none()||reading(&health,&id)==Some(true));
-                    let check_conflict=s.desired&&s.pid().is_none()&&!s.profile.endpoint.is_empty()&&fresh_gate.permits_start()&&ready;
+                    let check_conflict=s.desired&&s.pid().is_none()&&!s.profile.endpoint.is_empty()&&launch_gate(config.ip.enabled,&gate,gate_time).permits_start()&&ready;
                     let collision_endpoint=s.profile.tunnel.as_ref().map(|t|t.health_url()).unwrap_or_else(||s.profile.endpoint.clone());
                     let conflict=if check_conflict{occupied(&collision_endpoint).await}else{false};
                     let s=all.get_mut(&id).expect("known supervisor");if conflict{s.block_conflict();continue;}
                     let reachable=if s.profile.tunnel.is_some(){reading(&tunnel_health,&id)}else{reading(&health,&id)};
-                    let launch_gate=if s.pid().is_none(){&fresh_gate}else{&gate};
-                    s.tick(launch_gate,ready,config.ip.stop_on_mismatch,reachable,&vault).await;
+                    let start_gate=if s.pid().is_none(){launch_gate(config.ip.enabled,&gate,gate_time)}else if config.ip.enabled&&!running_gate_time.is_some_and(|t|t.fresh(Duration::from_secs(8))){Gate::Unavailable}else{gate.clone()};
+                    s.tick(&start_gate,ready,config.ip.stop_on_mismatch,reachable,&vault).await;
                 }
             }
         }
@@ -291,4 +301,9 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 
 #[cfg(test)]mod dependency_stop_tests{use super::*;#[test]fn stop_cascades_in_reverse_order(){let mut c=Config::default();c.profiles[1].depends_on=vec!["browser-neo".into()];let mut leaf=c.profiles[0].clone();leaf.id="leaf".into();leaf.endpoint.clear();leaf.depends_on=vec!["mobile-mcp".into()];c.profiles.push(leaf);assert_eq!(dependent_stop_order("browser-neo",&c),vec!["leaf","mobile-mcp","browser-neo"]);assert_eq!(dependent_stop_order("leaf",&c),vec!["leaf"]);assert!(dependent_stop_order("unknown",&c).is_empty());}}
 
-#[cfg(test)]mod freshness_tests{use super::*;#[test]fn stale_ready_is_unknown(){let mut m=BTreeMap::new();m.insert("a".into(),Reading{ok:true,at:Instant::now()-Duration::from_secs(61)});assert_eq!(reading(&m,"a"),None);m.insert("a".into(),Reading::now(false));assert_eq!(reading(&m,"a"),Some(false));}}
+#[cfg(test)]mod freshness_tests{use super::*;#[test]fn stale_ready_is_unknown(){let mut m=BTreeMap::new();m.insert("a".into(),Reading{ok:true,at:ObservedAt{monotonic:Instant::now()-Duration::from_secs(61),wall:SystemTime::now()}});assert_eq!(reading(&m,"a"),None);m.insert("a".into(),Reading::now(false));assert_eq!(reading(&m,"a"),Some(false));}}
+
+#[cfg(test)]mod gate_freshness_tests{use super::*;
+ #[test]fn delayed_or_sleep_aged_observation_never_grants_start(){let g=Gate::Allowed("203.0.113.1".parse().unwrap());let sample=ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()-Duration::from_secs(10)};assert_eq!(launch_gate(true,&g,Some(sample)),Gate::Unavailable);assert_eq!(launch_gate(true,&g,None),Gate::Unavailable);assert_eq!(launch_gate(true,&g,Some(ObservedAt::now())),g);assert_eq!(launch_gate(false,&g,None),Gate::Disabled);}
+ #[test]fn backwards_clock_is_not_fresh(){let sample=ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()+Duration::from_secs(30)};assert!(!sample.fresh(Duration::from_secs(4)));assert!(!Reading{ok:true,at:sample}.fresh().is_some());}
+}
