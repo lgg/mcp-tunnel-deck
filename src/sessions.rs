@@ -66,6 +66,7 @@ impl RunnerReport{
   Ok(())
  }
  pub fn proposed_decision(&self,checkpoint:&Checkpoint)->Decision{
+  if self.retry_count>checkpoint.retry_limit{return Decision::Inspect;}
   let mut next=checkpoint.clone();next.outcome=self.outcome;next.retry_count=self.retry_count;next.decision()
  }
 }

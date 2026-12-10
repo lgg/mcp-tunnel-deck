@@ -18,7 +18,7 @@ impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disa
 pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),DockerInventory,DockerProbe(String),Summarize(String,crate::handoff_backend::Settings,String),Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ExportDiagnostics,Shutdown}
 enum ResultEvent{
     Gate(Gate,u64,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
-    Inspect(anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<crate::recommended::DockerInventory>),DockerProbe(anyhow::Result<crate::recommended::DockerProbe>),Summary(anyhow::Result<String>),Doctor(anyhow::Result<String>),
+    Inspect(anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<crate::recommended::DockerInventory>),DockerProbe(u64,anyhow::Result<crate::recommended::DockerProbe>),Summary(anyhow::Result<String>),Doctor(anyhow::Result<String>),
     ClientCheck(anyhow::Result<updates::Release>),Version(anyhow::Result<String>),
     ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<(PathBuf,String)>),
 }
@@ -83,7 +83,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut generation=0_u64;
     let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
     let mut update=UpdateView::default();let mut staged:Option<(PathBuf,String)>=None;
-    let mut found=vec![];let mut scanning=false;let mut inspector=None;let mut docker_status=String::new();let mut docker_pending=false;let mut docker_inventory=None;let mut docker_probe=None;let mut docker_probe_busy=false;let mut docker_probe_error=String::new();let mut handoff_busy=false;let mut handoff_result=None;let mut handoff_error=String::new();let mut handoff_owner=String::new();
+    let mut found=vec![];let mut scanning=false;let mut inspector=None;let mut docker_status=String::new();let mut docker_pending=false;let mut docker_inventory=None;let mut docker_probe=None;let mut docker_probe_busy=false;let mut docker_probe_error=String::new();let mut docker_probe_epoch=0_u64;let mut docker_probe_task:Option<tokio::task::JoinHandle<()>>=None;let mut handoff_busy=false;let mut handoff_result=None;let mut handoff_error=String::new();let mut handoff_owner=String::new();
     let mut events=EventLog::new(&portable.join("logs"));let mut previous_states=BTreeMap::new();
     loop{
         tokio::select!{biased;
@@ -93,15 +93,15 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::StartAll)=>{if !update.busy{let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}}
                     Some(Action::Stop(id))=>{if let Some(s)=all.get_mut(&id){s.stop().await;}},
                     Some(Action::Restart(id))=>{if !update.busy{if let Some(s)=all.get_mut(&id){s.stop().await;}request_with_dependencies(&id,&mut all);if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
-                    Some(Action::StopAll)=>{relay_desired=false;stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}},
-                    Some(Action::RestartAll)=>{if !update.busy{stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
+                    Some(Action::StopAll)=>{if let Some(task)=docker_probe_task.take(){task.abort();}docker_probe_epoch=docker_probe_epoch.wrapping_add(1);docker_probe_busy=false;relay_desired=false;stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}},
+                    Some(Action::RestartAll)=>{if !update.busy{if let Some(task)=docker_probe_task.take(){task.abort();}docker_probe_epoch=docker_probe_epoch.wrapping_add(1);docker_probe_busy=false;stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
                     Some(Action::RelayStart)=>{if config.relay_enabled&&!update.busy{relay_desired=true;relay_error.clear();if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
                     Some(Action::RelayStop)=>{relay_desired=false;stop_relay(&mut relay).await;},
                     Some(Action::RelayPause(value))=>{let result=if let Some(r)=&relay{r.pause(value)}else{Queue::open(&db_path).and_then(|q|q.set_paused(value))};if let Err(e)=result{relay_error=e.to_string();}},
                     Some(Action::RelayCancel(id))=>{let result=if let Some(r)=&relay{r.cancel(&id)}else{Queue::open(&db_path).and_then(|q|q.cancel(&id))};if let Err(e)=result{relay_error=e.to_string();}},
                     Some(Action::RelayResolve(id))=>{let result=if let Some(r)=&relay{r.resolve(&id)}else{Queue::open(&db_path).and_then(|q|q.resolve(&id))};if let Err(e)=result{relay_error=e.to_string();}},
                     Some(Action::Apply(next))=>{
-                        if !idle(&all,relay_desired,&relay)||update.busy{message="Stop managed profiles and Relay before changing configuration".into();}
+                        if !idle(&all,relay_desired,&relay)||update.busy||docker_probe_busy{message="Stop managed profiles and Relay before changing configuration".into();}
                         else{match save_config(&config,&next,&root){
                             Ok(())=>{config=next;generation=generation.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
                             Err(e)=>message=format!("Configuration not saved: {e}"),
@@ -112,10 +112,16 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::DockerInventory)=>{if !docker_pending{docker_pending=true;docker_inventory=None;docker_status="Checking Docker MCP profiles…".into();let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::DockerInventory(crate::recommended::docker_inventory().await));});}},
                     Some(Action::DockerProbe(id))=>{
                         let known=docker_inventory.as_ref().map(|v:&crate::recommended::DockerInventory|v.profiles.iter().any(|p|p.id==id)).unwrap_or(false);
-                        let fresh= !config.ip.enabled || (gate.permits_start()&&gate_time.map(|t|t.elapsed()<=Duration::from_secs(4)).unwrap_or(false));
                         if !known{docker_probe_error="Refresh Docker inventory and choose a known profile".into();}
-                        else if !fresh{docker_probe_error="IP guard requires a fresh allowed IP before starting Gateway".into();}
-                        else if !docker_probe_busy{docker_probe_busy=true;docker_probe=None;docker_probe_error.clear();let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::DockerProbe(crate::recommended::probe_docker_profile(&id).await));});}
+                        else if !docker_probe_busy&&!update.busy{
+                            docker_probe_busy=true;docker_probe=None;docker_probe_error.clear();docker_probe_epoch=docker_probe_epoch.wrapping_add(1);
+                            let epoch=docker_probe_epoch;let tx=results_tx.clone();let policy=config.ip.clone();
+                            docker_probe_task=Some(tokio::spawn(async move{
+                                let gate=policy.check(&HttpsIpProvider::new(policy.lookup_url.clone())).await;
+                                let result=if gate.permits_start(){crate::recommended::probe_docker_profile(&id).await}else{Err(anyhow::anyhow!("IP guard blocked the local Gateway probe"))};
+                                let _=tx.send(ResultEvent::DockerProbe(epoch,result));
+                            }));
+                        }
                     },
                     Some(Action::Summarize(owner,settings,input))=>{
                         if !handoff_busy{handoff_busy=true;handoff_owner=owner;handoff_result=None;handoff_error.clear();let tx=results_tx.clone();let root=root.clone();
@@ -134,7 +140,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::CheckClient)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::ClientCheck(updates::latest(updates::CLIENT_REPO,None).await));});}}
                     Some(Action::CheckClientVersion)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();let path=config.tunnel_client.binary(&portable);tokio::spawn(async move{let r=match path{Ok(p)=>tunnel::version(&p).await,Err(e)=>Err(e)};let _=tx.send(ResultEvent::Version(r));});}}
                     Some(Action::InstallClient)=>{
-                        if !update.busy&&idle(&all,relay_desired,&relay)&&config.tunnel_client.mode==tunnel::ClientMode::Managed{
+                        if !update.busy&&idle(&all,relay_desired,&relay)&&!docker_probe_busy&&config.tunnel_client.mode==tunnel::ClientMode::Managed{
                             if let Some(release)=update.latest_client.clone(){update.busy=true;let tx=results_tx.clone();let portable=portable.clone();tokio::spawn(async move{let result=updates::install_client(&portable,&release).await.map(|_|release.tag_name);let _=tx.send(ResultEvent::ClientInstall(result));});}
                         }else{update.message="Select managed client mode and stop all workloads before installation".into();}
                     }
@@ -147,14 +153,14 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         let _=tx.send(ResultEvent::AppStage(result));
                     });}}}
                     Some(Action::ApplyStaged)=>{
-                        if !update.busy&&idle(&all,relay_desired,&relay){if let Some((path,digest))=&staged{match crate::replace_app::spawn_helper(&portable,path,digest){Ok(())=>update.exit_for_update=true,Err(e)=>update.message=e.to_string()}}}
+                        if !update.busy&&idle(&all,relay_desired,&relay)&&!docker_probe_busy{if let Some((path,digest))=&staged{match crate::replace_app::spawn_helper(&portable,path,digest){Ok(())=>update.exit_for_update=true,Err(e)=>update.message=e.to_string()}}}
                         else{update.message="Stop all managed workloads before replacing the executable".into();}
                     }
                     Some(Action::ExportDiagnostics)=>{
                         let payload=serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"events":events.recent(),"profiles":all.values().map(|s|serde_json::json!({"id":s.profile.id,"state":format!("{:?}",s.state),"pid":s.pid(),"restart_count":s.failures})).collect::<Vec<_>>(),"relay_running":relay.is_some(),"ip_guard_enabled":config.ip.enabled});
                         let path=root.join("diagnostics.json");message=match serde_json::to_vec_pretty(&payload).map_err(anyhow::Error::from).and_then(|bytes|crate::config::atomic_write(&path,&bytes)){Ok(())=>format!("Redacted diagnostics saved: {}",path.display()),Err(e)=>e.to_string()};
                     }
-                    Some(Action::Shutdown)|None=>{stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}break;}
+                    Some(Action::Shutdown)|None=>{if let Some(task)=docker_probe_task.take(){task.abort();}docker_probe_epoch=docker_probe_epoch.wrapping_add(1);docker_probe_busy=false;stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}break;}
                 }
             },
             result=results_rx.recv()=>{
@@ -164,7 +170,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("Found {} MCP endpoints",found.len());},Err(e)=>message=e.to_string(),}},
                     Some(ResultEvent::Inspect(r))=>match r{Ok(v)=>{inspector=Some(v);message="MCP handshake succeeded; tool execution not tested".into();},Err(e)=>{inspector=None;message=e.to_string();}},
                     Some(ResultEvent::DockerInventory(r))=>{docker_pending=false;match r{Ok(v)=>{docker_status=format!("{} configured profile(s); runtime not verified",v.profiles.len());docker_inventory=Some(v);},Err(e)=>{docker_status=e.to_string();docker_inventory=None;}}},
-                    Some(ResultEvent::DockerProbe(r))=>{docker_probe_busy=false;match r{Ok(v)=>docker_probe=Some(v),Err(e)=>docker_probe_error=e.to_string()}},
+                    Some(ResultEvent::DockerProbe(epoch,r)) if epoch==docker_probe_epoch=>{docker_probe_busy=false;docker_probe_task=None;match r{Ok(v)=>docker_probe=Some(v),Err(e)=>docker_probe_error=e.to_string()}},
                     Some(ResultEvent::Summary(r))=>{handoff_busy=false;match r{Ok(v)=>handoff_result=Some(v),Err(e)=>handoff_error=e.to_string()}},
                     Some(ResultEvent::Doctor(r))=>message=r.unwrap_or_else(|e|format!("Doctor failed: {e}")),
                     Some(ResultEvent::ClientCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Official client release {}",v.tag_name);update.latest_client=Some(v);},Err(e)=>update.message=e.to_string()}},

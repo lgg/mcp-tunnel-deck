@@ -1,0 +1,13 @@
+# Session continuity and Docker validation (v0.2.0 candidate)
+
+## Sessions
+- Script is the default backend. Each session is stored under data/sessions/<32-character UUID>/checkpoint.json; the original single checkpoint remains in data/checkpoint.json. Save or explicitly discard unsaved changes before switching.
+- An external supported runner can atomically write runner-status.json in the same folder (legacy uses data/runner-status.json). Schema: { "schema":1,"session_id":"<session ID>","sequence":1,"timestamp":<UTC epoch seconds>,"outcome":"transient_failure","retry_count":0 }. Use the exact session ID shown in the UI. Reports expire after 300 seconds; mismatched and malformed reports are rejected. Reading a report is advisory, not a command, authorization or auto-dispatch. A quota state means waiting for capacity, and uncertainty means inspect first.
+- Optional handoff processing: local Ollama on 127.0.0.1:11434 (OpenAI-compatible endpoint), OpenAI Chat Completions, or DeepSeek Chat Completions. Enter a supported model identifier, and cloud provider API-key vault reference. Review the exact context before explicitly confirming each request. Cloud requests can incur charges. Never include secret or private data without authorization. The model receives no tools; output is an untrusted draft. No automatic retries or new browser chats. Provider keys stay in the local DPAPI vault. The script backend requires no key or network.
+
+## Docker
+- Inventory reads docker mcp profile list --format json and extracts only validated profile IDs, snapshot server names and server kinds. Presence in the profile is configuration evidence, not proof of running service or valid authentication. Raw configuration, secrets and endpoints are not displayed.
+- Explicitly confirm a local STDIO probe for a selected profile; Docker Gateway may launch containers, but no HTTP listener/tunnel is created by the app. IP guard checks fresh egress before launching. Only initialize and tools/list are requested (first page); the child is supervised and bounded by a timeout. No tool execution or claim of per-tool authorization. Stop All cancels the probe. Test with actual Docker Desktop before relying on it.
+
+## Still outstanding
+- Full autonomous runner orchestration, bounded retry execution and supported API/CLI session resume; current session reports and handoff drafts do not execute actions. Automatic rollover of ChatGPT sessions to bypass usage or tool limits is not implemented. Legacy SSE, generic STDIO-to-HTTP bridge, live provider and Docker tests remain open. Cross-platform export remains #12.

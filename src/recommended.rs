@@ -62,7 +62,7 @@ impl DockerInventory{
  }
  pub fn contains(&self,server:&str)->bool{self.profiles.iter().any(|p|p.servers.iter().any(|s|s.name.as_deref()==Some(server)))}
 }
-fn safe_identifier(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
+fn safe_identifier(s:&str)->bool{!s.is_empty()&&!s.starts_with('-')&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
 fn docker_binary()->Result<PathBuf>{
  use anyhow::Context;
  let path=std::env::var_os("PATH").context("PATH unavailable")?;

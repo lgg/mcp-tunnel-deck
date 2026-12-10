@@ -231,11 +231,11 @@ impl eframe::App for Deck {
                         let store=sessions::SessionStore::new(&self.root);
                         let mut load_id=None;let mut create=false;
                         ui.horizontal_wrapped(|ui|{
-                            if ui.button(catalog.get("session_new")).clicked(){create=true;}
+                            if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("session_new"))).clicked(){create=true;}
                             if ui.button(catalog.get("refresh")).clicked(){match store.list(){Ok(v)=>self.session_list=v,Err(e)=>self.message=e.to_string()}}
                         });
                         for (id,name) in &self.session_list{
-                            ui.horizontal_wrapped(|ui|{ui.label(name);if id==&self.session_id{ui.small(catalog.get("session_selected"));}else if ui.button(catalog.get("session_load")).clicked(){load_id=Some(id.clone());}});
+                            ui.horizontal_wrapped(|ui|{ui.label(name);if id==&self.session_id{ui.small(catalog.get("session_selected"));}else if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("session_load"))).clicked(){load_id=Some(id.clone());}});
                         }
                         if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.summary_preview=None;self.runner_report=None;}
                         else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.summary_preview=None;self.runner_report=None;},Err(e)=>self.message=e.to_string()}}
