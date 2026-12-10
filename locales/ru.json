@@ -154,5 +154,8 @@
   "session_saved": "Контрольная точка сохранена",
   "session_export": "Экспорт контекста",
   "download_windows": "Установщик Windows x64",
-  "docker_inventory": "Проверить Docker MCP Toolkit"
+  "docker_inventory": "Проверить Docker MCP Toolkit",
+  "docker_configured": "Docker Hub настроен в профиле; MCP-соединение не проверено",
+  "docker_not_detected": "Docker Hub не найден по имени в списке",
+  "unknown_server": "Имя сервера не определено"
 }

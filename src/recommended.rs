@@ -34,7 +34,36 @@ pub fn prerequisite_on_path(name:&str)->bool{
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn catalog_valid(){let c=bundled().unwrap();assert!(c.len()>=8);assert!(c.iter().any(|r|r.id=="docker-hub"&&r.endpoint.is_empty()));}#[test]fn rejects_paths(){assert!(!prerequisite_on_path("../bad"));}}
 
-pub async fn docker_inventory()->Result<String>{
+#[derive(Clone,Debug,Default)]
+pub struct DockerInventory{pub profiles:Vec<DockerProfile>}
+#[derive(Clone,Debug)]
+pub struct DockerProfile{pub id:String,pub servers:Vec<DockerServer>}
+#[derive(Clone,Debug)]
+pub struct DockerServer{pub name:Option<String>,pub kind:String}
+impl DockerInventory{
+ pub fn parse(bytes:&[u8])->Result<Self>{
+  let value:serde_json::Value=serde_json::from_slice(bytes).map_err(|_|anyhow::anyhow!("Unsupported Docker profile JSON"))?;
+  let items=value.as_array().or_else(||value.get("profiles").and_then(|v|v.as_array())).ok_or_else(||anyhow::anyhow!("Unknown Docker profile format"))?;
+  if items.len()>256{bail!("Too many Docker profiles");}
+  let mut profiles=Vec::new();let mut seen=BTreeSet::new();
+  for p in items{
+   let id=p.get("id").and_then(|v|v.as_str()).filter(|s|safe_identifier(s)).ok_or_else(||anyhow::anyhow!("Invalid Docker profile ID"))?.to_owned();
+   if !seen.insert(id.clone()){bail!("Duplicate Docker profile ID");}
+   let rows=p.get("servers").and_then(|v|v.as_array()).ok_or_else(||anyhow::anyhow!("Docker profile does not include server inventory"))?;
+   if rows.len()>512{bail!("Too many servers in profile");}
+   let servers=rows.iter().map(|s|{
+    let name=s.pointer("/snapshot/server/name").and_then(|v|v.as_str()).filter(|s|safe_identifier(s)).map(str::to_owned);
+    let kind=match s.get("type").and_then(|v|v.as_str()){Some("image")=>"image",Some("registry")=>"registry",Some("remote")=>"remote",_=>"unknown"}.to_owned();
+    DockerServer{name,kind}
+   }).collect();
+   profiles.push(DockerProfile{id,servers});
+  }
+  Ok(Self{profiles})
+ }
+ pub fn contains(&self,server:&str)->bool{self.profiles.iter().any(|p|p.servers.iter().any(|s|s.name.as_deref()==Some(server)))}
+}
+fn safe_identifier(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
+pub async fn docker_inventory()->Result<DockerInventory>{
  use tokio::io::AsyncReadExt;
  use anyhow::Context;
  let path=std::env::var_os("PATH").context("PATH unavailable")?;
@@ -48,8 +77,14 @@ pub async fn docker_inventory()->Result<String>{
   let mut bytes=Vec::new();out.read_to_end(&mut bytes).await?;if bytes.len()>256*1024{bail!("Docker profile inventory too large");}let status=child.wait().await?;Ok::<_,anyhow::Error>((status,bytes))
  }).await??;
  if !status.success(){bail!("Docker MCP Toolkit unavailable or profile list failed");}
- let value:serde_json::Value=serde_json::from_slice(&bytes).context("Unsupported Docker MCP profile output")?;
- // Never expose raw profile configuration: it may contain private settings.
- let count=value.as_array().map(|a|a.len()).or_else(||value.get("profiles").and_then(|v|v.as_array()).map(|a|a.len()));
- Ok(match count{Some(n)=>format!("Docker MCP Toolkit responds; {n} profile(s) reported. Verify the selected server and its MCP endpoint separately."),None=>"Docker MCP Toolkit responds; profile count unavailable. Verify selected server and endpoint separately.".into()})
+ // Retain only validated IDs, server names and kinds. Do not retain config, secrets, URLs or policy payload.
+ DockerInventory::parse(&bytes)
+}
+#[cfg(test)]mod docker_tests{
+ use super::*;
+ #[test]fn inventory_ignores_secret_fields(){
+  let input=br#"[{"id":"dev-tools","name":"Secret","secrets":{"token":"secret"},"servers":[{"type":"image","snapshot":{"server":{"name":"dockerhub"}},"config":{"key":"secret"}},{"type":"remote","endpoint":"https://private.example/?key=secret"}]}]"#;
+  let result=DockerInventory::parse(input).unwrap();assert!(result.contains("dockerhub"));assert_eq!(result.profiles[0].servers[1].name,None);assert!(!format!("{result:?}").contains("secret"));assert!(!format!("{result:?}").contains("private.example"));
+ }
+ #[test]fn malformed_is_not_empty_success(){assert!(DockerInventory::parse(br#"{"unexpected":[]}"#).is_err());assert!(DockerInventory::parse(br#"[{"id":"dev","servers":null}]"#).is_err());}
 }
