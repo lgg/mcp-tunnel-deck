@@ -159,7 +159,7 @@ impl eframe::App for Deck {
                         for (i,p) in self.config.profiles.iter_mut().enumerate(){
                             ui.push_id(i,|ui|{
                                 egui::CollapsingHeader::new(&p.name).id_salt("profile").show(ui,|ui|{
-                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);field(ui,catalog.get("endpoint"),&mut p.endpoint);
+                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);field(ui,catalog.get("endpoint"),&mut p.endpoint);field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
                                     egui::ComboBox::from_id_salt("mode").selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
                                         ui.label(catalog.get("health_port"));ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535));

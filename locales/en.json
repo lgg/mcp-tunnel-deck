@@ -189,5 +189,7 @@
   "runner_confirm": "I reviewed this executable and arguments, and authorize the bounded run.",
   "runner_start": "Save checkpoint and start runner",
   "runner_ack": "Acknowledge uncertain run after manual inspection",
-  "metadata_partial": "Metadata incomplete or paginated; handshake is not tool execution."
+  "metadata_partial": "Metadata incomplete or paginated; handshake is not tool execution.",
+  "probe_auth": "Bearer probe vault reference (optional)",
+  "inspect_saved": "Inspect saved profile"
 }

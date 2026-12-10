@@ -36,9 +36,13 @@ impl SseClient for LocalSse{
 pub enum TransportKind{Http,Sse}
 #[derive(Debug,Clone)]
 pub struct ServerInfo{pub name:String,pub version:String,pub protocol_version:String,pub capabilities:Value,pub tools:Vec<String>,pub resources:Vec<String>,pub prompts:Vec<String>,pub transport:TransportKind,pub metadata_complete:bool}
-pub async fn probe(input:&str)->Result<ServerInfo>{connect(input,false).await}
-pub async fn inspect(input:&str)->Result<ServerInfo>{connect(input,true).await}
-async fn connect(input:&str,metadata:bool)->Result<ServerInfo>{
+pub async fn probe(input:&str)->Result<ServerInfo>{connect(input,false,None).await}
+pub async fn inspect(input:&str)->Result<ServerInfo>{connect(input,true,None).await}
+pub async fn with_token(input:&str,metadata:bool,token:&str)->Result<ServerInfo>{
+ if token.is_empty()||token.len()>4096||!token.bytes().all(|b|b.is_ascii_graphic()){bail!("Invalid MCP bearer token");}
+ connect(input,metadata,Some(token)).await
+}
+async fn connect(input:&str,metadata:bool,token:Option<&str>)->Result<ServerInfo>{
     let origin=validate_endpoint(input)?;
     let kind=if origin.path().trim_end_matches('/').ends_with("/sse"){TransportKind::Sse}else{TransportKind::Http};
     tokio::time::timeout(Duration::from_secs(if metadata{8}else{3}),async{
@@ -46,10 +50,12 @@ async fn connect(input:&str,metadata:bool)->Result<ServerInfo>{
         let info=ClientInfo{protocol_version:Default::default(),capabilities:ClientCapabilities::default(),client_info:Implementation::from_build_env()};
         let client=match kind{
             TransportKind::Http=>{
-                let transport=StreamableHttpClientTransport::with_client(http,StreamableHttpClientTransportConfig::with_uri(input.to_owned()));
+                let mut config=StreamableHttpClientTransportConfig::with_uri(input.to_owned());if let Some(token)=token{config=config.auth_header(token);}
+                let transport=StreamableHttpClientTransport::with_client(http,config);
                 info.serve(transport).await.map_err(|_|anyhow::anyhow!("Streamable HTTP initialize failed; check endpoint, server and authorization"))?
             },
             TransportKind::Sse=>{
+                if token.is_some(){bail!("Bearer-authenticated legacy SSE is not supported; use Streamable HTTP");}
                 let transport=SseClientTransport::start_with_client(LocalSse{http,origin},SseClientConfig{sse_endpoint:input.into(),..Default::default()}).await.map_err(|_|anyhow::anyhow!("SSE endpoint connection failed"))?;
                 info.serve(transport).await.map_err(|_|anyhow::anyhow!("Legacy SSE initialize failed"))?
             }

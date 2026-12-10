@@ -14,6 +14,7 @@ pub struct Profile {
     pub tunnel: Option<crate::tunnel::Binding>,
     pub name: String,
     pub endpoint: String,
+    pub probe_auth_secret: String,
     pub mode: LaunchMode,
     pub executable: String,
     pub args: Vec<String>,
@@ -33,6 +34,7 @@ impl Profile {
         if self.name.trim().is_empty() { bail!("Profile name is empty"); }
         if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; }
         if !self.endpoint.is_empty() { crate::discovery::validate_endpoint(&self.endpoint)?; }
+        if !self.probe_auth_secret.is_empty(){if self.endpoint.is_empty()||self.probe_auth_secret.len()>100||!self.probe_auth_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Invalid MCP probe secret reference");}}
         match self.mode {
             LaunchMode::Direct if self.tunnel.is_none() && self.executable.trim().is_empty() => bail!("Executable is required"),
             LaunchMode::Cmd | LaunchMode::PowerShell if self.shell_command.trim().is_empty() => bail!("Shell command is required"),

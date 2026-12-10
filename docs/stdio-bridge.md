@@ -8,4 +8,4 @@ Example JSON (replace paths and the tool allowlist with actual values):
 {"executable":"C:\\Tools\\server.exe","args":[],"cwd":"C:\\Tools","port":9040,"allowed_tools":["example_read"],"token_secret_ref":"bridge-token","allow_unauthenticated_local":false}
 ```
 
-This is a new source implementation, not yet Windows-tested. The HTTP inspector does not yet support bearer-authenticated bridge endpoints; use a compatible MCP client configured with the token. Never expose an unrestricted shell/filesystem gateway by default.
+This is a new source implementation, not yet Windows-tested. Set the saved profile's Bearer probe vault reference to the same token reference for authenticated health checks and inspection. The tunnel client's own authentication/header configuration remains separate. Never expose an unrestricted shell/filesystem gateway by default.
