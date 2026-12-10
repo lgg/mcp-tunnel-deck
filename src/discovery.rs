@@ -91,19 +91,25 @@ pub async fn listeners()->Result<Vec<Listener>>{
 }
 #[cfg(not(windows))]
 pub async fn listeners()->Result<Vec<Listener>>{Ok(vec![])}
-pub async fn scan(explicit:Vec<String>)->Result<Vec<Found>>{
-    let mut candidates=std::collections::BTreeMap::new();
-    for url in explicit.into_iter().chain(["http://127.0.0.1:9010/mcp".into(),"http://127.0.0.1:9020/mcp".into(),"http://127.0.0.1:9030/mcp".into()]){
-        if validate_endpoint(&url).is_ok(){candidates.insert(url,(None,String::new()));}
+type Candidate=(String,(Option<u32>,String));
+/// Saved and known endpoints always precede opportunistic port candidates.
+fn candidates(explicit:Vec<String>,listeners:Vec<Listener>)->Vec<Candidate>{
+    let mut order=Vec::new();let mut map=std::collections::BTreeMap::new();
+    for url in explicit.into_iter().take(100).chain(["http://127.0.0.1:9010/mcp".into(),"http://127.0.0.1:9020/mcp".into(),"http://127.0.0.1:9030/mcp".into()]){
+        if let Ok(url)=validate_endpoint(&url){let url=url.to_string();if !map.contains_key(&url){order.push(url.clone());map.insert(url,(None,String::new()));}}
     }
-    let listeners=listeners().await?;
-    for l in listeners.into_iter().filter(|l|l.local_port>=1024).take(64){
+    for l in listeners.into_iter().filter(|l|l.local_port>=1024).take(128){
         let host=if matches!(l.local_address.as_str(),"::"|"::1"){"[::1]"}else{"127.0.0.1"};
-        for path in ["mcp","sse"]{let url=format!("http://{host}:{}/{path}",l.local_port);candidates.insert(url,(Some(l.owning_process),l.process_name.clone()));}
+        for path in ["mcp","sse"]{let url=format!("http://{host}:{}/{path}",l.local_port);if !map.contains_key(&url){if order.len()>=160{continue;}order.push(url.clone());}map.insert(url,(Some(l.owning_process),l.process_name.clone()));}
     }
+    order.into_iter().filter_map(|url|map.remove(&url).map(|meta|(url,meta))).collect()
+}
+pub async fn scan(explicit:Vec<String>)->Result<Vec<Found>>{
+    // A denied or unavailable Windows listener inventory must not hide known endpoints.
+    let candidates=candidates(explicit,listeners().await.unwrap_or_default());
     let limit=std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks=tokio::task::JoinSet::new();
-    for(endpoint,(pid,process))in candidates.into_iter().take(100){
+    for(endpoint,(pid,process))in candidates{
         let limit=limit.clone();tasks.spawn(async move{let _permit=limit.acquire_owned().await.ok()?;let info=probe(&endpoint).await.ok()?;Some(Found{endpoint,pid,process,info})});
     }
     let mut found=Vec::new();while let Some(result)=tasks.join_next().await{if let Ok(Some(item))=result{found.push(item);}}
@@ -150,3 +156,5 @@ mod protocol_integration_tests{
   local_task.abort();foreign_task.abort();
  }
 }
+
+#[cfg(test)]mod candidate_tests{use super::*;#[test]fn known_endpoints_survive_busy_listener_inventory(){let list=(1024..1152).map(|port|Listener{local_address:"127.0.0.1".into(),local_port:port,owning_process:1,process_name:"fixture".into()}).collect();let candidates=candidates(vec!["http://127.0.0.1:65500/custom".into()],list);assert_eq!(candidates[0].0,"http://127.0.0.1:65500/custom");assert!(candidates.iter().any(|c|c.0=="http://127.0.0.1:9020/mcp"));assert!(candidates.len()<=160);}}

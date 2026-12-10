@@ -78,7 +78,7 @@ pub fn inventory(directory:&Path)->Result<Vec<ImportedProfile>>{
     let mut out=Vec::new();if !directory.exists(){return Ok(out);}
     for entry in std::fs::read_dir(directory)?{
         let path=entry?.path();
-        if !matches!(path.extension().and_then(|x|x.to_str()),Some("yaml"|"yml"))||!path.is_file()||std::fs::metadata(&path)?.len()>1024*1024{continue;}
+        if !matches!(path.extension().and_then(|x|x.to_str()),Some("yaml"|"yml"))||!crate::sessions::plain_file(&path)||std::fs::metadata(&path)?.len()>1024*1024{continue;}
         let Some(name)=path.file_stem().and_then(|s|s.to_str()).map(str::to_owned)else{continue;};
         if !valid_profile_name(&name){continue;}
         let raw=std::fs::read(&path)?;
@@ -97,6 +97,28 @@ impl ImportedProfile{
         let profile=Profile{id:format!("tunnel-{}",self.name),name:self.name.clone(),endpoint,mode:LaunchMode::Observe,tunnel:Some(Binding{profile_file:Some(self.path.clone()),health_port:port,..Binding::default()}),restart:true,..Profile::default()};
         profile.validate()?;Ok(profile)
     }
+}
+pub fn add_observed(config:&mut crate::config::Config,imported:&ImportedProfile)->Result<bool>{
+ let mut p=imported.observed()?;
+ let path=imported.path.canonicalize()?;
+ if config.profiles.iter().any(|v|v.tunnel.as_ref().and_then(|b|b.profile_file.as_ref()).and_then(|p|p.canonicalize().ok()).as_ref()==Some(&path)){return Ok(false);}
+ // Existing local MCP profiles can supply a saved bearer-probe reference and readiness dependency.
+ if let Some(local)=config.profiles.iter().find(|v|v.tunnel.is_none()&&v.endpoint==p.endpoint){
+  p.probe_auth_secret=local.probe_auth_secret.clone();p.depends_on=vec![local.id.clone()];
+ }
+ if config.profiles.iter().any(|v|v.id==p.id){p.id=format!("tunnel-{}",uuid::Uuid::new_v4().simple());}
+ let mut next=config.clone();next.profiles.push(p);next.validate()?;*config=next;Ok(true)
+}
+pub fn new_binding(config:&crate::config::Config,local_id:Option<&str>)->Result<Profile>{
+ let mut used=std::collections::BTreeSet::new();
+ used.insert(config.relay.port);
+ for p in &config.profiles{
+  if let Some(t)=&p.tunnel{used.insert(t.health_port);}
+  if !p.endpoint.is_empty(){if let Ok(u)=crate::discovery::validate_endpoint(&p.endpoint){if let Some(port)=u.port_or_known_default(){used.insert(port);}}}
+ }
+ let health_port=(8080..=65535).find(|port|!used.contains(port)).context("No unused configured health port")?;
+ let local=local_id.map(|id|config.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&!p.endpoint.is_empty()).context("Choose a local MCP profile")).transpose()?;
+ Ok(Profile{id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:local.map(|p|format!("{} tunnel",p.name)).unwrap_or_else(||"Tunnel".into()),endpoint:local.map(|p|p.endpoint.clone()).unwrap_or_else(||"http://127.0.0.1:9010/mcp".into()),probe_auth_secret:local.map(|p|p.probe_auth_secret.clone()).unwrap_or_default(),depends_on:local.map(|p|vec![p.id.clone()]).unwrap_or_default(),mode:LaunchMode::Observe,tunnel:Some(Binding{health_port,..Default::default()}),restart:true,..Default::default()})
 }
 pub fn valid_profile_name(s:&str)->bool{!s.is_empty()&&s.len()<=65&&s.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'||c==b'_')}
 pub fn default_inventory()->Result<Vec<ImportedProfile>>{let Some(root)=std::env::var_os("APPDATA")else{return Ok(vec![]);};inventory(&PathBuf::from(root).join("tunnel-client"))}
@@ -154,4 +176,17 @@ pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
         let d=tempfile::tempdir().unwrap();let path=d.path().join("mobile-mcp.yaml");let body="health:\n  listen_addr: '127.0.0.1:8081'\nmcp:\n  server_urls:\n  - channel: main\n    url: 'http://127.0.0.1:9020/mcp'\n";
         std::fs::write(&path,body).unwrap();let profiles=inventory(d.path()).unwrap();assert_eq!(profiles[0].observed().unwrap().tunnel.unwrap().health_port,8081);assert_eq!(std::fs::read_to_string(path).unwrap(),body);
     }
+}
+
+#[cfg(test)]mod migration_tests{
+ use super::*;
+ #[test]fn new_tunnel_uses_free_configured_port_and_local_dependency(){
+  let mut c=crate::config::Config::default();c.profiles[0].endpoint="http://127.0.0.1:8080/mcp".into();c.profiles[0].probe_auth_secret="neo-auth".into();
+  let p=new_binding(&c,Some("browser-neo")).unwrap();assert_ne!(p.tunnel.as_ref().unwrap().health_port,8080);assert_eq!(p.depends_on,vec!["browser-neo"]);assert_eq!(p.probe_auth_secret,"neo-auth");assert_eq!(p.mode,LaunchMode::Observe);c.profiles.push(p);assert!(c.validate().is_ok());
+ }
+ #[test]fn imports_preserve_existing_profiles_and_do_not_launch(){
+  let d=tempfile::tempdir().unwrap();let path=d.path().join("neo.yaml");std::fs::write(&path,"health:\n  listen_addr: 127.0.0.1:8080\nmcp:\n  server_url: http://127.0.0.1:9010/mcp\n").unwrap();
+  let imported=inventory(d.path()).unwrap().remove(0);let mut c=crate::config::Config::default();assert!(add_observed(&mut c,&imported).unwrap());assert!(!add_observed(&mut c,&imported).unwrap());assert_eq!(c.profiles.len(),3);assert_eq!(c.profiles[2].mode,LaunchMode::Observe);assert_eq!(c.profiles[2].depends_on,vec!["browser-neo"]);
+  let bad=ImportedProfile{name:"other".into(),path:d.path().join("other.yaml"),health_address:Some("127.0.0.1:8080".into()),endpoint:Some("http://127.0.0.1:9020/mcp".into())};std::fs::write(&bad.path,"fixture").unwrap();assert!(add_observed(&mut c,&bad).is_err());assert_eq!(c.profiles.len(),3);
+ }
 }

@@ -7,11 +7,13 @@ use zeroize::Zeroizing;
 mod ui_design;
 
 fn main(){
+    let headless=std::env::args_os().skip(1).any(|a|matches!(a.to_str(),Some("--smoke-gui"|"--self-check"|"--apply-update"|"--post-update"|"--bridge"|"--codex-runner")));
+    if headless{replace_app::suppress_error_dialogs();}
     if let Err(error)=run(){
         let text=format!("{error:#}");
         eprintln!("{text}");
         let args:Vec<_>=std::env::args_os().skip(1).collect();
-        let smoke=args.iter().any(|a|a=="--smoke-gui"||a=="--self-check"||a=="--apply-update"||a=="--bridge"||a=="--codex-runner");
+        let smoke=args.iter().any(|a|a=="--smoke-gui"||a=="--self-check"||a=="--apply-update"||a=="--post-update"||a=="--bridge"||a=="--codex-runner");
         if let Ok(exe)=std::env::current_exe(){if let Some(dir)=exe.parent(){let path=dir.join("startup-error.txt");let safe=if text.starts_with("GUI failed:"){text.chars().take(2000).collect::<String>()}else{"Startup failed before GUI initialization. Check portable directory permissions, existing instance and configuration.".into()};let _=fs::write(path,safe);}}
         #[cfg(windows)]if !smoke{
             let message:Vec<u16>="TunnelDeck could not start. Check startup-error.txt beside the executable. Try --renderer glow if DirectX is unavailable.".encode_utf16().chain(Some(0)).collect();
@@ -24,6 +26,7 @@ fn main(){
 fn run()->anyhow::Result<()> {
     let args:Vec<_>=std::env::args_os().skip(1).collect();
     if args.first().and_then(|s|s.to_str())==Some("--self-check"){
+        if let Some(tag)=args.get(1){anyhow::ensure!(tag==concat!("v",env!("CARGO_PKG_VERSION")),"Staged binary version does not match release");}
         Config::default().validate()?;
         let temp=tempfile::tempdir()?;
         Queue::open(&temp.path().join("relay.sqlite3"))?;
@@ -45,10 +48,13 @@ fn run()->anyhow::Result<()> {
         return rt.block_on(mcp_tunnel_deck::bridge::run(settings,&portable.join("data/secrets")));
     }
     if args.first().and_then(|s|s.to_str())==Some("--apply-update"){
-        anyhow::ensure!(args.len()==4,"Invalid update arguments");
-        return replace_app::apply(Path::new(&args[1]),Path::new(&args[2]),args[3].to_str().ok_or_else(||anyhow::anyhow!("Invalid digest"))?);
+        anyhow::ensure!(args.len()==5,"Invalid update arguments");
+        return replace_app::apply(Path::new(&args[1]),Path::new(&args[2]),args[3].to_str().ok_or_else(||anyhow::anyhow!("Invalid digest"))?,args[4].to_str().ok_or_else(||anyhow::anyhow!("Invalid update nonce"))?);
     }
     let post_update=if args.first().and_then(|s|s.to_str())==Some("--post-update"){args.get(1).and_then(|s|s.to_str()).map(str::to_owned)}else{None};
+    if args.first().and_then(|s|s.to_str())==Some("--post-update"){anyhow::ensure!(post_update.as_deref().is_some_and(mcp_tunnel_deck::update_resume::valid_nonce),"Invalid post-update nonce");}
+    let require_intent=args.iter().any(|a|a=="--resume-intent");
+    anyhow::ensure!(!require_intent||post_update.is_some(),"Resume intent requires a post-update launch");
     let autostart=args.first().and_then(|s|s.to_str())==Some("--autostart");
     let smoke=args.iter().any(|a|a=="--smoke-gui");
     let renderer=args.windows(2).find(|a|a[0]=="--renderer").and_then(|a|a[1].to_str()).unwrap_or("wgpu").parse::<eframe::Renderer>().map_err(anyhow::Error::msg)?;
@@ -57,16 +63,19 @@ fn run()->anyhow::Result<()> {
     fs::create_dir_all(&root)?;
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("instance.lock"))?;
     if fs2::FileExt::try_lock_exclusive(&lock).is_err(){anyhow::bail!("TunnelDeck is already running");}
+    if post_update.is_none()&&replace_app::helper_active(&root){anyhow::bail!("An update helper is still active; do not start a second instance");}
     replace_app::cleanup_helpers(&root);
     let config=Config::load(&root.join("config.json"))?;
+    if require_intent{let nonce=post_update.as_deref().ok_or_else(||anyhow::anyhow!("Missing update nonce"))?;anyhow::ensure!(replace_app::helper_active(&root)&&mcp_tunnel_deck::update_resume::Plan::read(&root,&config,nonce)?.is_some(),"Approved update transaction is not active");}
     if smoke{anyhow::ensure!(!config.relay_enabled&&!config.profiles.iter().any(|p|p.auto_start),"Smoke requires no managed autostart");}
     if !root.join("config.json").exists(){config.save(&root.join("config.json"))?;}
-    let controller=Controller::launch(config.clone(),root.clone())?;
+    let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
+    let controller=Controller::launch(config.clone(),root.clone(),post_update.is_some()||interrupted)?;
     let bounds=fs::read(root.join("window.json")).ok().and_then(|b|serde_json::from_slice::<[f32;4]>(&b).ok()).filter(|v|v.iter().all(|n|n.is_finite())&&v[2]>=640.&&v[3]>=460.&&v[2]<5000.&&v[3]<5000.);
     let mut viewport=egui::ViewportBuilder::default().with_inner_size([1120.,760.]).with_min_inner_size([640.,460.]).with_icon(egui::IconData{rgba:ui_design::icon_rgba(0),width:32,height:32});
     if let Some(v)=bounds{viewport=viewport.with_inner_size([v[2],v[3]]).with_position([v[0],v[1]]);}
     let options=eframe::NativeOptions{viewport,renderer,..Default::default()};
-    eframe::run_native("TunnelDeck",options,Box::new(move|cc|Ok(Box::new(Deck::new(config,controller,root,portable,lock,&cc.egui_ctx,autostart,post_update,smoke))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
+    eframe::run_native("TunnelDeck",options,Box::new(move|cc|Ok(Box::new(Deck::new(config,controller,root,portable,lock,&cc.egui_ctx,autostart,post_update,require_intent,smoke))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
     Ok(())
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -74,25 +83,27 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,compact:bool,tray_panel:bool,tray_anchor:Option<egui::Pos2>,tray_focused:bool,tray_signal:Arc<std::sync::Mutex<Option<TrayRequest>>>,tray_state:u8,tray_counts:Option<ui_design::Counts>,widget_position:Option<egui::Pos2>,widget_last_saved:Option<[f32;2]>,widget_seed:Option<egui::Pos2>, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,post_update_frames:u8,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,post_update_started:std::time::Instant,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
     #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
 }
 impl Deck {
-    fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File,ctx:&egui::Context,autostart:bool,post_update:Option<String>,smoke:bool)->Self {
+    fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File,ctx:&egui::Context,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool)->Self {
         let locale=if config.locale=="system"{system_locale()}else{config.locale.clone()};
-        let catalog=Catalog::load(&locale,&portable.join("locales")).unwrap_or_else(|_|Catalog::load("en",std::path::Path::new(".")).expect("embedded English"));
+        let catalog=Catalog::load_portable(&locale,&portable,&root).unwrap_or_else(|_|Catalog::builtin("en").expect("embedded English"));
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         let exit=Arc::new(AtomicBool::new(false));let tray_signal=Arc::new(std::sync::Mutex::new(None));
         let widget_position=fs::read(root.join("widget-position.json")).ok().and_then(|b|serde_json::from_slice::<[f32;2]>(&b).ok()).filter(|p|p.iter().all(|n|n.is_finite()&&n.abs()<100000.)).map(|p|egui::pos2(p[0],p[1]));
         #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog,tray_signal.clone()).ok();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,tray_counts:None,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,post_update_frames:0,smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,tray_counts:None,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
     fn save(&mut self){
+        let blocked=self.controller.snapshot.lock().map(|s|s.startup_pending||s.updates.busy||s.updates.exit_for_update).unwrap_or(true);
+        if blocked{self.message=self.catalog.get("save_blocked").into();return;}
         match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input).and_then(|ips|{self.config.ip.allowed=ips;self.config.validate()}) {
-            Ok(())=>{let _=self.controller.tx.send(Action::Apply(self.config.clone()));let locale=if self.config.locale=="system"{system_locale()}else{self.config.locale.clone()};if let Ok(c)=Catalog::load(&locale,&self.portable.join("locales")){self.catalog=c;}self.message.clear();}
+            Ok(())=>{match self.controller.tx.send(Action::Apply(self.config.clone())){Ok(())=>self.message=self.catalog.get("save_requested").into(),Err(_)=>self.message=self.catalog.get("controller_unavailable").into()}}
             Err(e)=>self.message=e.to_string()
         }
     }
@@ -102,7 +113,7 @@ impl eframe::App for Deck {
     fn clear_color(&self,_:&egui::Visuals)->[f32;4]{[0.,0.,0.,0.]}
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         let snapshot=self.controller.snapshot.lock().map(|s|s.clone()).unwrap_or_default();
-        if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");}}
+        if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");let locale=if c.locale=="system"{system_locale()}else{c.locale.clone()};match Catalog::load_portable(&locale,&self.portable,&self.root){Ok(catalog)=>{self.catalog=catalog;self.message.clear();},Err(e)=>self.message=e.to_string()}}}
         if snapshot.updates.exit_for_update{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
         if self.hide_first{self.hide_first=false;if self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}
         if ctx.input(|i|i.key_pressed(egui::Key::Escape))&&self.tray_panel{self.tray_panel=false;}
@@ -119,6 +130,10 @@ impl eframe::App for Deck {
         if self.smoke_frames.is_some(){self.page=Page::Settings;self.compact=true;self.tray_panel=true;}
         let mut save=false;let mut valid_json=true;
         let catalog=&self.catalog;
+        let draft_dirty=snapshot.saved_config.as_ref().is_some_and(|saved|{
+            let mut draft=self.config.clone();match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input){Ok(ips)=>draft.ip.allowed=ips,Err(_)=>return true};serde_json::to_value(&draft).ok()!=serde_json::to_value(saved).ok()
+        });
+        let mut discard_draft=false;
         egui::TopBottomPanel::top("top").show(ctx,|ui|{
             ui.add_space(5.);
             ui.horizontal(|ui|{
@@ -126,7 +141,7 @@ impl eframe::App for Deck {
                 ui.small(concat!("v",env!("CARGO_PKG_VERSION")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     if ui.button(catalog.get(if self.compact{"full_view"}else{"show_widget"})).clicked(){
-                        self.compact=true;self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));
+                        self.compact=!self.compact;if self.compact{self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));}else{self.widget_seed=None;}
                     }
                 });
             });ui.add_space(5.);
@@ -167,10 +182,16 @@ impl eframe::App for Deck {
                     }
                     Page::Profiles=>{
                         ui.heading(catalog.get("profiles"));ui.small(catalog.get("apply_hint"));
-                        let mut remove=None;
+                        if draft_dirty{ui.horizontal_wrapped(|ui|{ui.small(catalog.get("unsaved_changes"));if ui.button(catalog.get("discard_draft")).clicked(){discard_draft=true;}});}
+                        ui.horizontal_wrapped(|ui|{if ui.add_sized([144.,36.],egui::Button::new(catalog.get("save"))).clicked(){save=true;}if ui.button(catalog.get("import_openai")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}});
+                        let mut remove=None;let mut add_for=None;
                         for (i,p) in self.config.profiles.iter_mut().enumerate(){
-                            ui.push_id(i,|ui|{
-                                egui::CollapsingHeader::new(&p.name).id_salt("profile").show(ui,|ui|{
+                            ui.push_id((i,p.id.clone()),|ui|{
+                                let heading=p.name.clone();let kind=p.tunnel.as_ref().map(|t|t.provider.label()).unwrap_or("MCP");
+                                ui_design::section(ui,&heading,kind,|ui|{
+                                if !p.endpoint.is_empty(){ui.label(egui::RichText::new(&p.endpoint).size(12.).monospace());}
+                                ui.small(catalog.get(mode_key(&p.mode)));
+                                egui::CollapsingHeader::new(catalog.get("edit_profile")).id_salt("profile").show(ui,|ui|{
                                     field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);if field(ui,catalog.get("endpoint"),&mut p.endpoint){if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
                                     egui::ComboBox::from_id_salt("mode").selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
@@ -190,7 +211,7 @@ impl eframe::App for Deck {
                                             if field(ui,catalog.get("profile_file"),&mut file){t.profile_file=if file.is_empty(){None}else{Some(PathBuf::from(file))};t.external_route_ack=false;}
                                         }
                                         if t.provider==Kind::OpenAi{
-                                            if p.mode==LaunchMode::Direct{field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
+                                            if p.mode==LaunchMode::Direct{ui.small(catalog.get("handover_hint"));field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
                                         }else{
                                             ui.small(catalog.get("provider_external_hint"));
                                             if t.provider==Kind::Ngrok{if field(ui,catalog.get("provider_name"),&mut t.provider_name){t.external_route_ack=false;}}
@@ -203,6 +224,7 @@ impl eframe::App for Deck {
                                         }
                                     }else{
                                         if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);valid_json &= json_field(ui,catalog.get("args"),&mut p.args);}
+                                        if !p.endpoint.is_empty()&&ui.button(catalog.get("add_tunnel_for_mcp")).clicked(){add_for=Some(p.id.clone());}
                                         if !p.endpoint.is_empty()&&ui.button(catalog.get("gemini_export")).clicked(){match mcp_tunnel_deck::tunnel_provider::gemini_config(p){Ok(s)=>{ctx.copy_text(s);self.message=catalog.get("gemini_copied").into();},Err(e)=>self.message=e.to_string()}}
                                         ui.hyperlink_to("Gemini CLI MCP","https://geminicli.com/docs/tools/mcp-server/");
                                     }
@@ -217,25 +239,34 @@ impl eframe::App for Deck {
                                     if p.mode==LaunchMode::Direct{if let Some(t)=&mut p.tunnel{if !t.provider.is_default(){ui.checkbox(&mut t.external_route_ack,catalog.get("provider_ack"));}}}
                                     if ui.button(catalog.get("remove")).clicked(){remove=Some(i);}
                                 });
+                                });
                             });
                         }
                         if let Some(i)=remove{self.config.profiles.remove(i);}
+                        if let Some(id)=add_for{match tunnel::new_binding(&self.config,Some(&id)){Ok(p)=>self.config.profiles.push(p),Err(e)=>self.message=e.to_string()}}
                         if ui.button(catalog.get("add")).clicked(){self.config.profiles.push(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Profile::default()});}
-                        if ui.button(catalog.get("add_tunnel")).clicked(){let used:Vec<_>=self.config.profiles.iter().filter_map(|p|p.tunnel.as_ref().map(|t|t.health_port)).collect();if let Some(port)=(8080..=65535).find(|port|!used.contains(port)){self.config.profiles.push(Profile{id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:"Tunnel".into(),endpoint:"http://127.0.0.1:9010/mcp".into(),tunnel:Some(tunnel::Binding{health_port:port,..Default::default()}),restart:true,..Default::default()});}}
-                        if ui.button(catalog.get("import_openai")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}
-                        for imported in &self.imports{ui.horizontal(|ui|{ui.label(&imported.name);if ui.button(catalog.get("add")).clicked(){match imported.observed(){Ok(p) if !self.config.profiles.iter().any(|v|v.id==p.id)=>self.config.profiles.push(p),Ok(_)=>{},Err(e)=>self.message=e.to_string()}}});}
+                        if ui.button(catalog.get("add_tunnel")).clicked(){match tunnel::new_binding(&self.config,None){Ok(p)=>self.config.profiles.push(p),Err(e)=>self.message=e.to_string()}}
+                        if !self.imports.is_empty(){
+                            ui.small(catalog.get("import_observe_hint"));
+                            if ui.button(catalog.get("import_all_observe")).clicked(){let mut n=0;let mut failures=0;for item in &self.imports{match tunnel::add_observed(&mut self.config,item){Ok(true)=>n+=1,Ok(false)=>{},Err(_)=>failures+=1}}self.message=format!("{}: {n} · {}: {failures}",catalog.get("import_added"),catalog.get("import_skipped"));}
+                        }
+                        for (index,imported) in self.imports.iter().enumerate(){ui.push_id(("import",index),|ui|{ui_design::section(ui,&imported.name,"",|ui|{
+                            ui.small(imported.endpoint.as_deref().unwrap_or("—"));ui.small(imported.health_address.as_deref().unwrap_or("—"));
+                            if ui.button(catalog.get("import_observe")).clicked(){match tunnel::add_observed(&mut self.config,imported){Ok(true)=>self.message=catalog.get("import_added").into(),Ok(false)=>self.message=catalog.get("import_exists").into(),Err(e)=>self.message=e.to_string()}}
+                        });});}
                         ui.separator();
-                        if let Ok(adapters)=adapter::load_directory(&self.portable.join("adapters")){
+                        if let Ok(adapters)=adapter::portable_adapters(&self.portable,&self.root){
                             for a in adapters{if !self.config.profiles.iter().any(|p|p.id==a.id){ui.horizontal(|ui|{if ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.profile(){self.config.profiles.push(p);}}if !a.setup_hint.is_empty(){ui.small(&a.setup_hint);}});}}
                         }
                         if ui.button(catalog.get("save")).clicked(){save=true;}
                     }
                     Page::Settings=>{
                         ui.heading(catalog.get("settings"));ui.small(catalog.get("settings_intro"));
+                        if draft_dirty{ui.horizontal_wrapped(|ui|{ui.small(catalog.get("unsaved_changes"));if ui.button(catalog.get("discard_draft")).clicked(){discard_draft=true;}});}
                         ui_design::section(ui,catalog.get("appearance"),catalog.get("appearance_hint"),|ui|{
                             ui.horizontal_wrapped(|ui|{ui.label(catalog.get("theme"));ui.selectable_value(&mut self.config.dark,true,catalog.get("dark_theme"));ui.selectable_value(&mut self.config.dark,false,catalog.get("light_theme"));});
                             ui.label(catalog.get("language"));
-                            egui::ComboBox::from_id_salt("language").width(ui.available_width().min(320.)).selected_text(&self.config.locale).show_ui(ui,|ui|{for code in i18n::available(&self.portable.join("locales")){ui.selectable_value(&mut self.config.locale,code.clone(),code);}});
+                            egui::ComboBox::from_id_salt("language").width(ui.available_width().min(320.)).selected_text(&self.config.locale).show_ui(ui,|ui|{for code in i18n::available_portable(&self.portable,&self.root){ui.selectable_value(&mut self.config.locale,code.clone(),code);}});
                         });
                         ui_design::section(ui,catalog.get("windows_behavior"),"",|ui|{
                             ui.checkbox(&mut self.config.start_with_windows,catalog.get("windows_start"));
@@ -434,11 +465,11 @@ impl eframe::App for Deck {
                     Page::Discovery=>{
                         ui.heading(catalog.get("discovery"));if ui.add_enabled(!snapshot.scanning,egui::Button::new(catalog.get("scan"))).clicked(){let _=self.controller.tx.send(Action::Scan);}
                         if snapshot.scanning{ui.spinner();}
-                        for found in &snapshot.found{ui.separator();ui.strong(&found.info.name);ui.small(format!("{} · {} · {}",found.endpoint,found.info.version,found.process));ui.horizontal(|ui|{
+                        for found in &snapshot.found{ui.separator();ui.strong(&found.info.name);ui.small(format!("{} · {} · {}{}",found.endpoint,found.info.version,found.process,found.pid.map(|pid|format!(" · PID {pid}")).unwrap_or_default()));ui.horizontal(|ui|{
                             if ui.button(catalog.get("inspect")).clicked(){let _=self.controller.tx.send(Action::Inspect(found.endpoint.clone()));}
                             if ui.add_enabled(!self.config.profiles.iter().any(|p|p.endpoint==found.endpoint&&p.tunnel.is_none()),egui::Button::new(catalog.get("add"))).clicked(){self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:found.info.name.clone(),endpoint:found.endpoint.clone(),..Default::default()});self.page=Page::Profiles;}
                         });}
-                        if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {} · {:?}",info.version,info.protocol_version,info.transport));if !info.metadata_complete{ui.small(catalog.get("metadata_partial"));}for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
+                        if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {} · {:?}",info.version,info.protocol_version,info.transport));ui.collapsing("Capabilities",|ui|{ui.monospace(serde_json::to_string_pretty(&info.capabilities).unwrap_or_default());});if !info.metadata_complete{ui.small(catalog.get("metadata_partial"));}for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
                     }
                     Page::Updates=>{
                         ui.heading(catalog.get("updates"));ui.small(catalog.get("apply_hint"));
@@ -450,8 +481,10 @@ impl eframe::App for Deck {
                         if let Some(release)=&snapshot.updates.latest_client{ui.label(&release.tag_name);if ui.add_enabled(!snapshot.updates.busy&&self.config.tunnel_client.mode==tunnel::ClientMode::Managed,egui::Button::new(catalog.get("install_client"))).clicked(){let _=self.controller.tx.send(Action::InstallClient);}}
                         ui.separator();ui.heading("TunnelDeck");ui.small(catalog.get("private_token_hint"));
                         if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_updates"))).clicked(){let _=self.controller.tx.send(Action::CheckApp);}
-                        if let Some(release)=&snapshot.updates.latest_app{ui.label(&release.tag_name);if let Some(body)=&release.body{ui.collapsing(catalog.get("release_notes"),|ui|{ui.label(body.chars().take(4000).collect::<String>());});}if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("stage_update"))).clicked(){let _=self.controller.tx.send(Action::StageApp);}}
-                        if snapshot.updates.staged&&ui.button(catalog.get("apply_update")).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}
+                        if let Some(release)=&snapshot.updates.latest_app{ui.label(&release.tag_name);if let Some(body)=&release.body{ui.collapsing(catalog.get("release_notes"),|ui|{ui.label(body.chars().take(4000).collect::<String>());});}if ui.add_enabled(!snapshot.updates.busy&&mcp_tunnel_deck::updates::parse_tag(&release.tag_name).ok().zip(semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()).is_some_and(|(new,current)|new>current),egui::Button::new(catalog.get("stage_update"))).clicked(){let _=self.controller.tx.send(Action::StageApp);}}
+                        if draft_dirty{ui.small(catalog.get("update_save_first"));if ui.button(catalog.get("discard_draft")).clicked(){discard_draft=true;}}
+                        if snapshot.updates.staged{ui.strong(format!("{} {}",catalog.get("staged_version"),snapshot.updates.staged_version));ui.small(catalog.get("update_restart_hint"));if ui.add_enabled(!draft_dirty&&!snapshot.startup_pending&&!snapshot.updates.busy&&!snapshot.relay.desired&&!snapshot.relay.alive&&snapshot.runner_active.is_none()&&!snapshot.docker_probe_busy&&!snapshot.handoff_busy,egui::Button::new(catalog.get("apply_update"))).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}}
+                        if self.post_update.is_none()&&(snapshot.startup_pending||replace_app::interrupted(&self.root)){ui.label(catalog.get("update_interrupted"));if ui.button(catalog.get("update_discard")).clicked(){let _=self.controller.tx.send(Action::DiscardUpdateIntent);}}
                         if snapshot.updates.busy{ui.spinner();}ui.label(&snapshot.updates.message);
                     }
                     Page::Diagnostics=>{
@@ -507,7 +540,6 @@ impl eframe::App for Deck {
             self.tray_focused=focused;
             if action!=0{self.tray_panel=false;match action{1=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},2=>{self.compact=!self.compact;if self.compact{self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));}else{ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}},3=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));},4=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},_=>{}}}
         }
-        if save&&valid_json{self.save();}else if save{self.message="Invalid JSON — correct the profile fields before saving".into();}
         if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
         if let Some(frames)=self.smoke_frames.as_mut(){
             *frames+=1;
@@ -517,7 +549,26 @@ impl eframe::App for Deck {
             }else{ctx.request_repaint();}
         }
         if self.post_update.is_some(){self.post_update_frames=self.post_update_frames.saturating_add(1);}
-        if self.post_update.is_some()&&self.post_update_frames>=3{if let Some(nonce)=self.post_update.take(){if let Err(e)=replace_app::mark_started(&self.root,&nonce){self.message=e.to_string();}}}
+        if self.post_update.is_some()&&self.post_update_frames>=3{
+            if !self.post_update_ready{
+                if let Some(nonce)=self.post_update.as_ref(){match replace_app::mark_started(&self.root,nonce){Ok(())=>self.post_update_ready=true,Err(e)=>self.message=e.to_string()}}
+            }
+            // The updater must finish committing the binary before any owned child is started.
+            if self.post_update_ready&&!replace_app::helper_active(&self.root)&&self.post_update.as_deref().is_some_and(|nonce|!replace_app::marker_pending(&self.root,nonce)){
+                if let Some(nonce)=self.post_update.take(){
+                    if self.root.join("update-transaction.json").exists(){self.message=catalog.get("update_interrupted").into();}
+                    else{match Config::load(&self.root.join("config.json")).and_then(|saved|mcp_tunnel_deck::update_resume::Plan::take(&self.root,&saved,&nonce)){
+                        Ok(Some(plan))=>{let _=self.controller.tx.send(Action::ResumeStartup(Some(plan.profiles)));},
+                        Ok(None) if !self.require_intent=>{let _=self.controller.tx.send(Action::ResumeStartup(None));},
+                        Ok(None)=>self.message="Approved update intent missing; automatic startup blocked".into(),
+                        Err(e)=>self.message=format!("Update started; automatic resume blocked: {e}")
+                    }}
+                }
+            }
+        }
+        if self.post_update.is_some()&&self.post_update_started.elapsed()>Duration::from_secs(60){self.post_update=None;self.message="Update verification timed out; automatic startup blocked. Review Updates and backups.".into();}
+        // Finish borrowing catalog and drawing before mutating the entire application.
+        if discard_draft{if let Some(saved)=snapshot.saved_config{self.ip_input=saved.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");self.config=saved;self.message=self.catalog.get("draft_discarded").into();}}else if save&&valid_json{self.save();}else if save{self.message=self.catalog.get("invalid_json").into();}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}

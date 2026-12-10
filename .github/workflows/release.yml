@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - develop/multi-provider-v0.3.0
+      - develop/update-continuity-audit
     paths:
       - .github/workflows/release.yml
 
 concurrency:
-  group: tunneldeck-v0.3.0-release
+  group: tunneldeck-v0.3.1-release
   cancel-in-progress: false
 
 permissions:
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   windows:
-    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/multi-provider-v0.3.0'
+    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/update-continuity-audit'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -30,9 +30,9 @@ jobs:
           rustup default stable-x86_64-pc-windows-msvc
           rustc --version
           cargo --version
-      - name: Resolve lockfile
+      - name: Verify pinned dependency graph
         shell: pwsh
-        run: cargo generate-lockfile
+        run: cargo metadata --locked --format-version 1 --no-deps | Out-Null
       - name: Unit and local mock integration tests
         shell: pwsh
         run: cargo test --locked --all-targets
@@ -47,19 +47,19 @@ jobs:
           Copy-Item target/release/mcp-tunnel-deck.exe dist/portable/TunnelDeck.exe
           Copy-Item README.md,CHANGELOG.md dist/portable/
           Copy-Item -Recurse locales,adapters,docs,catalog dist/portable/
-          Compress-Archive -Path dist/portable/* -DestinationPath dist/out/TunnelDeck-v0.3.0-windows-x64.zip
-          $zip = 'dist/out/TunnelDeck-v0.3.0-windows-x64.zip'
+          Compress-Archive -Path dist/portable/* -DestinationPath dist/out/TunnelDeck-v0.3.1-windows-x64.zip
+          $zip = 'dist/out/TunnelDeck-v0.3.1-windows-x64.zip'
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  TunnelDeck-v0.3.0-windows-x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
+          "$hash  TunnelDeck-v0.3.1-windows-x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
           Copy-Item Cargo.lock dist/out/Cargo.lock
       - name: Verify clean portable preflight and launch
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'TunnelDeck smoke folder'
-          Expand-Archive dist/out/TunnelDeck-v0.3.0-windows-x64.zip $root
+          Expand-Archive dist/out/TunnelDeck-v0.3.1-windows-x64.zip $root
           $exe = Join-Path $root 'TunnelDeck.exe'
-          $check = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -PassThru
+          $check = Start-Process -FilePath $exe -ArgumentList '--self-check v0.3.1' -Wait -PassThru
           if ($check.ExitCode -ne 0) { throw "Portable self-check failed: $($check.ExitCode)" }
           $env:WGPU_BACKEND = 'dx12'
           $app = Start-Process -FilePath $exe -ArgumentList '--smoke-gui' -PassThru
@@ -73,6 +73,10 @@ jobs:
             $errorFile = Join-Path $root 'startup-error.txt'
             if (Test-Path $errorFile) { Get-Content $errorFile }
           }
+      - name: Verify updater transaction, managed resume, IP gate, failed/hung rollback and malformed PE rejection
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./scripts/windows-update-smoke.ps1 -Portable dist/portable
       - uses: actions/upload-artifact@v4
         with:
           name: windows-portable-verified
@@ -82,7 +86,7 @@ jobs:
 
   publish:
     needs: windows
-    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/multi-provider-v0.3.0'
+    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/update-continuity-audit'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -102,42 +106,48 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          (cd verified && sha256sum -c TunnelDeck-v0.3.0-windows-x64.zip.sha256)
-          git fetch origin master develop/multi-provider-v0.3.0
-          test "$(git rev-parse origin/develop/multi-provider-v0.3.0)" = "$GITHUB_SHA"
-          test "$(git rev-parse origin/master)" = "c229e62f8cbd637045892cde12722e77d4fb6e3c"
-          test "$(gh pr view 20 --json headRefOid --jq .headRefOid)" = "$GITHUB_SHA"
-          test "$(gh pr view 20 --json state --jq .state)" = "OPEN"
-          if gh release view v0.3.0 >/dev/null 2>&1; then
+          (cd verified && sha256sum -c TunnelDeck-v0.3.1-windows-x64.zip.sha256)
+          git fetch origin master develop/update-continuity-audit
+          test "$(git rev-parse origin/develop/update-continuity-audit)" = "$GITHUB_SHA"
+          test "$(git rev-parse origin/master)" = "d909200e9d6011165205361b2a2698746af45d06"
+          test "$(gh pr view 21 --json headRefOid --jq .headRefOid)" = "$GITHUB_SHA"
+          test "$(gh pr view 21 --json state --jq .state)" = "OPEN"
+          if gh release view v0.3.1 >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite"; exit 1
           fi
-      - name: Commit tested lockfile, merge and publish
+      - name: Verify pinned lockfile, merge exact tested source and publish
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          cp verified/Cargo.lock Cargo.lock
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add Cargo.lock
-          if ! git diff --cached --quiet; then git commit -m 'Pin verified Windows release dependency lockfile'; fi
-          git push origin HEAD:develop/multi-provider-v0.3.0
-          tested_head="$(git rev-parse HEAD)"
-          # GitHub recomputes mergeability after a lockfile commit. Wait for the exact tested head.
+          cmp Cargo.lock verified/Cargo.lock
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh release view v0.3.0 --json isDraft --jq .isDraft)" = false
+          test "$(gh release view v0.3.0 --json isPrerelease --jq .isPrerelease)" = false
+          # Never commit from the publish job; the build and PR share the same immutable head.
           for attempt in $(seq 1 20); do
-            test "$(gh api repos/lgg/mcp-tunnel-deck/pulls/20 --jq .head.sha)" = "$tested_head"
-            test "$(gh api repos/lgg/mcp-tunnel-deck/branches/master --jq .commit.sha)" = "c229e62f8cbd637045892cde12722e77d4fb6e3c"
-            if [ "$(gh api repos/lgg/mcp-tunnel-deck/pulls/20 --jq .mergeable)" = true ]; then
-              if gh pr merge 20 --merge --match-head-commit "$tested_head"; then break; fi
+            pr="$(gh api repos/lgg/mcp-tunnel-deck/pulls/21)"
+            head="$(jq -r .head.sha <<< "$pr")"
+            if [ "$head" != "$GITHUB_SHA" ]; then echo "PR head mismatch; refusing publication"; exit 1; fi
+            if [ "$(jq -r .merged <<< "$pr")" = true ]; then break; fi
+            test "$(gh api repos/lgg/mcp-tunnel-deck/branches/master --jq .commit.sha)" = "d909200e9d6011165205361b2a2698746af45d06"
+            if [ "$(jq -r .mergeable <<< "$pr")" = true ]; then
+              if gh pr merge 21 --merge --match-head-commit "$GITHUB_SHA"; then break; fi
             fi
             sleep 3
           done
-          test "$(gh pr view 20 --json state --jq .state)" = "MERGED"
-          merged="$(gh pr view 20 --json mergeCommit --jq .mergeCommit.oid)"
-          test -n "$merged"
+          for attempt in $(seq 1 20); do
+            pr="$(gh api repos/lgg/mcp-tunnel-deck/pulls/21)"
+            if [ "$(jq -r .merged <<< "$pr")" = true ]; then break; fi
+            sleep 2
+          done
+          test "$(jq -r .merged <<< "$pr")" = true
+          merged="$(jq -r .merge_commit_sha <<< "$pr")"
           git fetch origin master
           test "$(git rev-parse origin/master)" = "$merged"
-          git merge-base --is-ancestor "$tested_head" "$merged"
-          test "$(git rev-parse "$tested_head^{tree}")" = "$(git rev-parse "$merged^{tree}")"
-          gh release create v0.3.0 verified/TunnelDeck-v0.3.0-windows-x64.zip verified/TunnelDeck-v0.3.0-windows-x64.zip.sha256 --target "$merged" --title 'TunnelDeck v0.3.0 — Windows x64 Portable' --latest --notes 'Multi-provider architecture: OpenAI, Cloudflare, ngrok and custom adapters; Gemini CLI configuration export. Redesigned true-black settings and dashboard, separate translucent Mini View and custom tray popover inspired by HomeRun, dynamic icon and monitor positioning. Windows automated tests, release build and multi-viewport GUI smoke passed. Live provider connectivity and physical desktop UX still require acceptance.'
+          git merge-base --is-ancestor "$GITHUB_SHA" "$merged"
+          test "$(git rev-parse "$GITHUB_SHA^{tree}")" = "$(git rev-parse "$merged^{tree}")"
+          gh release create v0.3.1 verified/TunnelDeck-v0.3.1-windows-x64.zip verified/TunnelDeck-v0.3.1-windows-x64.zip.sha256 --target "$merged" --latest --title 'TunnelDeck v0.3.1 — Windows x64 Portable' --notes 'Safe update transaction, verified rollback, one-shot profile restoration behind IP checks, embedded runtime defaults, observed tunnel import and profile cards. Windows automated tests, release build, multi-viewport GUI smoke and isolated updater success, managed restoration, IP gate, failed/hung rollback and malformed PE rejection passed. Discovery freshness and bounded vault reads also verified. Actual different-version update, provider routing and live Neo/Mobile handover remain to be verified.'
+          test "$(gh release view v0.3.1 --json isDraft --jq .isDraft)" = false
+          test "$(gh release view v0.3.1 --json isPrerelease --jq .isPrerelease)" = false

@@ -3,15 +3,19 @@ use std::{collections::{BTreeMap,BTreeSet},path::Path};
 pub struct Catalog{fallback:BTreeMap<String,String>,selected:BTreeMap<String,String>}
 fn valid(code:&str)->bool{!code.is_empty()&&code.len()<=20&&code.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-')}
 impl Catalog{
-    pub fn load(locale:&str,custom:&Path)->Result<Self>{
+    pub fn builtin(locale:&str)->Result<Self>{let fallback:BTreeMap<String,String>=serde_json::from_str(include_str!("../locales/en.json"))?;let selected=if locale=="ru"{serde_json::from_str(include_str!("../locales/ru.json"))?}else{fallback.clone()};Ok(Self{fallback,selected})}
+    pub fn load(locale:&str,custom:&Path)->Result<Self>{Self::load_layers(locale,custom,custom,false)}
+    pub fn load_portable(locale:&str,portable:&Path,data:&Path)->Result<Self>{Self::load_layers(locale,&portable.join("locales"),&data.join("locales"),true)}
+    fn load_layers(locale:&str,bundled:&Path,custom:&Path,embedded_first:bool)->Result<Self>{
         if !valid(locale){bail!("Invalid locale code");}
         let fallback:BTreeMap<String,String>=serde_json::from_str(include_str!("../locales/en.json"))?;
         let base=locale.split('-').next().unwrap_or("en").to_ascii_lowercase();
         let mut selected=if base=="ru"{serde_json::from_str(include_str!("../locales/ru.json"))?}else{fallback.clone()};
-        for code in [base.as_str(),locale]{
-            let path=custom.join(format!("{code}.json"));
+        for (dir,skip_builtin) in [(bundled,embedded_first),(custom,false)]{for code in [base.as_str(),locale]{
+            if skip_builtin&&matches!(code,"en"|"ru"){continue;}
+            let path=dir.join(format!("{code}.json"));
             if path.exists(){if std::fs::metadata(&path)?.len()>1024*1024{bail!("Locale catalog too large");}let map:BTreeMap<String,String>=serde_json::from_slice(&std::fs::read(path)?)?;selected.extend(map);}
-        }
+        }}
         Ok(Self{fallback,selected})
     }
     pub fn get<'a>(&'a self,key:&'a str)->&'a str{self.selected.get(key).or_else(||self.fallback.get(key)).map(String::as_str).unwrap_or(key)}
@@ -25,3 +29,6 @@ pub fn available(custom:&Path)->Vec<String>{
 
 #[cfg(test)]
 #[test]fn custom_locale_without_code_changes(){let dir=tempfile::tempdir().unwrap();std::fs::write(dir.path().join("de.json"),r#"{"start":"Starten"}"#).unwrap();let cat=Catalog::load("de-DE",dir.path()).unwrap();assert_eq!(cat.get("start"),"Starten");assert!(available(dir.path()).contains(&"de".to_string()));}
+
+pub fn available_portable(portable:&Path,data:&Path)->Vec<String>{available(&portable.join("locales")).into_iter().chain(available(&data.join("locales"))).collect::<BTreeSet<_>>().into_iter().collect()}
+#[cfg(test)]#[test]fn packaged_stale_locale_does_not_override_embedded(){let p=tempfile::tempdir().unwrap();let d=tempfile::tempdir().unwrap();std::fs::create_dir_all(p.path().join("locales")).unwrap();std::fs::write(p.path().join("locales/ru.json"),r#"{"start":"stale"}"#).unwrap();assert_eq!(Catalog::load_portable("ru",p.path(),d.path()).unwrap().get("start"),"Запустить");std::fs::create_dir_all(d.path().join("locales")).unwrap();std::fs::write(d.path().join("locales/ru.json"),r#"{"start":"custom"}"#).unwrap();assert_eq!(Catalog::load_portable("ru",p.path(),d.path()).unwrap().get("start"),"custom");}

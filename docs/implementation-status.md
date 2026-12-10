@@ -27,3 +27,19 @@ Added an explicit Codex CLI adapter using documented noninteractive JSONL and ex
 ## Verified publication of v0.1.0
 
 The Windows job and publish job of run 48521395114 completed successfully. PR #13 merged into master at bf85cbce7cab483af24e618b2dac160c1859112e; v0.1.0 is published with Windows x64 ZIP and SHA-256. Prior sections describe historical development states, not the current publication status. Follow-up PR #18 targets v0.2.0 and requires a separate build. Full real-machine MCP/tunnel/VPN, provider acceptance, UX/resource measurements and richer bridge capabilities remain open. No claim that every issue is closed. #12 stays roadmap.
+
+## Follow-up update and migration audit
+
+The develop/update-continuity-audit branch extends the v0.3.0 candidate with profile cards, safe bulk observed import, dependency-aware tunnel creation, stable-release staging with version validation, a binary/configuration-bound one-shot update plan, transaction lock, verified atomic swap and recovery acknowledgement. User locale/adapter overrides live under data; runtime defaults are embedded. The helper/restart success and rollback PowerShell fixture is prepared for the next final Windows gate. No CI has yet compiled this branch. Existing v0.3.0 CI runs an earlier head; do not infer test results for this branch from that run. Live Neo/Mobile handover, actual Windows GUI visual acceptance and different-version update remain open.
+
+## Verified v0.3.0 baseline
+
+Windows job 149122491115 in run 48538035769 passed the unit/integration suite, release build, portable preflight and multi-viewport GUI smoke. Only Cargo.lock changed in the final dependency pin. PR #20 merged at d909200e9d6011165205361b2a2698746af45d06, and recovery publication run 48541723814 published stable v0.3.0 with the verified artifact. The update-continuity branch now incorporates that baseline and prepares v0.3.1. The final gate uses a pre-pinned lockfile to avoid changing the PR head during publishing, and includes the isolated Windows update transaction fixture.
+
+## Discovery and local data follow-up
+
+Source-only audit on develop/discovery-vault-audit: saved endpoints are prioritized over opportunistic port candidates, known probes continue if listener enumeration is unavailable, individual health observations expire, and provider installation invalidates old health samples. Vault reads are bounded and non-regular local data files are rejected. Inspector displays discovered PID and capabilities. Added candidate priority, health expiry and malformed vault fixtures. These changes are not in the current v0.3.1 release run and have not yet been compiled. No extra CI triggered.
+
+## v0.3.1 combined recovery candidate
+
+Run 48544166597 passed compilation, automated tests, GUI and actual update/resume fixture; rollback fixture timed out using corrupt executable bytes. No stable v0.3.1 was published. Follow-up fixes suppress Windows loader/error dialogs for update processes, reject malformed PE before replacement, add bounded child termination and phase diagnostics, test immediate-exit and hung valid Windows executables plus malformed PE rejection, and wait for legacy/new readiness handshake completion. Discovery/vault audit integrated into the same release candidate. All follow-up changes require the single final Windows gate; live desktop, actual external MCP handover and different-version update remain open.

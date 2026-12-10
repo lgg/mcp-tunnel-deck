@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.1 — update continuity and migration
+
+- Discovery prioritizes saved endpoints, expires stale health samples, reports process ID and capabilities. Bounded vault reads and regular-file validation.
+- Noninteractive updater failure handling, verified PE sanity checks, bounded child termination and legacy readiness handshake fencing.
+
+- Transaction lock, verified backup, atomic executable swap, interrupted-update acknowledgement and one-shot managed profile restoration behind IP checks.
+- Explicit staged release version, retryable isolated staging, embedded current runtime assets and custom override directories.
+- Safe bulk observed import, linked tunnel creation, profile cards and update regression fixtures.
+- Windows end-to-end update/rollback fixtures, including failed/hung valid executables and malformed PE rejection; final verification pending.
+
 ## v0.3.0
 
 - Per-profile tunnel provider abstraction with OpenAI compatibility, externally managed Cloudflare and ngrok, and configurable custom command adapter.

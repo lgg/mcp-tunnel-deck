@@ -1,5 +1,5 @@
 use anyhow::{bail, Result};
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf},io::Read};
 use zeroize::Zeroizing;
 pub trait SecretProvider: Send + Sync {
     fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>>;
@@ -10,14 +10,20 @@ impl DpapiVault {
     pub fn new(root: impl AsRef<Path>) -> Self { Self { root: root.as_ref().to_owned() } }
     fn path(&self, id: &str) -> Result<PathBuf> {
         if id.is_empty() || id.len() > 100 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') { bail!("Invalid secret ID"); }
+        if self.root.exists()&&!crate::sessions::plain_directory(&self.root){bail!("Invalid vault directory");}
         Ok(self.root.join(format!("{id}.enc")))
     }
 }
 impl SecretProvider for DpapiVault {
-    fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>> { crypt(&std::fs::read(self.path(id)?)?, false) }
+    fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>> {
+        let path=self.path(id)?;if !crate::sessions::plain_file(&path){bail!("Secret unavailable or invalid vault file");}
+        let mut bytes=Zeroizing::new(Vec::new());std::fs::File::open(path)?.take(262145).read_to_end(&mut bytes)?;
+        if bytes.is_empty()||bytes.len()>262144{bail!("Invalid encrypted secret size");}let result=crypt(&bytes,false)?;if result.len()>65536{bail!("Invalid decrypted secret size");}Ok(result)
+    }
     fn put(&self, id: &str, value: &[u8]) -> Result<()> {
         if value.is_empty() || value.len() > 65536 { bail!("Invalid secret size"); }
-        crate::config::atomic_write(&self.path(id)?, &crypt(value, true)?)
+        let path=self.path(id)?;if path.exists()&&!crate::sessions::plain_file(&path){bail!("Invalid vault file");}
+        crate::config::atomic_write(&path, &crypt(value, true)?)
     }
 }
 #[cfg(not(windows))]
@@ -45,6 +51,7 @@ fn crypt(input: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>> {
 mod tests {
     use super::*;
     #[test] fn rejects_path_traversal() { assert!(DpapiVault::new(".").path("../secret").is_err()); }
+    #[test] fn rejects_oversized_and_non_file_vault_entries(){let d=tempfile::tempdir().unwrap();let vault=DpapiVault::new(d.path());std::fs::write(d.path().join("large.enc"),vec![0;262145]).unwrap();assert!(vault.get("large").is_err());std::fs::create_dir(d.path().join("directory.enc")).unwrap();assert!(vault.get("directory").is_err());assert!(vault.put("directory",b"fixture").is_err());}
     #[cfg(windows)]
     #[test] fn dpapi_roundtrip() {
         let d = tempfile::tempdir().unwrap();

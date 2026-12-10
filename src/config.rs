@@ -113,6 +113,7 @@ impl Config {
     }
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() { return Ok(Self::default()); }
+        if !crate::sessions::plain_file(path){bail!("Configuration is not a regular file");}
         if fs::metadata(path)?.len()>4*1024*1024 {bail!("Config exceeds size limit");}
         let value: Self = serde_json::from_slice(&fs::read(path)?).context("Invalid config; original has not been changed")?;
         value.validate()?; Ok(value)
