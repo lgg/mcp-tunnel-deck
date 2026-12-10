@@ -9,6 +9,17 @@ use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
 pub struct Settings{pub executable:PathBuf,pub args:Vec<String>,pub cwd:PathBuf,pub timeout_seconds:u64,pub retry_limit:u32}
 impl Default for Settings{fn default()->Self{Self{executable:PathBuf::new(),args:vec![],cwd:PathBuf::new(),timeout_seconds:3600,retry_limit:0}}}
 impl Settings{
+ pub fn load(root:&Path,id:&str)->Result<Self>{
+  let path=SessionStore::new(root).directory(id)?.join("runner-settings.json");
+  if !path.exists(){return Ok(Self::default());}
+  if !crate::sessions::plain_file(&path)||std::fs::metadata(&path)?.len()>512*1024{bail!("Invalid runner settings file");}
+  Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+ }
+ pub fn save(&self,root:&Path,id:&str)->Result<()>{
+  self.validate()?;let path=SessionStore::new(root).directory(id)?.join("runner-settings.json");
+  if path.exists()&&!crate::sessions::plain_file(&path){bail!("Invalid runner settings file");}
+  crate::config::atomic_write(&path,&serde_json::to_vec_pretty(self)?)
+ }
  pub fn validate(&self)->Result<()>{
   if !self.executable.is_absolute()||!self.executable.is_file()||!self.cwd.is_absolute()||!self.cwd.is_dir(){bail!("Select an absolute executable and working directory");}
   if !(5..=86400).contains(&self.timeout_seconds)||self.retry_limit>5||self.args.len()>100||self.args.iter().any(|a|a.len()>4096||a.contains('\0')){bail!("Invalid runner bounds");}
@@ -29,7 +40,7 @@ struct ResultReport{schema:u32,session_id:String,attempt_id:String,outcome:Outco
 fn state_path(root:&Path,id:&str)->Result<PathBuf>{Ok(SessionStore::new(root).directory(id)?.join("runner-state.json"))}
 pub fn state(root:&Path,id:&str)->Result<Option<RunState>>{
  let path=state_path(root,id)?;if !path.exists(){return Ok(None);}
- if std::fs::metadata(&path)?.len()>4096{bail!("Runner state too large");}
+ if !crate::sessions::plain_file(&path)||std::fs::metadata(&path)?.len()>4096{bail!("Runner state too large");}
  let s:RunState=serde_json::from_slice(&std::fs::read(path)?)?;
  if s.session_id!=id||uuid::Uuid::parse_str(&s.attempt_id).map(|v|v.simple().to_string()!=s.attempt_id).unwrap_or(true)||s.attempt>5{bail!("Runner state session mismatch or invalid attempt");}Ok(Some(s))
 }
@@ -85,7 +96,7 @@ pub async fn run(root:PathBuf,id:String,settings:Settings,policy:IpPolicy)->Resu
   let exit=tokio::time::timeout(remaining,Box::into_pin(child.wait())).await;
   let success=match exit{Ok(Ok(s))=>s.success(),_=>{let _=child.start_kill();let _=tokio::time::timeout(Duration::from_secs(5),Box::into_pin(child.wait())).await;current.status="uncertain".into();save(&root,&current)?;return Ok(current);}};
   drop(child);
-  let report=std::fs::symlink_metadata(&result_path).ok().filter(|m|m.file_type().is_file()&&!m.file_type().is_symlink()&&m.len()<=4096).and_then(|_|std::fs::read(&result_path).ok()).and_then(|bytes|serde_json::from_slice::<ResultReport>(&bytes).ok());
+  let report=std::fs::metadata(&result_path).ok().filter(|m|crate::sessions::plain_file(&result_path)&&m.len()<=4096).and_then(|_|std::fs::read(&result_path).ok()).and_then(|bytes|serde_json::from_slice::<ResultReport>(&bytes).ok());
   let (status,retry)=disposition(report,&id,&nonce,success);current.status=status.into();current.at=crate::relay::now();save(&root,&current)?;
   if !retry||attempt>=settings.retry_limit{return Ok(current);}
   let delay=Duration::from_secs(30_u64.saturating_mul(1_u64<<attempt.min(5)));

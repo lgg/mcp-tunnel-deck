@@ -1,7 +1,7 @@
 //! Explicit opt-in local tools-only STDIO to Streamable HTTP adapter.
 use anyhow::{bail,Context,Result};
 use serde::Deserialize;
-use std::{collections::BTreeSet,path::{Path,PathBuf},sync::Arc,time::Duration};
+use std::{collections::BTreeSet,path::{Path,PathBuf},sync::{Arc,atomic::{AtomicBool,Ordering}},time::Duration};
 use axum::{Router,extract::{Request,State},http::StatusCode,middleware::{self,Next},response::{IntoResponse,Response}};
 use rmcp::{ServiceExt,ServerHandler,Peer,RoleClient,RoleServer,ErrorData as McpError,service::RequestContext,model::*,transport::{TokioChildProcess,streamable_http_server::{StreamableHttpService,session::local::LocalSessionManager}}};
 use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
@@ -26,7 +26,7 @@ impl Settings{
  pub fn load(path:&Path)->Result<Self>{if std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
 }
 #[derive(Clone)]
-struct Bridge{peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,ip:IpPolicy}
+struct Bridge{peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,ip:IpPolicy}
 impl ServerHandler for Bridge{
  fn get_info(&self)->ServerInfo{ServerInfo{capabilities:ServerCapabilities::builder().enable_tools().build(),..Default::default()}}
  async fn list_tools(&self,_request:Option<PaginatedRequestParam>,_ctx:RequestContext<RoleServer>)->std::result::Result<ListToolsResult,McpError>{
@@ -37,11 +37,15 @@ impl ServerHandler for Bridge{
   if serde_json::to_vec(&request).map(|v|v.len()>256*1024).unwrap_or(true){return Err(McpError::invalid_params("Tool request too large",None));}
   let _serial=self.serial.try_lock().map_err(|_|McpError::internal_error("Bridge busy; inspect prior result before retry",None))?;
   if !self.ip.check(&HttpsIpProvider::new(self.ip.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("IP guard blocked tool forwarding",None));}
+  if self.uncertain.load(Ordering::Acquire){return Err(McpError::internal_error("Previous upstream result uncertain; inspect and explicitly restart bridge",None));}
+  // Set before dispatch. Dropping this future on cancellation must not permit replay.
+  self.uncertain.store(true,Ordering::Release);
   let result=tokio::select!{
     _=ctx.ct.cancelled()=>Err(McpError::internal_error("Caller cancelled; upstream side effect may be uncertain",None)),
     res=tokio::time::timeout(Duration::from_secs(60),self.peer.call_tool(request))=>match res{Ok(Ok(v))=>Ok(v),_=>Err(McpError::internal_error("Upstream failed or timed out; inspect outcome, do not blindly retry",None))}
   }?;
   if serde_json::to_vec(&result).map(|v|v.len()>4*1024*1024).unwrap_or(true){return Err(McpError::internal_error("Upstream result too large; operation may already have executed",None));}
+  self.uncertain.store(false,Ordering::Release);
   Ok(result)
  }
 }
@@ -89,7 +93,7 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   }bail!("Upstream tool list exceeds page limit")
  }).await??;
  let tools=tool_subset(tools,&settings.allowed_tools)?;
- let bridge=Bridge{peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),ip:settings.ip};
+ let bridge=Bridge{peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),uncertain:Arc::new(AtomicBool::new(false)),ip:settings.ip};
  let service=StreamableHttpService::new(move||Ok(bridge.clone()),LocalSessionManager::default().into(),Default::default());
  let router=Router::new().nest_service("/mcp",service).layer(middleware::from_fn_with_state(Auth{port:settings.port,token_hash},local_request));
  tokio::select!{
