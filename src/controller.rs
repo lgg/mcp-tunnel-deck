@@ -15,7 +15,7 @@ pub struct Snapshot{
     pub config_revision:u64,pub saved_config:Option<Config>,pub docker_status:String,pub docker_inventory:Option<crate::recommended::DockerInventory>,pub docker_probe:Option<crate::recommended::DockerProbe>,pub docker_probe_busy:bool,pub docker_probe_error:String,pub handoff_busy:bool,pub handoff_result:Option<String>,pub handoff_error:String,pub handoff_owner:String,pub runner_active:Option<String>,pub runner_message:String,
 }
 impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],config_revision:0,saved_config:None,docker_status:String::new(),docker_inventory:None,docker_probe:None,docker_probe_busy:false,docker_probe_error:String::new(),handoff_busy:false,handoff_result:None,handoff_error:String::new(),handoff_owner:String::new(),runner_active:None,runner_message:String::new()}}}
-pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),InspectProfile(String),DockerInventory,DockerProbe(String),Summarize(String,crate::handoff_backend::Settings,String),StartRunner(String,crate::runner::Settings),StopRunner,Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ExportDiagnostics,Shutdown}
+pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),InspectProfile(String),DockerInventory,DockerProbe(String),Summarize(String,crate::handoff_backend::Settings,String),StartRunner(String,crate::runner::Settings),StopRunner,Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ResumeStartup(Option<Vec<String>>),DiscardUpdateIntent,ExportDiagnostics,Shutdown}
 enum ResultEvent{
     Gate(Gate,u64,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
     Inspect(u64,anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<crate::recommended::DockerInventory>),DockerProbe(u64,anyhow::Result<crate::recommended::DockerProbe>),Summary(anyhow::Result<String>),Runner(u64,anyhow::Result<crate::runner::RunState>),Doctor(anyhow::Result<String>),
@@ -24,10 +24,10 @@ enum ResultEvent{
 }
 pub struct Controller{pub tx:mpsc::UnboundedSender<Action>,pub snapshot:Arc<Mutex<Snapshot>>,thread:Option<std::thread::JoinHandle<()>>}
 impl Controller{
-    pub fn launch(config:Config,root:PathBuf)->anyhow::Result<Self>{
+    pub fn launch(config:Config,root:PathBuf,defer_start:bool)->anyhow::Result<Self>{
         let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let(tx,rx)=mpsc::unbounded_channel();let snapshot=Arc::new(Mutex::new(Snapshot::default()));let target=snapshot.clone();
-        let thread=std::thread::Builder::new().name("tunneldeck-runtime".into()).spawn(move||runtime.block_on(run(config,root,rx,target)))?;
+        let thread=std::thread::Builder::new().name("tunneldeck-runtime".into()).spawn(move||runtime.block_on(run(config,root,rx,target,defer_start)))?;
         Ok(Self{tx,snapshot,thread:Some(thread)})
     }
 }
@@ -76,12 +76,12 @@ async fn health_batch(config:Config,root:PathBuf)->(BTreeMap<String,bool>,BTreeM
     while let Some(Ok(result))=tasks.join_next().await{if let Some((id,mcp,ready))=result{health.insert(id.clone(),mcp);if let Some(v)=ready{tunnels.insert(id,v);}}}
     (health,tunnels)
 }
-async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Action>,shared:Arc<Mutex<Snapshot>>){
+async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Action>,shared:Arc<Mutex<Snapshot>>,defer_start:bool){
     let portable=root.parent().unwrap_or(&root).to_path_buf();
     let vault=DpapiVault::new(root.join("secrets"));let mut all=make_supervisors(&config,&portable);
-    let initial:Vec<_>=config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect();for id in initial{request_with_dependencies(&id,&mut all);}
+    if !defer_start{let initial:Vec<_>=config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect();for id in initial{request_with_dependencies(&id,&mut all);}}
     let db_path=root.join("relay.sqlite3");
-    let mut relay:Option<RelayRuntime>=None;let mut relay_desired=config.relay_enabled;let mut relay_error=String::new();
+    let mut relay:Option<RelayRuntime>=None;let mut relay_desired=config.relay_enabled&&!defer_start;let mut relay_error=String::new();
     let mut tick=tokio::time::interval(Duration::from_secs(1));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let(mut health,mut tunnel_health)=(BTreeMap::new(),BTreeMap::new());
     let mut message=String::new();let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
@@ -173,9 +173,32 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         let _=tx.send(ResultEvent::AppStage(result));
                     });}}}
                     Some(Action::ApplyStaged)=>{
-                        if !update.busy&&idle(&all,relay_desired,&relay)&&!docker_probe_busy&&runner_active.is_none(){if let Some((path,digest))=&staged{match crate::replace_app::spawn_helper(&portable,path,digest){Ok(())=>update.exit_for_update=true,Err(e)=>update.message=e.to_string()}}}
-                        else{update.message="Stop all managed workloads before replacing the executable".into();}
+                        // Do not interrupt a scheduled tool dispatch or active runner. Only owned processes are stopped.
+                        if !update.busy&&!relay_desired&&relay.is_none()&&!docker_probe_busy&&runner_active.is_none()&&!handoff_busy{
+                            if let Some((path,digest))=&staged{
+                                let desired=all.values().filter(|s|s.profile.mode!=LaunchMode::Observe&&(s.desired||s.pid().is_some())).map(|s|s.profile.id.clone()).collect::<Vec<_>>();
+                                match crate::update_resume::Plan::create(&root,&config,desired.clone()).and_then(|p|{p.save(&root)?;Ok(p)}){
+                                    Ok(plan)=>{
+                                        update.busy=true;
+                                        for id in config.start_order().unwrap_or_default().into_iter().rev(){if let Some(s)=all.get_mut(&id){s.stop().await;}}
+                                        match crate::replace_app::spawn_helper(&portable,path,digest,&plan.nonce){
+                                            Ok(())=>{update.exit_for_update=true;update.message="Restarting verified update".into();},
+                                            Err(e)=>{let _=crate::update_resume::discard(&root);update.busy=false;for id in desired{request_with_dependencies(&id,&mut all);}gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);update.message=format!("Update cancelled: {e}");}
+                                        }
+                                    },
+                                    Err(e)=>update.message=e.to_string()
+                                }
+                            }
+                        }else{update.message="Stop Relay and finish active runner, inspection or handoff tasks before updating".into();}
                     }
+                    Some(Action::ResumeStartup(ids))=>{
+                        let defaults=ids.is_none();let ids=ids.unwrap_or_else(||config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect());
+                        for id in ids{request_with_dependencies(&id,&mut all);}
+                        if defaults{relay_desired=config.relay_enabled;}
+                        gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);
+                    }
+                    Some(Action::DiscardUpdateIntent)=>{if !update.busy{message=match crate::update_resume::discard(&root){Ok(())=>"Interrupted update intent cleared; start profiles manually".into(),Err(e)=>e.to_string()};}}
+
                     Some(Action::ExportDiagnostics)=>{
                         let payload=serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"events":events.recent(),"profiles":all.values().map(|s|serde_json::json!({"id":s.profile.id,"state":format!("{:?}",s.state),"pid":s.pid(),"restart_count":s.failures})).collect::<Vec<_>>(),"relay_running":relay.is_some(),"ip_guard_enabled":config.ip.enabled});
                         let path=root.join("diagnostics.json");message=match serde_json::to_vec_pretty(&payload).map_err(anyhow::Error::from).and_then(|bytes|crate::config::atomic_write(&path,&bytes)){Ok(())=>format!("Redacted diagnostics saved: {}",path.display()),Err(e)=>e.to_string()};
@@ -201,7 +224,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         Err(e)=>update.message=e.to_string()
                     }},
                     Some(ResultEvent::AppCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Application release {}",v.tag_name);update.latest_app=Some(v);},Err(e)=>update.message=format!("Private release check failed: {e}")}},
-                    Some(ResultEvent::AppStage(r))=>{update.busy=false;match r{Ok(path)=>{staged=Some(path);update.staged=true;update.message="Verified replacement staged; stop all, then apply and restart".into();},Err(e)=>update.message=e.to_string()}},
+                    Some(ResultEvent::AppStage(r))=>{update.busy=false;match r{Ok(path)=>{staged=Some(path);update.staged=true;update.message="Verified replacement staged; apply to restart owned profiles (stop Relay and active jobs first)".into();},Err(e)=>update.message=e.to_string()}},
                     _=>{}
                 }
             },

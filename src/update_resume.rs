@@ -1,0 +1,37 @@
+//! One-shot, configuration-bound resume intent. No credentials or commands are stored.
+use anyhow::{bail,Context,Result};
+use serde::{Deserialize,Serialize};
+use std::{collections::BTreeSet,path::Path};
+use crate::config::{Config,LaunchMode};
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan{pub schema:u32,pub nonce:String,pub config_digest:String,pub created:i64,pub profiles:Vec<String>}
+pub fn valid_nonce(v:&str)->bool{v.len()==32&&v.bytes().all(|b|b.is_ascii_hexdigit())}
+fn file(root:&Path)->std::path::PathBuf{root.join("update-resume.json")}
+impl Plan{
+ pub fn create(root:&Path,config:&Config,profiles:Vec<String>)->Result<Self>{
+  let p=Self{schema:1,nonce:uuid::Uuid::new_v4().simple().to_string(),config_digest:crate::updates::digest_file(&root.join("config.json"))?,created:chrono::Utc::now().timestamp(),profiles};p.validate(root,config)?;Ok(p)
+ }
+ fn validate(&self,root:&Path,config:&Config)->Result<()>{
+  let age=chrono::Utc::now().timestamp().saturating_sub(self.created);
+  if self.schema!=1||!valid_nonce(&self.nonce)||!(0..=1800).contains(&age)||self.profiles.len()>100{bail!("Invalid or expired update resume intent");}
+  if self.config_digest!=crate::updates::digest_file(&root.join("config.json"))?{bail!("Configuration changed since update was approved");}
+  let mut seen=BTreeSet::new();
+  for id in &self.profiles{if !seen.insert(id)||!config.profiles.iter().any(|p|p.id==*id&&p.mode!=LaunchMode::Observe){bail!("Invalid managed profile in update resume intent");}}
+  Ok(())
+ }
+ pub fn save(&self,root:&Path)->Result<()>{if file(root).exists(){bail!("Previous update intent exists; inspect it first");}crate::config::atomic_write(&file(root),&serde_json::to_vec_pretty(self)?)}
+ pub fn take(root:&Path,config:&Config,nonce:&str)->Result<Option<Self>>{
+  let path=file(root);if !path.exists(){return Ok(None);}
+  if !crate::sessions::plain_file(&path)||std::fs::metadata(&path)?.len()>32*1024{bail!("Invalid update resume file");}
+  let p:Self=serde_json::from_slice(&std::fs::read(&path)?)?;
+  if p.nonce!=nonce{bail!("Update resume nonce mismatch");}p.validate(root,config)?;
+  std::fs::remove_file(path).context("Cannot consume update resume intent")?;Ok(Some(p))
+ }
+}
+pub fn exists(root:&Path)->bool{file(root).exists()}
+pub fn discard(root:&Path)->Result<()>{let p=file(root);if p.exists(){if !crate::sessions::plain_file(&p){bail!("Invalid update intent path");}std::fs::remove_file(p)?;}Ok(())}
+#[cfg(test)]mod tests{use super::*;
+ #[test]fn intent_is_single_use_and_bound_to_configuration(){let d=tempfile::tempdir().unwrap();let mut c=Config::default();c.profiles[0].mode=LaunchMode::Direct;c.profiles[0].executable="example.exe".into();c.save(&d.path().join("config.json")).unwrap();let p=Plan::create(d.path(),&c,vec!["browser-neo".into()]).unwrap();p.save(d.path()).unwrap();assert!(Plan::take(d.path(),&c,"wrong").is_err());assert!(Plan::take(d.path(),&c,&p.nonce).unwrap().is_some());assert!(Plan::take(d.path(),&c,&p.nonce).unwrap().is_none());}
+ #[test]fn observe_profiles_never_resume(){let d=tempfile::tempdir().unwrap();let c=Config::default();c.save(&d.path().join("config.json")).unwrap();assert!(Plan::create(d.path(),&c,vec!["browser-neo".into()]).is_err());}
+}

@@ -55,3 +55,11 @@ mod tests {
         a.profile().unwrap().validate().unwrap();
     }
 }
+
+pub fn portable_adapters(portable:&Path,data:&Path)->Result<Vec<Adapter>>{
+ let mut rows:BTreeMap<String,Adapter>=BTreeMap::new();
+ for raw in [include_str!("../adapters/browser-neo.json"),include_str!("../adapters/mobile-mcp.json")]{let a:Adapter=serde_json::from_str(raw)?;a.profile()?.validate()?;rows.insert(a.id.clone(),a);}
+ for a in load_directory(&portable.join("adapters"))?{rows.entry(a.id.clone()).or_insert(a);}
+ for a in load_directory(&data.join("adapters"))?{rows.insert(a.id.clone(),a);}
+ Ok(rows.into_values().collect())
+}
