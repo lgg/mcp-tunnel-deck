@@ -14,7 +14,7 @@ impl Queue {
         Ok(Self { db })
     }
     pub fn paused(&self) -> Result<bool> { Ok(self.db.query_row("SELECT value FROM settings WHERE key='paused'", [], |r| r.get::<_,i64>(0))? != 0) }
-    pub fn set_paused(&self, paused: bool) -> Result<()> { self.db.execute("UPDATE settings SET value=?1 WHERE key='paused'", [i64::from(paused)])?; Ok(()) }
+    pub fn set_paused(&self, paused: bool) -> Result<()> { self.db.execute("UPDATE settings SET value=?1 WHERE key='paused'", [if paused { 1_i64 } else { 0_i64 }])?; Ok(()) }
     pub fn schedule(&mut self, kind: &str, target: &str, key: &str, delay: i64, now: i64) -> Result<Job> {
         if !matches!(kind, "probe" | "chat") || !(5..=86400).contains(&delay) || key.is_empty() || key.len() > 128 || target.len() > 100 || (kind == "chat" && target.is_empty()) { bail!("Invalid scheduling request"); }
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -1,0 +1,57 @@
+use crate::config::{LaunchMode, Profile};
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::{collections::BTreeMap, path::Path};
+
+/// Data-only launch adapter; no code is evaluated by the adapter loader.
+/// Executing a generated profile still requires an explicit user start.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Adapter {
+    pub schema: u32,
+    pub id: String,
+    pub name: String,
+    pub endpoint: String,
+    pub mode: LaunchMode,
+    #[serde(default)] pub executable: String,
+    #[serde(default)] pub args: Vec<String>,
+    #[serde(default)] pub shell_command: String,
+    #[serde(default)] pub prerequisites: Vec<String>,
+    #[serde(default)] pub setup_hint: String,
+    #[serde(default)] pub env: BTreeMap<String,String>,
+}
+impl Adapter {
+    pub fn load(path: &Path) -> Result<Self> {
+        if std::fs::metadata(path)?.len() > 65536 { bail!("Adapter too large"); }
+        let a: Self=serde_json::from_slice(&std::fs::read(path)?)?;
+        if a.schema!=1 { bail!("Unsupported adapter schema"); }
+        a.profile()?.validate()?;
+        Ok(a)
+    }
+    pub fn profile(&self) -> Result<Profile> {
+        if self.schema!=1 { bail!("Unsupported adapter schema"); }
+        Ok(Profile { id:self.id.clone(),name:self.name.clone(),endpoint:self.endpoint.clone(),mode:self.mode.clone(),executable:self.executable.clone(),args:self.args.clone(),shell_command:self.shell_command.clone(),env:self.env.clone(),restart:true,..Profile::default() })
+    }
+}
+pub fn load_directory(path:&Path)->Result<Vec<Adapter>> {
+    if !path.exists() { return Ok(vec![]); }
+    let mut result=Vec::new();
+    for entry in std::fs::read_dir(path)? {
+        let p=entry?.path();
+        if p.extension().and_then(|v|v.to_str())==Some("json") && p.is_file() {
+            result.push(Adapter::load(&p).with_context(||format!("Invalid adapter: {}",p.display()))?);
+        }
+    }
+    result.sort_by(|a,b|a.id.cmp(&b.id));
+    if result.windows(2).any(|w|w[0].id==w[1].id) { bail!("Duplicate adapter ID"); }
+    Ok(result)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn builtin_example_valid() {
+        let a:Adapter=serde_json::from_str(include_str!("../adapters/mobile-mcp.json")).unwrap();
+        assert_eq!(a.profile().unwrap().mode,LaunchMode::Observe);
+        a.profile().unwrap().validate().unwrap();
+    }
+}

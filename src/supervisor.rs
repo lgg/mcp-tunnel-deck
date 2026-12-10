@@ -30,6 +30,7 @@ impl Supervisor {
         if let Some(mut child)=self.child.take() { let _=child.kill().await; let _=child.wait().await; }
         self.state=if self.profile.mode==LaunchMode::Observe { State::Observed } else { State::Stopped };
     }
+    pub fn block_conflict(&mut self) { self.desired=false; self.state=State::Failed; self.detail="Endpoint is already in use by another process; use observe mode".into(); }
     pub fn pid(&self) -> Option<u32> { self.child.as_ref().and_then(Child::id) }
     pub async fn tick(&mut self, gate: &Gate, dependency_ready: bool, stop_on_mismatch: bool, vault: &dyn SecretProvider) {
         if self.profile.mode==LaunchMode::Observe { return; }

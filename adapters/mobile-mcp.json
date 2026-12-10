@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "mobile-mcp",
+  "name": "Mobile MCP",
+  "endpoint": "http://127.0.0.1:9020/mcp",
+  "mode": "observe",
+  "prerequisites": [
+    "node",
+    "npx",
+    "adb"
+  ],
+  "setup_hint": "Use your existing Mobile MCP command. Review the installed package and exact arguments; change this profile to CMD mode only after confirming."
+}

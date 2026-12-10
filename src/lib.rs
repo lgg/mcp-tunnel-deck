@@ -6,3 +6,5 @@ pub mod supervisor;
 pub mod vault;
 pub mod discovery;
 pub mod tunnel;
+pub mod controller;
+pub mod adapter;
