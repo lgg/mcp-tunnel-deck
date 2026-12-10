@@ -28,7 +28,7 @@ impl HttpsIpProvider {
 impl IpProvider for HttpsIpProvider {
     async fn observed_ip(&self) -> Result<IpAddr> {
         let url = reqwest::Url::parse(&self.url)?;
-        if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() { bail!("IP lookup must be HTTPS without credentials"); }
+        if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() || url.query().is_some() { bail!("IP lookup must be HTTPS without credentials or query"); }
         let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none()).build()?;
         let mut response = client.get(url).send().await?.error_for_status()?;
         let mut bytes = Vec::new();

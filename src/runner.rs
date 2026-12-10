@@ -63,6 +63,9 @@ fn disposition(report:Option<ResultReport>,id:&str,attempt_id:&str,exit_success:
   _=>("uncertain",false),
  }
 }
+async fn watch_ip(policy:&IpPolicy){
+ loop{tokio::time::sleep(Duration::from_secs(3)).await;if !policy.check(&HttpsIpProvider::new(policy.lookup_url.clone())).await.permits_start(){return;}}
+}
 pub async fn run(root:PathBuf,id:String,settings:Settings,policy:IpPolicy)->Result<RunState>{
  settings.validate()?;let store=SessionStore::new(&root);let cp=store.load(&id)?;
  if matches!(cp.outcome,Outcome::QuotaLimited|Outcome::ApprovalRequired|Outcome::Uncertain|Outcome::Completed|Outcome::Stopped|Outcome::ContextFull|Outcome::Running){bail!("Checkpoint requires manual review before a new runner start");}
@@ -93,8 +96,13 @@ pub async fn run(root:PathBuf,id:String,settings:Settings,policy:IpPolicy)->Resu
   #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
   current.status="running".into();current.at=crate::relay::now();save(&root,&current)?;
   let mut child=match wrapped.spawn(){Ok(c)=>c,Err(_)=>{current.status="launch_failed".into();save(&root,&current)?;return Ok(current);}};
-  let exit=tokio::time::timeout(remaining,Box::into_pin(child.wait())).await;
-  let success=match exit{Ok(Ok(s))=>s.success(),_=>{let _=child.start_kill();let _=tokio::time::timeout(Duration::from_secs(5),Box::into_pin(child.wait())).await;current.status="uncertain".into();save(&root,&current)?;return Ok(current);}};
+  // A running task is subject to the same opt-in stop-on-mismatch policy.
+  // Cancellation or route change may leave external side effects uncertain.
+  let exit=tokio::select!{
+   result=tokio::time::timeout(remaining,Box::into_pin(child.wait()))=>Some(result),
+   _=watch_ip(&policy),if policy.enabled&&policy.stop_on_mismatch=>None,
+  };
+  let success=match exit{Some(Ok(Ok(s)))=>s.success(),_=>{let _=child.start_kill();let _=tokio::time::timeout(Duration::from_secs(5),Box::into_pin(child.wait())).await;current.status="uncertain".into();save(&root,&current)?;return Ok(current);}};
   drop(child);
   let report=std::fs::metadata(&result_path).ok().filter(|m|crate::sessions::plain_file(&result_path)&&m.len()<=4096).and_then(|_|std::fs::read(&result_path).ok()).and_then(|bytes|serde_json::from_slice::<ResultReport>(&bytes).ok());
   let (status,retry)=disposition(report,&id,&nonce,success);current.status=status.into();current.at=crate::relay::now();save(&root,&current)?;

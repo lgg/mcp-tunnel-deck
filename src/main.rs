@@ -286,7 +286,7 @@ impl eframe::App for Deck {
                         ui.small(catalog.get("local_runner_hint"));
                         let mut exe=self.runner_settings.executable.to_string_lossy().to_string();if field(ui,catalog.get("executable"),&mut exe){self.runner_settings.executable=PathBuf::from(exe);self.runner_confirm=false;}
                         let mut cwd=self.runner_settings.cwd.to_string_lossy().to_string();if field(ui,catalog.get("cwd"),&mut cwd){self.runner_settings.cwd=PathBuf::from(cwd);self.runner_confirm=false;}
-                        let before_args=self.runner_settings.args.clone();let args_valid=json_field(ui,catalog.get("args"),&mut self.runner_settings.args);if before_args!=self.runner_settings.args{self.runner_confirm=false;}
+                        let before_args=self.runner_settings.args.clone();let args_valid=ui.push_id(&self.session_id,|ui|json_field(ui,catalog.get("args"),&mut self.runner_settings.args)).inner;if before_args!=self.runner_settings.args{self.runner_confirm=false;}
                         ui.label(catalog.get("runner_timeout"));if ui.add(egui::DragValue::new(&mut self.runner_settings.timeout_seconds).range(5..=86400)).changed(){self.runner_confirm=false;}
                         ui.label(catalog.get("runner_retries"));if ui.add(egui::DragValue::new(&mut self.runner_settings.retry_limit).range(0..=5)).changed(){self.runner_confirm=false;}
                         if let Ok(Some(state))=runner::state(&self.root,&self.session_id){
@@ -420,9 +420,12 @@ fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,l
     ui.label(label);
     // Retain editing text across frames, including invalid intermediate JSON.
     let id=ui.id().with(label);
-    let mut raw=ui.data_mut(|d|d.get_temp::<String>(id)).unwrap_or_else(||serde_json::to_string(value).unwrap_or_default());
-    if ui.text_edit_multiline(&mut raw).changed(){if let Ok(v)=serde_json::from_str(&raw){*value=v;}ui.data_mut(|d|d.insert_temp(id,raw.clone()));}
-    let valid=serde_json::from_str::<T>(&raw).is_ok();if !valid{ui.small("Invalid JSON — last valid value retained");}valid
+    let canonical=serde_json::to_string(value).unwrap_or_default();
+    let mut raw=ui.data_mut(|d|d.get_temp::<(String,String)>(id)).filter(|(_,previous)|previous==&canonical).map(|(raw,_)|raw).unwrap_or(canonical);
+    if ui.text_edit_multiline(&mut raw).changed(){if let Ok(v)=serde_json::from_str(&raw){*value=v;}}
+    let valid=serde_json::from_str::<T>(&raw).is_ok();
+    ui.data_mut(|d|d.insert_temp(id,(raw,serde_json::to_string(value).unwrap_or_default())));
+    if !valid{ui.small("Invalid JSON — last valid value retained");}valid
 }
 
 #[cfg(windows)]

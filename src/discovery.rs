@@ -13,7 +13,7 @@ pub fn validate_endpoint(input:&str)->Result<reqwest::Url>{
     Ok(url)
 }
 #[derive(Clone)]
-struct LocalSse{http:reqwest::Client,origin:reqwest::Url}
+struct LocalSse{http:reqwest::Client,origin:reqwest::Url,token:Option<std::sync::Arc<zeroize::Zeroizing<String>>>}
 #[derive(Debug)]
 struct LocalSseError;
 impl std::fmt::Display for LocalSseError{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("Local SSE request rejected or failed")}}
@@ -25,11 +25,11 @@ impl SseClient for LocalSse{
     type Error=LocalSseError;
     async fn post_message(&self,uri:Uri,message:rmcp::model::ClientJsonRpcMessage,_auth:Option<String>)->std::result::Result<(),SseTransportError<Self::Error>>{
         if !same_origin(&self.origin,&uri){return Err(SseTransportError::Client(LocalSseError));}
-        SseClient::post_message(&self.http,uri,message,None).await.map_err(|_|SseTransportError::Client(LocalSseError))
+        SseClient::post_message(&self.http,uri,message,self.token.as_ref().map(|s|s.as_str().to_owned())).await.map_err(|_|SseTransportError::Client(LocalSseError))
     }
     async fn get_stream(&self,uri:Uri,last:Option<String>,_auth:Option<String>)->std::result::Result<BoxedSseResponse,SseTransportError<Self::Error>>{
         if !same_origin(&self.origin,&uri){return Err(SseTransportError::Client(LocalSseError));}
-        SseClient::get_stream(&self.http,uri,last,None).await.map_err(|_|SseTransportError::Client(LocalSseError))
+        SseClient::get_stream(&self.http,uri,last,self.token.as_ref().map(|s|s.as_str().to_owned())).await.map_err(|_|SseTransportError::Client(LocalSseError))
     }
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
@@ -55,8 +55,8 @@ async fn connect(input:&str,metadata:bool,token:Option<&str>)->Result<ServerInfo
                 info.serve(transport).await.map_err(|_|anyhow::anyhow!("Streamable HTTP initialize failed; check endpoint, server and authorization"))?
             },
             TransportKind::Sse=>{
-                if token.is_some(){bail!("Bearer-authenticated legacy SSE is not supported; use Streamable HTTP");}
-                let transport=SseClientTransport::start_with_client(LocalSse{http,origin},SseClientConfig{sse_endpoint:input.into(),..Default::default()}).await.map_err(|_|anyhow::anyhow!("SSE endpoint connection failed"))?;
+                let token=token.map(|s|std::sync::Arc::new(zeroize::Zeroizing::new(s.to_owned())));
+                let transport=SseClientTransport::start_with_client(LocalSse{http,origin,token},SseClientConfig{sse_endpoint:input.into(),retry_policy:std::sync::Arc::new(rmcp::transport::common::client_side_sse::FixedInterval{max_times:Some(1),duration:Duration::from_secs(1)}),..Default::default()}).await.map_err(|_|anyhow::anyhow!("SSE endpoint connection failed"))?;
                 info.serve(transport).await.map_err(|_|anyhow::anyhow!("Legacy SSE initialize failed"))?
             }
         };
@@ -124,9 +124,11 @@ mod protocol_integration_tests{
   let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let bind=listener.local_addr().unwrap();
   let (server,router)=SseServer::new(SseServerConfig{bind,sse_path:"/sse".into(),post_path:"/message".into(),ct:tokio_util::sync::CancellationToken::new(),sse_keep_alive:None});
+  let router=router.layer(axum::middleware::from_fn(|req:axum::extract::Request,next:axum::middleware::Next|async move{use axum::response::IntoResponse;if req.headers().get("authorization").and_then(|v|v.to_str().ok())!=Some("Bearer test-sse-token"){return axum::http::StatusCode::UNAUTHORIZED.into_response();}next.run(req).await}));
   let ct=server.with_service(||Mock);
   let task=tokio::spawn(async move{let _=axum::serve(listener,router).await;});
-  let info=inspect(&format!("http://{bind}/sse")).await.unwrap();
+  assert!(inspect(&format!("http://{bind}/sse")).await.is_err());
+  let info=with_token(&format!("http://{bind}/sse"),true,"test-sse-token").await.unwrap();
   assert_eq!(info.transport,TransportKind::Sse);assert!(info.metadata_complete);
   ct.cancel();task.abort();let _=task.await;
  }
