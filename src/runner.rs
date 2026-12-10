@@ -31,14 +31,14 @@ pub fn state(root:&Path,id:&str)->Result<Option<RunState>>{
  let path=state_path(root,id)?;if !path.exists(){return Ok(None);}
  if std::fs::metadata(&path)?.len()>4096{bail!("Runner state too large");}
  let s:RunState=serde_json::from_slice(&std::fs::read(path)?)?;
- if s.session_id!=id{bail!("Runner state session mismatch");}Ok(Some(s))
+ if s.session_id!=id||uuid::Uuid::parse_str(&s.attempt_id).map(|v|v.simple().to_string()!=s.attempt_id).unwrap_or(true)||s.attempt>5{bail!("Runner state session mismatch or invalid attempt");}Ok(Some(s))
 }
 fn save(root:&Path,s:&RunState)->Result<()>{crate::config::atomic_write(&state_path(root,&s.session_id)?,&serde_json::to_vec_pretty(s)?)}
 pub fn mark_uncertain(root:&Path,id:&str)->Result<()>{
  if let Some(mut s)=state(root,id)?{if s.uncertain(){s.status="uncertain".into();s.at=crate::relay::now();save(root,&s)?;}}Ok(())
 }
 pub fn acknowledge(root:&Path,id:&str)->Result<()>{
- let mut s=state(root,id)?.context("No runner state")?;if !s.uncertain()&&!matches!(s.status.as_str(),"quota_limited"|"approval_required"|"context_full"){bail!("No blocked or uncertain state to acknowledge");}
+ let mut s=state(root,id)?.context("No runner state")?;if !s.uncertain()&&!matches!(s.status.as_str(),"quota_limited"|"approval_required"|"context_full"|"completed"|"stopped"|"transient_failure"){bail!("No terminal or uncertain state to acknowledge");}
  s.status="acknowledged".into();s.at=crate::relay::now();save(root,&s)
 }
 fn disposition(report:Option<ResultReport>,id:&str,attempt_id:&str,exit_success:bool)->(&'static str,bool){
@@ -55,7 +55,7 @@ fn disposition(report:Option<ResultReport>,id:&str,attempt_id:&str,exit_success:
 pub async fn run(root:PathBuf,id:String,settings:Settings,policy:IpPolicy)->Result<RunState>{
  settings.validate()?;let store=SessionStore::new(&root);let cp=store.load(&id)?;
  if matches!(cp.outcome,Outcome::QuotaLimited|Outcome::ApprovalRequired|Outcome::Uncertain|Outcome::Completed|Outcome::Stopped|Outcome::ContextFull|Outcome::Running){bail!("Checkpoint requires manual review before a new runner start");}
- if state(&root,&id)?.map(|s|s.uncertain()||matches!(s.status.as_str(),"quota_limited"|"approval_required"|"context_full")).unwrap_or(false){bail!("Existing runner state requires review; do not blindly restart");}
+ if state(&root,&id)?.map(|s|s.uncertain()||matches!(s.status.as_str(),"quota_limited"|"approval_required"|"context_full"|"completed"|"stopped"|"transient_failure")).unwrap_or(false){bail!("Existing runner state requires review; do not blindly restart");}
  let dir=store.directory(&id)?;
  // The total budget includes network waits, subprocesses and retry delays.
  let deadline=tokio::time::Instant::now()+Duration::from_secs(settings.timeout_seconds);

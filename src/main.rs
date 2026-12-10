@@ -10,7 +10,7 @@ fn main(){
         let text=format!("{error:#}");
         eprintln!("{text}");
         let args:Vec<_>=std::env::args_os().skip(1).collect();
-        let smoke=args.iter().any(|a|a=="--smoke-gui"||a=="--self-check"||a=="--apply-update");
+        let smoke=args.iter().any(|a|a=="--smoke-gui"||a=="--self-check"||a=="--apply-update"||a=="--bridge");
         if let Ok(exe)=std::env::current_exe(){if let Some(dir)=exe.parent(){let path=dir.join("startup-error.txt");let safe=if text.starts_with("GUI failed:"){text.chars().take(2000).collect::<String>()}else{"Startup failed before GUI initialization. Check portable directory permissions, existing instance and configuration.".into()};let _=fs::write(path,safe);}}
         #[cfg(windows)]if !smoke{
             let message:Vec<u16>="TunnelDeck could not start. Check startup-error.txt beside the executable. Try --renderer glow if DirectX is unavailable.".encode_utf16().chain(Some(0)).collect();
@@ -28,6 +28,14 @@ fn run()->anyhow::Result<()> {
         Queue::open(&temp.path().join("relay.sqlite3"))?;
         #[cfg(windows)] {let vault=DpapiVault::new(temp.path().join("secrets"));vault.put("self-check",b"test")?;let value=vault.get("self-check")?;anyhow::ensure!(value.as_slice()==b"test","DPAPI roundtrip failed");}
         return Ok(());
+    }
+    if args.first().and_then(|s|s.to_str())==Some("--bridge"){
+        anyhow::ensure!(args.len()==2,"Use --bridge <absolute settings JSON path>");
+        let path=Path::new(&args[1]);anyhow::ensure!(path.is_absolute(),"Bridge settings path must be absolute");
+        let settings=mcp_tunnel_deck::bridge::Settings::load(path)?;
+        let exe=std::env::current_exe()?;let portable=exe.parent().ok_or_else(||anyhow::anyhow!("Missing portable directory"))?;
+        let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        return rt.block_on(mcp_tunnel_deck::bridge::run(settings,&portable.join("data/secrets")));
     }
     if args.first().and_then(|s|s.to_str())==Some("--apply-update"){
         anyhow::ensure!(args.len()==4,"Invalid update arguments");
@@ -282,7 +290,7 @@ impl eframe::App for Deck {
                         ui.label(catalog.get("runner_retries"));if ui.add(egui::DragValue::new(&mut self.runner_settings.retry_limit).range(0..=5)).changed(){self.runner_confirm=false;}
                         if let Ok(Some(state))=runner::state(&self.root,&self.session_id){
                             ui.small(format!("{} · #{}",state.status,state.attempt+1));
-                            if (state.uncertain()||matches!(state.status.as_str(),"quota_limited"|"approval_required"|"context_full"))&&snapshot.runner_active.is_none()&&ui.button(catalog.get("runner_ack")).clicked(){self.message=match runner::acknowledge(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
+                            if (state.uncertain()||matches!(state.status.as_str(),"quota_limited"|"approval_required"|"context_full"|"completed"|"stopped"|"transient_failure"))&&snapshot.runner_active.is_none()&&ui.button(catalog.get("runner_ack")).clicked(){self.message=match runner::acknowledge(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
                         }
                         if let Some(id)=&snapshot.runner_active{ui.small(format!("{}: {id}",catalog.get("running")));if ui.button(catalog.get("stop")).clicked(){let _=self.controller.tx.send(Action::StopRunner);}}
                         else{

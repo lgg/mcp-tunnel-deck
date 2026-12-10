@@ -19,3 +19,4 @@ pub mod checkpoint;
 pub mod handoff_backend;
 pub mod sessions;
 pub mod runner;
+pub mod bridge;
