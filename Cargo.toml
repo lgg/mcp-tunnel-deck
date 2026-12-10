@@ -17,6 +17,10 @@ tempfile = "3"
 zeroize = "1"
 fs2 = "0.4"
 uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+axum = "0.8"
+rmcp = { version = "=0.8.4", features = ["client", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
+schemars = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

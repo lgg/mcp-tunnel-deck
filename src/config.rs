@@ -53,11 +53,12 @@ pub struct Config {
     pub dark: bool,
     pub ip: IpPolicy,
     pub relay_enabled: bool,
+    pub relay: crate::relay_config::RelayConfig,
     pub profiles: Vec<Profile>,
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { version: 1, locale: "system".into(), dark: true, ip: IpPolicy::default(), relay_enabled: false, profiles: vec![
+        Self { version: 1, locale: "system".into(), dark: true, ip: IpPolicy::default(), relay_enabled: false, relay: crate::relay_config::RelayConfig::default(), profiles: vec![
             Profile { id: "browser-neo".into(), name: "BrowserOS Neo".into(), endpoint: "http://127.0.0.1:9010/mcp".into(), ..Profile::default() },
             Profile { id: "mobile-mcp".into(), name: "Mobile MCP".into(), endpoint: "http://127.0.0.1:9020/mcp".into(), ..Profile::default() },
         ] }
@@ -67,6 +68,7 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         if self.version != 1 { bail!("Unsupported config schema version"); }
         self.ip.validate()?;
+        self.relay.validate()?;
         let mut ids = BTreeSet::new();
         for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }
         for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
