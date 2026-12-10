@@ -1,0 +1,40 @@
+[package]
+name = "mcp-tunnel-deck"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+toml = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wgpu", "x11"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+tempfile = "3"
+zeroize = "1"
+fs2 = "0.4"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+semver = "1"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+axum = "0.8"
+rmcp = { version = "=0.8.4", features = ["client", "transport-streamable-http-client-reqwest", "transport-streamable-http-server", "transport-child-process"] }
+schemars = "1"
+process-wrap = { version = "=8.2.2", features = ["tokio1"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
+windows = { version = "0.61", features = ["Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Globalization", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.55"
+tray-icon = { version = "=0.19.3", default-features = false }
+
+[profile.release]
+lto = "thin"
+strip = true
+

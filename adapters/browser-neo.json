@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "id": "browser-neo",
+  "name": "BrowserOS Neo",
+  "endpoint": "http://127.0.0.1:9010/mcp",
+  "mode": "observe",
+  "setup_hint": "Select the installed BrowserOS Neo executable and confirm the local MCP endpoint."
+}

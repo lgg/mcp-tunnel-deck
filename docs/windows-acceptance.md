@@ -1,0 +1,21 @@
+# Windows migration and acceptance
+
+## Before changing existing tunnels
+
+1. Extract the portable archive in a writable user-owned folder; compare the ZIP SHA-256 with the published .sha256 file. Launch as the same Windows account that will use the vault. No administrator rights are needed. Do not use a shared writeable directory.
+2. Existing BrowserOS Neo and Mobile MCP remain untouched. Confirm their actual local ports; defaults are Neo 9010, Mobile MCP 9020, optional Relay 9030. In Profiles, choose Find existing tunnel profiles (read-only AppData YAML inventory) and add the desired profiles in observation mode. Confirm each actual MCP endpoint and health port. The usual health ports are 8080, 8081, 8082; never launch two clients on the same health port or against the same tunnel ID.
+3. In Settings choose your existing official tunnel-client.exe or the managed mode; save while owned workloads are stopped. In Updates explicitly check/download the official binary if using managed mode. Enter existing Tunnel ID and API-key values in the vault locally, then reference their IDs in the selected managed profile. Imported YAML can have its own environment/file references: inspect them and remove unintended plaintext in the original file yourself. TunnelDeck does not rewrite it. Test doctor before handover. Never paste secrets into chat or logs.
+4. Stop the old tunnel using its own controls, confirm its health listener is free, switch the imported profile to managed launch, save and start. Verify its actual control-plane readiness and a harmless MCP request. Repeat individually. Do not terminate externally observed processes from TunnelDeck. To revert, stop the owned process, switch to observe and start the original profile manually; original YAML is unchanged.
+5. For optional IP guard, configure exact public IPv4/IPv6 allowlist and trusted HTTPS lookup. Test a disallowed VPN exit and an unavailable network; no managed workloads should start until an allowed result. Already-running workloads stay alive unless you opt into stop-on-mismatch. Observed IP is not proof VPN is off; routing may change between checks.
+6. Relay is disabled by default. Enable only if needed. Configure exact local approved chat aliases and fixed messages in the Relay settings, leave dry-run enabled initially, then test a harmless probe. A successful send means observed submission, not completion of the chat response. Resolve an uncertain state manually, never automatically replay it. No arbitrary remote prompts, scripts, recursive scheduling or bypass of platform limits.
+
+## Automated vs real machine checks
+
+The release workflow tests Rust units and mock loopback MCP/health peers, builds the Windows executable, executes its self-check in a clean extracted folder and launches the GUI briefly. A mock success is not a real BrowserOS, Mobile MCP, OpenAI tunnel or VPN acceptance result. Record real results separately: actual tunnel readiness, stop/start/restart, reboot and tray, missing npx/ADB, IP changes and sleep/resume, multiple monitors and DPI, EN/RU layout, idle CPU and memory separate from children, updater/rollback, Relay probe and dry-run. Verify that raw keys, chat messages and child output are absent from diagnostic exports.
+
+The first release targets Streamable HTTP on explicit loopback URLs. Legacy SSE, full auth-required discovery categorization, custom Windows folder ACL provisioning, and real-machine measurements remain limitations until validated/implemented. A portable DPAPI vault is tied to the current Windows user; it is not a cross-machine export format. #12 remains roadmap.
+
+## New catalog and checkpoint checks
+
+- Recommended: verify upstream links, PATH evidence, Docker Toolkit profile inventory, actual MCP handshake and observe-only profile import are distinct. No automatic tunnel or install. Test Docker not installed, Toolkit disabled, and installed but disconnected server. STDIO and gateway authentication require supported configuration and are not inferred.
+- Sessions: save a non-secret checkpoint, reload it, export handoff, verify quota waits, context exhaustion produces a handoff recommendation, uncertain state requires inspection and completion does not retry. This UI is a manual checkpoint foundation, not an unattended chat orchestrator. External model/provider integration is deferred.

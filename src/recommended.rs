@@ -1,0 +1,121 @@
+//! Bundled, data-only recommendations. Discovery never installs packages or exposes a tunnel.
+use anyhow::{bail,Result};
+use serde::Deserialize;
+use std::{collections::BTreeSet,path::PathBuf};
+#[derive(Clone,Debug,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recommendation{
+ pub id:String,pub name:String,pub category:String,pub source:String,pub install:String,pub releases:String,
+ pub windows:String,#[serde(default)]pub windows_download:String,pub macos:String,pub linux:String,pub prerequisites:Vec<String>,pub endpoint:String,pub transport:String,pub command:String,pub hint:String,
+}
+pub fn bundled()->Result<Vec<Recommendation>>{
+ let rows:Vec<Recommendation>=serde_json::from_str(include_str!("../catalog/recommended.json"))?;
+ let mut ids=BTreeSet::new();
+ for r in &rows{
+  if !ids.insert(&r.id)||r.id.is_empty()||r.name.is_empty(){bail!("Invalid catalog identity");}
+  for link in [&r.source,&r.install,&r.releases]{let u=reqwest::Url::parse(link)?;if u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.host_str().is_none(){bail!("Invalid catalog link");}}
+  if !r.windows_download.is_empty(){let u=reqwest::Url::parse(&r.windows_download)?;if u.scheme()!="https"||u.host_str()!=Some("cdn.browseros.com")||!u.username().is_empty()||u.password().is_some(){bail!("Untrusted direct installer link");}}
+  if !r.endpoint.is_empty(){crate::discovery::validate_endpoint(&r.endpoint)?;}
+  if !matches!(r.transport.as_str(),"http"|"stdio"|"gateway"){bail!("Unknown transport");}
+  if r.transport!="http"&&!r.endpoint.is_empty(){bail!("Do not infer HTTP for stdio");}
+  if r.prerequisites.iter().any(|s|s.is_empty()||!s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')){bail!("Invalid prerequisite");}
+ }
+ Ok(rows)
+}
+impl Recommendation{
+ pub fn platform_hint(&self)->&str{if cfg!(windows){&self.windows}else if cfg!(target_os="macos"){&self.macos}else{&self.linux}}
+}
+/// PATH evidence is not an installation or protocol validation. Never execute a discovered binary.
+pub fn prerequisite_on_path(name:&str)->bool{
+ if name.is_empty()||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return false;}
+ let Some(path)=std::env::var_os("PATH")else{return false;};
+ let suffixes:&[&str]=if cfg!(windows){&[".exe",".cmd",".bat"]}else{&[""]};
+ std::env::split_paths(&path).filter(|p|p.is_absolute()).any(|p:PathBuf|suffixes.iter().any(|s|p.join(format!("{name}{s}")).is_file()))
+}
+#[cfg(test)]mod tests{use super::*;#[test]fn catalog_valid(){let c=bundled().unwrap();assert!(c.len()>=8);assert!(c.iter().any(|r|r.id=="docker-hub"&&r.endpoint.is_empty()));}#[test]fn rejects_paths(){assert!(!prerequisite_on_path("../bad"));}}
+
+#[derive(Clone,Debug,Default)]
+pub struct DockerInventory{pub profiles:Vec<DockerProfile>}
+#[derive(Clone,Debug)]
+pub struct DockerProfile{pub id:String,pub servers:Vec<DockerServer>}
+#[derive(Clone,Debug)]
+pub struct DockerServer{pub name:Option<String>,pub kind:String}
+impl DockerInventory{
+ pub fn parse(bytes:&[u8])->Result<Self>{
+  let value:serde_json::Value=serde_json::from_slice(bytes).map_err(|_|anyhow::anyhow!("Unsupported Docker profile JSON"))?;
+  let items=value.as_array().or_else(||value.get("profiles").and_then(|v|v.as_array())).ok_or_else(||anyhow::anyhow!("Unknown Docker profile format"))?;
+  if items.len()>256{bail!("Too many Docker profiles");}
+  let mut profiles=Vec::new();let mut seen=BTreeSet::new();
+  for p in items{
+   let id=p.get("id").and_then(|v|v.as_str()).filter(|s|safe_identifier(s)).ok_or_else(||anyhow::anyhow!("Invalid Docker profile ID"))?.to_owned();
+   if !seen.insert(id.clone()){bail!("Duplicate Docker profile ID");}
+   let rows=p.get("servers").and_then(|v|v.as_array()).ok_or_else(||anyhow::anyhow!("Docker profile does not include server inventory"))?;
+   if rows.len()>512{bail!("Too many servers in profile");}
+   let servers=rows.iter().map(|s|{
+    let name=s.pointer("/snapshot/server/name").and_then(|v|v.as_str()).filter(|s|safe_identifier(s)).map(str::to_owned);
+    let kind=match s.get("type").and_then(|v|v.as_str()){Some("image")=>"image",Some("registry")=>"registry",Some("remote")=>"remote",_=>"unknown"}.to_owned();
+    DockerServer{name,kind}
+   }).collect();
+   profiles.push(DockerProfile{id,servers});
+  }
+  Ok(Self{profiles})
+ }
+ pub fn contains(&self,server:&str)->bool{self.profiles.iter().any(|p|p.servers.iter().any(|s|s.name.as_deref()==Some(server)))}
+}
+fn safe_identifier(s:&str)->bool{!s.is_empty()&&!s.starts_with('-')&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
+fn docker_binary()->Result<PathBuf>{
+ use anyhow::Context;
+ let path=std::env::var_os("PATH").context("PATH unavailable")?;
+ std::env::split_paths(&path).filter(|p|p.is_absolute()).map(|p|p.join(if cfg!(windows){"docker.exe"}else{"docker"})).find(|p|p.is_file()).context("Docker CLI not detected on PATH")
+}
+pub async fn docker_inventory()->Result<DockerInventory>{
+ use tokio::io::AsyncReadExt;
+ use anyhow::Context;
+ let exe=docker_binary()?;
+ let mut cmd=tokio::process::Command::new(exe);
+ cmd.args(["mcp","profile","list","--format","json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+ #[cfg(windows)]cmd.creation_flags(0x08000000);
+ let mut child=cmd.spawn().context("Cannot start Docker CLI")?;
+ let mut out=child.stdout.take().context("Docker output unavailable")?.take(256*1024+1);
+ let (status,bytes)=tokio::time::timeout(std::time::Duration::from_secs(8),async{
+  let mut bytes=Vec::new();out.read_to_end(&mut bytes).await?;if bytes.len()>256*1024{bail!("Docker profile inventory too large");}let status=child.wait().await?;Ok::<_,anyhow::Error>((status,bytes))
+ }).await??;
+ if !status.success(){bail!("Docker MCP Toolkit unavailable or profile list failed");}
+ // Retain only validated IDs, server names and kinds. Do not retain config, secrets, URLs or policy payload.
+ DockerInventory::parse(&bytes)
+}
+#[cfg(test)]mod docker_tests{
+ use super::*;
+ #[test]fn inventory_ignores_secret_fields(){
+  let input=br#"[{"id":"dev-tools","name":"Secret","secrets":{"token":"secret"},"servers":[{"type":"image","snapshot":{"server":{"name":"dockerhub"}},"config":{"key":"secret"}},{"type":"remote","endpoint":"https://private.example/?key=secret"}]}]"#;
+  let result=DockerInventory::parse(input).unwrap();assert!(result.contains("dockerhub"));assert_eq!(result.profiles[0].servers[1].name,None);assert!(!format!("{result:?}").contains("secret"));assert!(!format!("{result:?}").contains("private.example"));
+ }
+ #[test]fn malformed_is_not_empty_success(){assert!(DockerInventory::parse(br#"{"unexpected":[]}"#).is_err());assert!(DockerInventory::parse(br#"[{"id":"dev","servers":null}]"#).is_err());}
+}
+
+#[derive(Clone,Debug)]
+pub struct DockerProbe{pub profile:String,pub server:String,pub tools:Vec<String>}
+/// Explicit opt-in local STDIO session. It may start Docker containers belonging to the selected profile.
+/// No tunnel, no arbitrary tool call, no automatic retry.
+pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
+ use anyhow::Context;
+ use rmcp::{ServiceExt,model::ClientInfo,transport::TokioChildProcess};
+ use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
+ if !safe_identifier(id)||id.starts_with('-'){bail!("Invalid Docker profile ID");}
+ let exe=docker_binary()?;
+ let mut cmd=tokio::process::Command::new(exe);
+ cmd.args(["mcp","gateway","run","--profile",id]).kill_on_drop(true);
+ let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
+ #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
+ #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
+ let id=id.to_owned();
+ tokio::time::timeout(std::time::Duration::from_secs(30),async{
+   let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Could not launch local Docker Gateway")?;
+   let client=ClientInfo::default().serve(transport).await.map_err(|_|anyhow::anyhow!("Docker Gateway MCP initialize failed"))?;
+   let name=client.peer_info().map(|p|p.server_info.name.chars().take(128).collect::<String>()).unwrap_or_default();
+   let result=client.list_tools(Default::default()).await.map_err(|_|anyhow::anyhow!("Docker Gateway tools/list failed"));
+   let _=tokio::time::timeout(std::time::Duration::from_secs(5),client.cancel()).await;
+   let tools=result?.tools.iter().take(200).map(|t|t.name.chars().take(128).collect()).collect();
+   Ok(DockerProbe{profile:id,server:name,tools})
+ }).await.map_err(|_|anyhow::anyhow!("Docker Gateway did not respond within 30 seconds; inspect Docker Desktop and authentication"))?
+}

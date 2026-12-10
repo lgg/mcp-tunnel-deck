@@ -1,0 +1,143 @@
+use anyhow::{bail,Context,Result};
+use serde::{Deserialize,Serialize};
+use serde_yaml::Value;
+use std::{path::{Path,PathBuf},time::Duration};
+use crate::{config::{LaunchMode,Profile},vault::SecretProvider};
+
+#[derive(Clone,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum ClientMode{#[default]External,Managed}
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+#[serde(default,deny_unknown_fields)]
+pub struct ClientSettings{pub mode:ClientMode,pub external_exe:PathBuf,pub managed_version:String}
+impl ClientSettings{
+    pub fn validate(&self)->Result<()>{if !self.managed_version.is_empty(){crate::updates::parse_tag(&self.managed_version)?;}Ok(())}
+    pub fn binary(&self,portable:&Path)->Result<PathBuf>{
+        let path=match self.mode{
+            ClientMode::External=>self.external_exe.clone(),
+            ClientMode::Managed=>{crate::updates::parse_tag(&self.managed_version)?;find_binary(&portable.join("bin/tunnel-client").join(&self.managed_version),"tunnel-client.exe")?}
+        };
+        if !path.is_absolute()||!path.is_file(){bail!("Select a valid tunnel-client executable or install the managed client");}
+        Ok(path)
+    }
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(default,deny_unknown_fields)]
+pub struct Binding{pub profile_file:Option<PathBuf>,pub health_port:u16,pub tunnel_id_secret:String,pub api_key_secret:String}
+impl Default for Binding{fn default()->Self{Self{profile_file:None,health_port:8080,tunnel_id_secret:String::new(),api_key_secret:String::new()}}}
+impl Binding{
+    pub fn validate(&self,mode:&LaunchMode)->Result<()>{
+        if self.health_port<1024{bail!("Tunnel health port must be 1024–65535");}
+        if !matches!(mode,LaunchMode::Observe|LaunchMode::Direct){bail!("Tunnel supports observe or direct launch mode only");}
+        if *mode==LaunchMode::Direct&&self.profile_file.is_none()&&(self.tunnel_id_secret.is_empty()||self.api_key_secret.is_empty()){bail!("New tunnel requires tunnel ID and API key secret references");}
+        if let Some(path)=&self.profile_file{if !path.is_absolute(){bail!("Imported profile path must be absolute");}}
+        Ok(())
+    }
+    pub fn health_url(&self)->String{format!("http://127.0.0.1:{}",self.health_port)}
+}
+pub fn prepare(profile:&Profile,settings:&ClientSettings,portable:&Path)->Result<Profile>{
+    let mut p=profile.clone();
+    let Some(t)=&profile.tunnel else{return Ok(p);};
+    if profile.mode==LaunchMode::Observe{return Ok(p);}
+    p.executable=settings.binary(portable)?.to_string_lossy().to_string();
+    p.args=vec!["run".into()];
+    if let Some(path)=&t.profile_file{
+        if !path.is_file(){bail!("Imported tunnel profile not found");}
+        p.args.extend(["--profile-file".into(),path.to_string_lossy().to_string(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
+        let raw=std::fs::read(path)?;
+        if raw.len()>1024*1024{bail!("Imported profile too large");}
+        let config:Value=serde_yaml::from_slice(&raw)?;
+        if config.get("health").and_then(|v|v.get("unix_socket")).and_then(Value::as_str).map(|s|!s.is_empty()).unwrap_or(false){bail!("Imported profile uses a Unix health socket");}
+        let endpoint=config.get("mcp").and_then(|v|v.get("server_urls")).and_then(Value::as_sequence).and_then(|items|items.iter().find(|item|item.get("channel").and_then(Value::as_str)==Some("main"))).and_then(|item|item.get("url")).and_then(Value::as_str).or_else(||config.get("mcp").and_then(|v|v.get("server_url")).and_then(Value::as_str));
+        if endpoint!=Some(p.endpoint.as_str()){bail!("Imported profile MCP endpoint does not match the configured endpoint");}
+    }else{
+        crate::discovery::validate_endpoint(&p.endpoint)?;
+        p.args.extend(["--mcp.server-url".into(),p.endpoint.clone(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
+    }
+    // Only the child receives credentials. No secret values in argv or generated files.
+    for(key,id)in [("CONTROL_PLANE_TUNNEL_ID",&t.tunnel_id_secret),("CONTROL_PLANE_API_KEY",&t.api_key_secret)]{
+        if !id.is_empty(){p.env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.insert(key.into(),id.clone());}
+    }
+    p.hide_console=true;Ok(p)
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ImportedProfile{pub name:String,pub path:PathBuf,pub health_address:Option<String>,pub endpoint:Option<String>}
+pub fn inventory(directory:&Path)->Result<Vec<ImportedProfile>>{
+    let mut out=Vec::new();if !directory.exists(){return Ok(out);}
+    for entry in std::fs::read_dir(directory)?{
+        let path=entry?.path();
+        if !matches!(path.extension().and_then(|x|x.to_str()),Some("yaml"|"yml"))||!path.is_file()||std::fs::metadata(&path)?.len()>1024*1024{continue;}
+        let Some(name)=path.file_stem().and_then(|s|s.to_str()).map(str::to_owned)else{continue;};
+        if !valid_profile_name(&name){continue;}
+        let raw=std::fs::read(&path)?;
+        let value:Value=match serde_yaml::from_slice(&raw){Ok(v)=>v,Err(_)=>continue};
+        let health_address=value.get("health").and_then(|v|v.get("listen_addr")).and_then(Value::as_str).map(str::to_owned);
+        let endpoint=value.get("mcp").and_then(|v|v.get("server_urls")).and_then(Value::as_sequence).and_then(|items|items.iter().find(|item|item.get("channel").and_then(Value::as_str)==Some("main"))).and_then(|item|item.get("url")).and_then(Value::as_str).or_else(||value.get("mcp").and_then(|v|v.get("server_url")).and_then(Value::as_str)).filter(|u|crate::discovery::validate_endpoint(u).map(|p|p.query().is_none()).unwrap_or(false)).map(str::to_owned);
+        out.push(ImportedProfile{name,path,health_address,endpoint});
+    }
+    out.sort_by(|a,b|a.name.cmp(&b.name));Ok(out)
+}
+impl ImportedProfile{
+    pub fn observed(&self)->Result<Profile>{
+        let addr=self.health_address.as_deref().context("Imported profile has no fixed health listener")?;
+        let port=addr.strip_prefix("127.0.0.1:").context("Use a fixed 127.0.0.1 health listener")?.parse::<u16>()?;
+        let endpoint=self.endpoint.clone().context("Unsupported or non-loopback MCP target")?;
+        let profile=Profile{id:format!("tunnel-{}",self.name),name:self.name.clone(),endpoint,mode:LaunchMode::Observe,tunnel:Some(Binding{profile_file:Some(self.path.clone()),health_port:port,..Binding::default()}),restart:true,..Profile::default()};
+        profile.validate()?;Ok(profile)
+    }
+}
+pub fn valid_profile_name(s:&str)->bool{!s.is_empty()&&s.len()<=65&&s.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'||c==b'_')}
+pub fn default_inventory()->Result<Vec<ImportedProfile>>{let Some(root)=std::env::var_os("APPDATA")else{return Ok(vec![]);};inventory(&PathBuf::from(root).join("tunnel-client"))}
+pub async fn health(binding:&Binding)->Result<bool>{
+    let url=binding.health_url();
+    let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build()?;
+    let live=client.get(format!("{url}/healthz")).send().await?.status().is_success();
+    let ready=client.get(format!("{url}/readyz")).send().await?.status().is_success();
+    Ok(live&&ready)
+}
+pub async fn version(binary:&Path)->Result<String>{
+    let mut cmd=tokio::process::Command::new(binary);cmd.arg("--version").kill_on_drop(true);
+    #[cfg(windows)]cmd.creation_flags(0x08000000);
+    let output=tokio::time::timeout(Duration::from_secs(5),cmd.output()).await??;
+    if !output.status.success()||output.stdout.len()>1024{bail!("Unable to query tunnel-client version");}
+    let s=String::from_utf8_lossy(&output.stdout);
+    let version=s.split_whitespace().find_map(|s|semver::Version::parse(s.trim_start_matches('v')).ok()).context("Unrecognized tunnel-client version")?;
+    Ok(version.to_string())
+}
+pub async fn doctor(profile:&Profile,vault:&dyn SecretProvider)->Result<String>{
+    let mut p=profile.clone();
+    if p.tunnel.is_none()||p.mode!=LaunchMode::Direct{bail!("Doctor requires a managed tunnel launch profile");}
+    if p.args.first().map(String::as_str)!=Some("run"){bail!("Invalid tunnel command");}
+    p.args[0]="doctor".into();p.args.push("--explain".into());
+    let mut cmd=tokio::process::Command::new(&p.executable);cmd.args(&p.args).envs(&p.env).kill_on_drop(true);
+    for(key,id)in &p.secret_env{let secret=vault.get(id)?;cmd.env(key,std::str::from_utf8(&secret)?);}
+    #[cfg(windows)]cmd.creation_flags(0x08000000);
+    // Doctor is read-only. Only fixed diagnostic classifications leave the process.
+    let output=tokio::time::timeout(Duration::from_secs(30),cmd.output()).await??;
+    if output.status.success(){return Ok("Tunnel doctor passed".into());}
+    let combined=format!("{} {}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr)).to_ascii_lowercase();
+    Ok(format!("Tunnel doctor failed: {} · {}",output.status,crate::supervisor::classify_output(&combined).unwrap_or("Check profile, credentials, permissions and endpoint")))
+}
+pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
+    let mut found=Vec::new();let mut stack=vec![(root.to_path_buf(),0)];
+    while let Some((dir,depth))=stack.pop(){
+        if depth>4{continue;}
+        for entry in std::fs::read_dir(dir)?{let entry=entry?;let kind=entry.file_type()?;if kind.is_symlink(){continue;}if kind.is_dir(){stack.push((entry.path(),depth+1));}else if kind.is_file()&&entry.file_name()==name{found.push(entry.path());}}
+    }
+    if found.len()!=1{bail!("Expected exactly one {name}");}Ok(found.remove(0))
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[tokio::test]
+    async fn health_checks_distinguish_ready(){
+        use axum::{Router,routing::get,http::StatusCode};
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let task=tokio::spawn(async move{let _=axum::serve(listener,Router::new().route("/healthz",get(||async{StatusCode::OK})).route("/readyz",get(||async{StatusCode::SERVICE_UNAVAILABLE}))).await;});
+        assert!(!health(&Binding{health_port:port,..Default::default()}).await.unwrap());task.abort();
+    }
+    #[test]fn inventory_read_only(){
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("mobile-mcp.yaml");let body="health:\n  listen_addr: '127.0.0.1:8081'\nmcp:\n  server_urls:\n  - channel: main\n    url: 'http://127.0.0.1:9020/mcp'\n";
+        std::fs::write(&path,body).unwrap();let profiles=inventory(d.path()).unwrap();assert_eq!(profiles[0].observed().unwrap().tunnel.unwrap().health_port,8081);assert_eq!(std::fs::read_to_string(path).unwrap(),body);
+    }
+}

@@ -1,0 +1,152 @@
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{collections::{BTreeMap, BTreeSet}, fs, net::IpAddr, path::{Path, PathBuf}};
+use crate::gate::IpPolicy;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchMode { #[default] Observe, Direct, Cmd, PowerShell }
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Profile {
+    pub id: String,
+    pub tunnel: Option<crate::tunnel::Binding>,
+    pub name: String,
+    pub endpoint: String,
+    pub mode: LaunchMode,
+    pub executable: String,
+    pub args: Vec<String>,
+    pub shell_command: String,
+    pub cwd: Option<PathBuf>,
+    pub env: BTreeMap<String, String>,
+    pub secret_env: BTreeMap<String, String>,
+    pub depends_on: Vec<String>,
+    pub auto_start: bool,
+    pub restart: bool,
+    pub hide_console: bool,
+}
+
+impl Profile {
+    pub fn validate(&self) -> Result<()> {
+        if self.id.is_empty() || self.id.len() > 80 || !self.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') { bail!("Invalid profile ID"); }
+        if self.name.trim().is_empty() { bail!("Profile name is empty"); }
+        if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; }
+        if !self.endpoint.is_empty() { crate::discovery::validate_endpoint(&self.endpoint)?; }
+        match self.mode {
+            LaunchMode::Direct if self.tunnel.is_none() && self.executable.trim().is_empty() => bail!("Executable is required"),
+            LaunchMode::Cmd | LaunchMode::PowerShell if self.shell_command.trim().is_empty() => bail!("Shell command is required"),
+            _ => {}
+        }
+        if self.env.keys().any(|k| { let key=k.to_ascii_uppercase(); key.ends_with("_TOKEN")||key.ends_with("_API_KEY")||key.ends_with("_SECRET")||key.ends_with("_PASSWORD")||matches!(key.as_str(),"TOKEN"|"PASSWORD"|"SECRET"|"API_KEY"|"AUTHORIZATION"|"CONTROL_PLANE_TUNNEL_ID") }) { bail!("Sensitive environment variables must use secret references"); }
+        let mut names=BTreeSet::new();
+        if self.env.keys().chain(self.secret_env.keys()).any(|k|!names.insert(k.to_ascii_uppercase())) { bail!("Duplicate environment key (case insensitive)"); }
+        for k in self.env.keys().chain(self.secret_env.keys()) {
+            if k.is_empty() || k.contains('=') || k.contains('\0') { bail!("Invalid environment key"); }
+        }
+        if self.depends_on.iter().any(|id| id == &self.id) { bail!("Self dependency"); }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub version: u32,
+    pub locale: String,
+    pub dark: bool,
+    pub start_with_windows: bool,
+    pub close_to_tray: bool,
+    pub widget_always_on_top: bool,
+    pub github_token_secret: String,
+    pub ip: IpPolicy,
+    pub relay_enabled: bool,
+    pub tunnel_client: crate::tunnel::ClientSettings,
+    pub relay: crate::relay_config::RelayConfig,
+    pub profiles: Vec<Profile>,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self { version: 1, locale: "system".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
+            Profile { id: "browser-neo".into(), name: "BrowserOS Neo".into(), endpoint: "http://127.0.0.1:9010/mcp".into(), ..Profile::default() },
+            Profile { id: "mobile-mcp".into(), name: "Mobile MCP".into(), endpoint: "http://127.0.0.1:9020/mcp".into(), ..Profile::default() },
+        ] }
+    }
+}
+impl Config {
+    pub fn validate(&self) -> Result<()> {
+        if self.version != 1 { bail!("Unsupported config schema version"); }
+        self.ip.validate()?;
+        self.relay.validate()?;
+        self.tunnel_client.validate()?;
+        if self.profiles.len() > 100 { bail!("Maximum 100 profiles"); }
+        let mut ids = BTreeSet::new();
+        for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }
+        for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
+        let mut endpoint_ports=BTreeSet::new();let mut endpoints=BTreeSet::new();
+        for p in &self.profiles { if p.tunnel.is_none()&&!p.endpoint.is_empty(){let url=crate::discovery::validate_endpoint(&p.endpoint)?;if !endpoints.insert(url.to_string()){bail!("Duplicate local MCP endpoint");}endpoint_ports.insert(url.port_or_known_default().context("Endpoint port missing")?);}}
+        let mut health_ports=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();
+        for p in &self.profiles { if let Some(t)=&p.tunnel {
+            if !health_ports.insert(t.health_port)||endpoint_ports.contains(&t.health_port)||(self.relay_enabled&&t.health_port==self.relay.port) { bail!("Conflicting tunnel health port"); }
+            if !t.tunnel_id_secret.is_empty()&&!tunnel_ids.insert(t.tunnel_id_secret.to_ascii_lowercase()){bail!("Duplicate tunnel ID secret reference");}
+            if let Some(f)=&t.profile_file{let key=f.to_string_lossy().to_ascii_lowercase();if !profile_files.insert(key){bail!("Duplicate imported tunnel profile");}}
+        } }
+        self.start_order()?;
+        Ok(())
+    }
+    pub fn start_order(&self) -> Result<Vec<String>> {
+        let mut done = BTreeSet::new();
+        let mut order = Vec::new();
+        while order.len() < self.profiles.len() {
+            let before = order.len();
+            for p in &self.profiles {
+                if !done.contains(&p.id) && p.depends_on.iter().all(|d| done.contains(d)) {
+                    done.insert(p.id.clone()); order.push(p.id.clone());
+                }
+            }
+            if before == order.len() { bail!("Dependency cycle or missing dependency"); }
+        }
+        Ok(order)
+    }
+    pub fn load(path: &Path) -> Result<Self> {
+        if !path.exists() { return Ok(Self::default()); }
+        if fs::metadata(path)?.len()>4*1024*1024 {bail!("Config exceeds size limit");}
+        let value: Self = serde_json::from_slice(&fs::read(path)?).context("Invalid config; original has not been changed")?;
+        value.validate()?; Ok(value)
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        atomic_write(path, &serde_json::to_vec_pretty(self)?)
+    }
+}
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let parent = path.parent().context("No parent directory")?;
+    fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?; tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+pub fn parse_ip_list(value: &str) -> Result<Vec<IpAddr>> {
+    value.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(|s| s.parse().with_context(|| format!("Invalid IP address: {s}"))).collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn default_valid() { Config::default().validate().unwrap(); }
+    #[test] fn dependency_order_and_cycle() {
+        let mut c = Config::default();
+        c.profiles[0].depends_on.push("mobile-mcp".into());
+        assert_eq!(c.start_order().unwrap(), vec!["mobile-mcp", "browser-neo"]);
+        c.profiles[1].depends_on.push("browser-neo".into());
+        assert!(c.validate().is_err());
+    }
+    #[test] fn bad_config_does_not_replace_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, "broken").unwrap();
+        assert!(Config::load(&path).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "broken");
+    }
+}

@@ -1,0 +1,11 @@
+/target/
+/data/
+/logs/
+/bin/
+/dist/
+*.zip
+*.exe
+*.sqlite3*
+*.enc
+*.tmp
+.env

@@ -1,0 +1,133 @@
+name: Final Windows portable release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - develop/rust-portable-v0.1.0
+    paths:
+      - .github/workflows/release.yml
+
+concurrency:
+  group: tunneldeck-v0.1.0-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/rust-portable-v0.1.0'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+      - name: Resolve lockfile
+        shell: pwsh
+        run: cargo generate-lockfile
+      - name: Unit and local mock integration tests
+        shell: pwsh
+        run: cargo test --locked --all-targets
+      - name: Compile release
+        shell: pwsh
+        run: cargo build --locked --release
+      - name: Assemble portable directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist/portable,dist/out -Force | Out-Null
+          Copy-Item target/release/mcp-tunnel-deck.exe dist/portable/TunnelDeck.exe
+          Copy-Item README.md,CHANGELOG.md dist/portable/
+          Copy-Item -Recurse locales,adapters,docs,catalog dist/portable/
+          Compress-Archive -Path dist/portable/* -DestinationPath dist/out/TunnelDeck-v0.1.0-windows-x64.zip
+          $zip = 'dist/out/TunnelDeck-v0.1.0-windows-x64.zip'
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  TunnelDeck-v0.1.0-windows-x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
+          Copy-Item Cargo.lock dist/out/Cargo.lock
+      - name: Verify clean portable preflight and launch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'TunnelDeck smoke folder'
+          Expand-Archive dist/out/TunnelDeck-v0.1.0-windows-x64.zip $root
+          $exe = Join-Path $root 'TunnelDeck.exe'
+          $check = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw "Portable self-check failed: $($check.ExitCode)" }
+          $env:WGPU_BACKEND = 'dx12'
+          $app = Start-Process -FilePath $exe -ArgumentList '--smoke-gui' -PassThru
+          try {
+            if (!$app.WaitForExit(60000)) { throw 'GUI smoke timed out before clean exit' }
+            $app.Refresh()
+            if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
+            if (!(Test-Path (Join-Path $root 'data/gui-smoke-ok'))) { throw 'Actual GUI frame marker missing' }
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
+            $errorFile = Join-Path $root 'startup-error.txt'
+            if (Test-Path $errorFile) { Get-Content $errorFile }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-portable-verified
+          path: dist/out/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: windows
+    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/develop/rust-portable-v0.1.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-portable-verified
+          path: verified
+      - name: Verify artifact and exact PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd verified && sha256sum -c TunnelDeck-v0.1.0-windows-x64.zip.sha256)
+          git fetch origin master develop/rust-portable-v0.1.0
+          test "$(git rev-parse origin/develop/rust-portable-v0.1.0)" = "$GITHUB_SHA"
+          test "$(git rev-parse origin/master)" = "9589f5cd8575b089f16165488733de9f2e8e5945"
+          test "$(gh pr view 13 --json headRefOid --jq .headRefOid)" = "$GITHUB_SHA"
+          test "$(gh pr view 13 --json state --jq .state)" = "OPEN"
+          if gh release view v0.1.0 >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite"; exit 1
+          fi
+      - name: Commit tested lockfile, merge and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp verified/Cargo.lock Cargo.lock
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Cargo.lock
+          if ! git diff --cached --quiet; then git commit -m 'Pin verified Windows release dependency lockfile'; fi
+          git push origin HEAD:develop/rust-portable-v0.1.0
+          tested_head="$(git rev-parse HEAD)"
+          gh pr merge 13 --merge --match-head-commit "$tested_head"
+          merged="$(gh pr view 13 --json mergeCommit --jq .mergeCommit.oid)"
+          test -n "$merged"
+          git fetch origin master
+          test "$(git rev-parse origin/master)" = "$merged"
+          git merge-base --is-ancestor "$tested_head" "$merged"
+          gh release create v0.1.0 verified/TunnelDeck-v0.1.0-windows-x64.zip verified/TunnelDeck-v0.1.0-windows-x64.zip.sha256 --target "$merged" --title 'TunnelDeck v0.1.0 — Windows x64 Portable' --notes 'First Windows portable release including recommended MCP catalog, Docker profile inventory and local STDIO probe, multi-session checkpoints, bounded explicit local runner and optional reviewed handoff providers. Automated unit, local mock integration, build, and portable smoke checks passed in the release workflow. Real BrowserOS Neo, Mobile MCP, Docker Toolkit, OpenAI tunnel credentials, VPN, and desktop acceptance remain to be verified on the target machine. Native provider-specific agent session resume adapters and live provider acceptance remain outstanding; no browser quota rollover. See docs/windows-acceptance.md.'
