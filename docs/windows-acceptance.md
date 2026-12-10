@@ -14,3 +14,8 @@
 The release workflow tests Rust units and mock loopback MCP/health peers, builds the Windows executable, executes its self-check in a clean extracted folder and launches the GUI briefly. A mock success is not a real BrowserOS, Mobile MCP, OpenAI tunnel or VPN acceptance result. Record real results separately: actual tunnel readiness, stop/start/restart, reboot and tray, missing npx/ADB, IP changes and sleep/resume, multiple monitors and DPI, EN/RU layout, idle CPU and memory separate from children, updater/rollback, Relay probe and dry-run. Verify that raw keys, chat messages and child output are absent from diagnostic exports.
 
 The first release targets Streamable HTTP on explicit loopback URLs. Legacy SSE, full auth-required discovery categorization, custom Windows folder ACL provisioning, and real-machine measurements remain limitations until validated/implemented. A portable DPAPI vault is tied to the current Windows user; it is not a cross-machine export format. #12 remains roadmap.
+
+## New catalog and checkpoint checks
+
+- Recommended: verify upstream links, PATH evidence, Docker Toolkit profile inventory, actual MCP handshake and observe-only profile import are distinct. No automatic tunnel or install. Test Docker not installed, Toolkit disabled, and installed but disconnected server. STDIO and gateway authentication require supported configuration and are not inferred.
+- Sessions: save a non-secret checkpoint, reload it, export handoff, verify quota waits, context exhaustion produces a handoff recommendation, uncertain state requires inspection and completion does not retry. This UI is a manual checkpoint foundation, not an unattended chat orchestrator. External model/provider integration is deferred.

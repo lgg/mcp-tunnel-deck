@@ -17,7 +17,7 @@ pub struct Snapshot{
 impl Default for Snapshot{fn default()->Self{Self{entries:vec![],gate:Gate::Disabled,message:String::new(),relay:RelayView::default(),updates:UpdateView::default(),found:vec![],scanning:false,inspector:None,events:vec![],config_revision:0,saved_config:None,docker_status:String::new()}}}
 pub enum Action{Start(String),Stop(String),Restart(String),StartAll,StopAll,RestartAll,Apply(Config),RelayStart,RelayStop,RelayPause(bool),RelayCancel(String),RelayResolve(String),Scan,Inspect(String),DockerInventory,Doctor(String),CheckClient,CheckClientVersion,InstallClient,CheckApp,StageApp,ApplyStaged,ExportDiagnostics,Shutdown}
 enum ResultEvent{
-    Gate(Gate,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
+    Gate(Gate,u64,u64),Health(BTreeMap<String,bool>,BTreeMap<String,bool>,u64),Scan(anyhow::Result<Vec<discovery::Found>>),
     Inspect(anyhow::Result<discovery::ServerInfo>),DockerInventory(anyhow::Result<String>),Doctor(anyhow::Result<String>),
     ClientCheck(anyhow::Result<updates::Release>),Version(anyhow::Result<String>),
     ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<(PathBuf,String)>),
@@ -79,7 +79,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut tick=tokio::time::interval(Duration::from_secs(1));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let(mut health,mut tunnel_health)=(BTreeMap::new(),BTreeMap::new());
     let mut message=String::new();let mut gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};
-    let mut gate_time:Option<Instant>=None;let mut gate_pending=false;let mut health_pending=false;let mut health_time:Option<Instant>=None;
+    let mut gate_time:Option<Instant>=None;let mut gate_pending=false;let mut gate_epoch=0_u64;let mut health_pending=false;let mut health_time:Option<Instant>=None;
     let mut generation=0_u64;
     let(results_tx,mut results_rx)=mpsc::unbounded_channel::<ResultEvent>();
     let mut update=UpdateView::default();let mut staged:Option<(PathBuf,String)>=None;
@@ -89,13 +89,13 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
         tokio::select!{biased;
             action=rx.recv()=>{
                 match action{
-                    Some(Action::Start(id))=>{if !update.busy{request_with_dependencies(&id,&mut all);if config.ip.enabled{gate=Gate::Unavailable;gate_time=None;}}},
-                    Some(Action::StartAll)=>{if !update.busy{let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();if config.ip.enabled{gate=Gate::Unavailable;gate_time=None;}}}
+                    Some(Action::Start(id))=>{if !update.busy{request_with_dependencies(&id,&mut all);if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
+                    Some(Action::StartAll)=>{if !update.busy{let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}}
                     Some(Action::Stop(id))=>{if let Some(s)=all.get_mut(&id){s.stop().await;}},
-                    Some(Action::Restart(id))=>{if !update.busy{if let Some(s)=all.get_mut(&id){s.stop().await;}request_with_dependencies(&id,&mut all);if config.ip.enabled{gate=Gate::Unavailable;gate_time=None;}}},
+                    Some(Action::Restart(id))=>{if !update.busy{if let Some(s)=all.get_mut(&id){s.stop().await;}request_with_dependencies(&id,&mut all);if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
                     Some(Action::StopAll)=>{relay_desired=false;stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}},
-                    Some(Action::RestartAll)=>{if !update.busy{stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();if config.ip.enabled{gate=Gate::Unavailable;gate_time=None;}}},
-                    Some(Action::RelayStart)=>{if config.relay_enabled&&!update.busy{relay_desired=true;relay_error.clear();if config.ip.enabled{gate=Gate::Unavailable;gate_time=None;}}},
+                    Some(Action::RestartAll)=>{if !update.busy{stop_relay(&mut relay).await;for s in all.values_mut(){s.stop().await;}let ids:Vec<_>=all.keys().cloned().collect();for id in ids{request_with_dependencies(&id,&mut all);}relay_desired=config.relay_enabled;relay_error.clear();if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
+                    Some(Action::RelayStart)=>{if config.relay_enabled&&!update.busy{relay_desired=true;relay_error.clear();if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
                     Some(Action::RelayStop)=>{relay_desired=false;stop_relay(&mut relay).await;},
                     Some(Action::RelayPause(value))=>{let result=if let Some(r)=&relay{r.pause(value)}else{Queue::open(&db_path).and_then(|q|q.set_paused(value))};if let Err(e)=result{relay_error=e.to_string();}},
                     Some(Action::RelayCancel(id))=>{let result=if let Some(r)=&relay{r.cancel(&id)}else{Queue::open(&db_path).and_then(|q|q.cancel(&id))};if let Err(e)=result{relay_error=e.to_string();}},
@@ -139,7 +139,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
             },
             result=results_rx.recv()=>{
                 match result{
-                    Some(ResultEvent::Gate(value,g)) if g==generation=>{gate=value;gate_time=Some(Instant::now());gate_pending=false;},
+                    Some(ResultEvent::Gate(value,g,e)) if g==generation&&e==gate_epoch=>{gate=value;gate_time=Some(Instant::now());gate_pending=false;},
                     Some(ResultEvent::Health(h,t,g)) if g==generation=>{health=h;tunnel_health=t;health_time=Some(Instant::now());health_pending=false;},
                     Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("Found {} MCP endpoints",found.len());},Err(e)=>message=e.to_string(),}},
                     Some(ResultEvent::Inspect(r))=>match r{Ok(v)=>{inspector=Some(v);message="MCP handshake succeeded; tool execution not tested".into();},Err(e)=>{inspector=None;message=e.to_string();}},
@@ -160,25 +160,27 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                 let wants_work=relay_desired||relay.is_some()||all.values().any(|s|s.desired||s.pid().is_some());
                 if !config.ip.enabled{gate=Gate::Disabled;}
                 else if wants_work{
-                    if gate_time.map(|t|t.elapsed()>Duration::from_secs(8)).unwrap_or(true){gate=Gate::Unavailable;}
-                    if !gate_pending&&gate_time.map(|t|t.elapsed()>=Duration::from_secs(3)).unwrap_or(true){gate_pending=true;let policy=config.ip.clone();let tx=results_tx.clone();let g=generation;tokio::spawn(async move{let provider=HttpsIpProvider::new(policy.lookup_url.clone());let value=policy.check(&provider).await;let _=tx.send(ResultEvent::Gate(value,g));});}
+                    if gate_time.map(|t|t.elapsed()>Duration::from_secs(8)).unwrap_or(false){gate=Gate::Unavailable;}
+                    if !gate_pending&&gate_time.map(|t|t.elapsed()>=Duration::from_secs(3)).unwrap_or(true){gate_pending=true;let policy=config.ip.clone();let tx=results_tx.clone();let g=generation;let e=gate_epoch;tokio::spawn(async move{let provider=HttpsIpProvider::new(policy.lookup_url.clone());let value=policy.check(&provider).await;let _=tx.send(ResultEvent::Gate(value,g,e));});}
                 }else{gate=Gate::Unavailable;gate_time=None;}
-                if let Some(r)=&relay{r.set_allowed(gate.permits_start());}
+                let fresh_gate=if config.ip.enabled&&gate_time.map(|t|t.elapsed()>Duration::from_secs(4)).unwrap_or(true){Gate::Unavailable}else{gate.clone()};
+                if let Some(r)=&relay{r.set_allowed(fresh_gate.permits_start());}
                 if relay.is_some()&&config.ip.stop_on_mismatch&&!gate.permits_start(){stop_relay(&mut relay).await;}
                 if relay.as_ref().map(|r|!r.alive()).unwrap_or(false){stop_relay(&mut relay).await;relay_desired=false;relay_error="Relay server or worker stopped unexpectedly".into();}
-                if relay_desired&&relay.is_none()&&gate.permits_start()&&!update.busy{
+                if relay_desired&&relay.is_none()&&fresh_gate.permits_start()&&!update.busy{
                     match RelayRuntime::start(config.relay.clone(),&db_path,true).await{Ok(r)=>{relay=Some(r);relay_error.clear();},Err(e)=>{relay_desired=false;relay_error=format!("{e:#}");}}
                 }
                 if !health_pending&&health_time.map(|t|t.elapsed()>=Duration::from_secs(8)).unwrap_or(true){health_pending=true;let tx=results_tx.clone();let c=config.clone();let g=generation;tokio::spawn(async move{let(h,t)=health_batch(c).await;let _=tx.send(ResultEvent::Health(h,t,g));});}
                 for id in config.start_order().unwrap_or_default(){
                     let Some(s)=all.get(&id)else{continue;};
                     let ready=s.profile.depends_on.iter().all(|dep|all.get(dep).map(|d|if d.profile.tunnel.is_some(){tunnel_health.get(dep)==Some(&true)}else if d.profile.endpoint.is_empty(){d.state==State::Running}else{health.get(dep)==Some(&true)}).unwrap_or(false))&&(s.profile.tunnel.is_none()||health.get(&id)==Some(&true));
-                    let check_conflict=s.desired&&s.pid().is_none()&&!s.profile.endpoint.is_empty()&&gate.permits_start()&&ready;
+                    let check_conflict=s.desired&&s.pid().is_none()&&!s.profile.endpoint.is_empty()&&fresh_gate.permits_start()&&ready;
                     let collision_endpoint=s.profile.tunnel.as_ref().map(|t|t.health_url()).unwrap_or_else(||s.profile.endpoint.clone());
                     let conflict=if check_conflict{occupied(&collision_endpoint).await}else{false};
                     let s=all.get_mut(&id).expect("known supervisor");if conflict{s.block_conflict();continue;}
                     let reachable=if s.profile.tunnel.is_some(){tunnel_health.get(&id).copied()}else{health.get(&id).copied()};
-                    s.tick(&gate,ready,config.ip.stop_on_mismatch,reachable,&vault).await;
+                    let launch_gate=if s.pid().is_none(){&fresh_gate}else{&gate};
+                    s.tick(launch_gate,ready,config.ip.stop_on_mismatch,reachable,&vault).await;
                 }
             }
         }

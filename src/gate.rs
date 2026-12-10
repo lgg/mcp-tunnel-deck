@@ -43,7 +43,7 @@ impl IpPolicy {
     pub fn validate(&self) -> Result<()> {
         if self.enabled && self.allowed.is_empty() { bail!("Enabled IP guard requires at least one approved IP address"); }
         let url = reqwest::Url::parse(&self.lookup_url)?;
-        if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() { bail!("Invalid IP lookup URL"); }
+        if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() || url.query().is_some() { bail!("Invalid IP lookup URL"); }
         Ok(())
     }
     pub fn classify(&self, observed: Option<IpAddr>) -> Gate {
