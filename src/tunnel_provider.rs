@@ -90,11 +90,11 @@ async fn ngrok_ready(b:&Binding)->Result<bool>{
 impl TunnelProvider for Ngrok{
  fn validate(&self,b:&Binding,m:&LaunchMode)->Result<()>{
   validate_external(b,m)?;if !valid_name(&b.provider_name){bail!("Enter the exact named ngrok endpoint");}
-  if *m==LaunchMode::Direct{ngrok_config(b)?;}Ok(())
+  if *m==LaunchMode::Direct&&!b.profile_file.as_ref().is_some_and(|p|p.is_absolute()){bail!("Select the absolute ngrok config path");}Ok(())
  }
  fn prepare(&self,p:&Profile,_:&ClientSettings,_:&Path)->Result<Profile>{
   let mut p=base(p)?;if p.mode==LaunchMode::Observe{return Ok(p);}
-  let b=p.tunnel.clone().context("Missing ngrok binding")?;self.validate(&b,&p.mode)?;
+  let b=p.tunnel.clone().context("Missing ngrok binding")?;self.validate(&b,&p.mode)?;ngrok_config(&b)?;
   p.args=vec!["start".into(),b.provider_name.clone(),"--config".into(),b.profile_file.as_ref().context("Missing config")?.to_string_lossy().into_owned()];
   if !b.provider_secret.is_empty(){set_secret(&mut p,"NGROK_AUTHTOKEN",&b.provider_secret);}Ok(p)
  }
@@ -118,6 +118,7 @@ pub fn gemini_config(p:&Profile)->Result<String>{
  if p.tunnel.is_some(){bail!("Select the underlying local MCP, not a tunnel profile");}
  if !p.probe_auth_secret.is_empty(){bail!("Configure authentication separately in Gemini CLI; no token export");}
  let url=crate::discovery::validate_endpoint(&p.endpoint)?;
+ if url.query().is_some(){bail!("MCP URLs with query strings are not exported");}
  let key=if url.path().trim_end_matches('/').ends_with("/sse"){"url"}else{"httpUrl"};
  let mut item=serde_json::Map::new();item.insert(key.into(),serde_json::Value::String(p.endpoint.clone()));
  let mut servers=serde_json::Map::new();servers.insert(p.id.clone(),serde_json::Value::Object(item));

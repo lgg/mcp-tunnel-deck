@@ -154,7 +154,7 @@ impl eframe::App for Deck {
                                     ui.small(catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"}));
                                 });
                             });
-                            if let Some(ready)=entry.tunnel_ready{ui.small(format!("{}: {}",catalog.get("tunnel"),catalog.get(if ready{"running"}else{"unreachable"})));}
+                            if let Some(provider)=entry.provider{ui.small(format!("{} · {}",provider.label(),catalog.get("provider_local_status")));}if let Some(ready)=entry.tunnel_ready{ui.small(catalog.get(if ready{"provider_ready"}else{"unreachable"}));}
                             if !entry.detail.is_empty(){ui.small(&entry.detail);}
                             ui.separator();
                         }
@@ -166,22 +166,50 @@ impl eframe::App for Deck {
                         for (i,p) in self.config.profiles.iter_mut().enumerate(){
                             ui.push_id(i,|ui|{
                                 egui::CollapsingHeader::new(&p.name).id_salt("profile").show(ui,|ui|{
-                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);field(ui,catalog.get("endpoint"),&mut p.endpoint);field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
+                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);if field(ui,catalog.get("endpoint"),&mut p.endpoint){if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
                                     egui::ComboBox::from_id_salt("mode").selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
-                                        ui.label(catalog.get("health_port"));ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535));
-                                        let mut file=t.profile_file.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
-                                        if field(ui,catalog.get("profile_file"),&mut file){t.profile_file=if file.is_empty(){None}else{Some(PathBuf::from(file))};}
-                                        if p.mode==LaunchMode::Direct{field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
-                                    }else if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);valid_json &= json_field(ui,catalog.get("args"),&mut p.args);}
+                                        use mcp_tunnel_deck::tunnel_provider::Kind;
+                                        let previous=t.provider;
+                                        egui::ComboBox::from_id_salt("provider").width(ui.available_width().min(360.)).selected_text(t.provider.label()).show_ui(ui,|ui|{for kind in Kind::ALL{ui.selectable_value(&mut t.provider,kind,kind.label());}});
+                                        if previous!=t.provider{
+                                            let kind=t.provider;let port=t.health_port;
+                                            *t=tunnel::Binding{provider:kind,health_port:port,ready_path:if kind==Kind::Custom{"/ready".into()}else{String::new()},..Default::default()};
+                                            p.mode=LaunchMode::Observe;p.auto_start=false;p.executable.clear();p.args.clear();p.env.clear();p.secret_env.clear();
+                                            self.message=catalog.get("provider_switched").into();
+                                        }
+                                        ui.hyperlink_to(catalog.get("official_install"),t.provider.docs());
+                                        ui.label(catalog.get("health_port"));if ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535)).changed(){t.external_route_ack=false;}
+                                        if t.provider==Kind::OpenAi||t.provider==Kind::Ngrok{
+                                            let mut file=t.profile_file.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
+                                            if field(ui,catalog.get("profile_file"),&mut file){t.profile_file=if file.is_empty(){None}else{Some(PathBuf::from(file))};t.external_route_ack=false;}
+                                        }
+                                        if t.provider==Kind::OpenAi{
+                                            if p.mode==LaunchMode::Direct{field(ui,catalog.get("tunnel_id_ref"),&mut t.tunnel_id_secret);field(ui,catalog.get("api_key_ref"),&mut t.api_key_secret);}
+                                        }else{
+                                            ui.small(catalog.get("provider_external_hint"));
+                                            if t.provider==Kind::Ngrok{if field(ui,catalog.get("provider_name"),&mut t.provider_name){t.external_route_ack=false;}}
+                                            if matches!(t.provider,Kind::Cloudflare|Kind::Ngrok){if field(ui,catalog.get("provider_secret"),&mut t.provider_secret){t.external_route_ack=false;}}
+                                            if t.provider==Kind::Custom{if field(ui,catalog.get("provider_ready_path"),&mut t.ready_path){t.external_route_ack=false;}ui.small(catalog.get("provider_custom_hint"));}
+                                            if p.mode==LaunchMode::Direct{
+                                                if field(ui,catalog.get("executable"),&mut p.executable){t.external_route_ack=false;}
+                                                if t.provider==Kind::Custom{let old=p.args.clone();valid_json &= json_field(ui,catalog.get("args"),&mut p.args);if old!=p.args{t.external_route_ack=false;}}
+                                            }
+                                        }
+                                    }else{
+                                        if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);valid_json &= json_field(ui,catalog.get("args"),&mut p.args);}
+                                        if !p.endpoint.is_empty()&&ui.button(catalog.get("gemini_export")).clicked(){match mcp_tunnel_deck::tunnel_provider::gemini_config(p){Ok(s)=>{ctx.copy_text(s);self.message=catalog.get("gemini_copied").into();},Err(e)=>self.message=e.to_string()}}
+                                        ui.hyperlink_to("Gemini CLI MCP","https://geminicli.com/docs/tools/mcp-server/");
+                                    }
                                     if matches!(p.mode,LaunchMode::Cmd|LaunchMode::PowerShell){field(ui,catalog.get("shell_command"),&mut p.shell_command);}
                                     if p.mode!=LaunchMode::Observe{
                                         let mut cwd=p.cwd.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
                                         if field(ui,catalog.get("cwd"),&mut cwd){p.cwd=if cwd.is_empty(){None}else{Some(PathBuf::from(cwd))};}
-                                        valid_json &= json_field(ui,catalog.get("environment"),&mut p.env);valid_json &= json_field(ui,catalog.get("secret_environment"),&mut p.secret_env);
+                                        let old_env=p.env.clone();let old_secrets=p.secret_env.clone();valid_json &= json_field(ui,catalog.get("environment"),&mut p.env);valid_json &= json_field(ui,catalog.get("secret_environment"),&mut p.secret_env);if old_env!=p.env||old_secrets!=p.secret_env{if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
                                         let mut deps=p.depends_on.join(", ");if field(ui,catalog.get("deps"),&mut deps){p.depends_on=deps.split(',').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect();}
                                         ui.checkbox(&mut p.auto_start,catalog.get("autostart"));ui.checkbox(&mut p.restart,catalog.get("restart"));ui.checkbox(&mut p.hide_console,catalog.get("hide_console"));
                                     }
+                                    if p.mode==LaunchMode::Direct{if let Some(t)=&mut p.tunnel{if !t.provider.is_default(){ui.checkbox(&mut t.external_route_ack,catalog.get("provider_ack"));}}}
                                     if ui.button(catalog.get("remove")).clicked(){remove=Some(i);}
                                 });
                             });
@@ -189,7 +217,7 @@ impl eframe::App for Deck {
                         if let Some(i)=remove{self.config.profiles.remove(i);}
                         if ui.button(catalog.get("add")).clicked(){self.config.profiles.push(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Profile::default()});}
                         if ui.button(catalog.get("add_tunnel")).clicked(){let used:Vec<_>=self.config.profiles.iter().filter_map(|p|p.tunnel.as_ref().map(|t|t.health_port)).collect();if let Some(port)=(8080..=65535).find(|port|!used.contains(port)){self.config.profiles.push(Profile{id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:"Tunnel".into(),endpoint:"http://127.0.0.1:9010/mcp".into(),tunnel:Some(tunnel::Binding{health_port:port,..Default::default()}),restart:true,..Default::default()});}}
-                        if ui.button(catalog.get("import_tunnels")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}
+                        if ui.button(catalog.get("import_openai")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}
                         for imported in &self.imports{ui.horizontal(|ui|{ui.label(&imported.name);if ui.button(catalog.get("add")).clicked(){match imported.observed(){Ok(p) if !self.config.profiles.iter().any(|v|v.id==p.id)=>self.config.profiles.push(p),Ok(_)=>{},Err(e)=>self.message=e.to_string()}}});}
                         ui.separator();
                         if let Ok(adapters)=adapter::load_directory(&self.portable.join("adapters")){
@@ -207,7 +235,7 @@ impl eframe::App for Deck {
                         ui.separator();ui.checkbox(&mut self.config.ip.enabled,catalog.get("ip_guard"));
                         field(ui,catalog.get("allowed_ips"),&mut self.ip_input);field(ui,catalog.get("lookup_url"),&mut self.config.ip.lookup_url);
                         ui.checkbox(&mut self.config.ip.stop_on_mismatch,catalog.get("stop_mismatch"));
-                        ui.separator();ui.heading(catalog.get("tunnel_client"));
+                        ui.separator();ui.heading("OpenAI tunnel-client");ui.small(catalog.get("provider_update_hint"));
                         ui.horizontal(|ui|{ui.selectable_value(&mut self.config.tunnel_client.mode,tunnel::ClientMode::External,catalog.get("external"));ui.selectable_value(&mut self.config.tunnel_client.mode,tunnel::ClientMode::Managed,catalog.get("managed"));});
                         if self.config.tunnel_client.mode==tunnel::ClientMode::External{let mut exe=self.config.tunnel_client.external_exe.to_string_lossy().into_owned();if field(ui,catalog.get("executable"),&mut exe){self.config.tunnel_client.external_exe=PathBuf::from(exe);}}
                         else{field(ui,catalog.get("managed_version"),&mut self.config.tunnel_client.managed_version);}
