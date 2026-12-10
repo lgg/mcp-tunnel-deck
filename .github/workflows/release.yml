@@ -59,7 +59,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'TunnelDeck smoke folder'
           Expand-Archive dist/out/TunnelDeck-v0.3.1-windows-x64.zip $root
           $exe = Join-Path $root 'TunnelDeck.exe'
-          $check = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -PassThru
+          $check = Start-Process -FilePath $exe -ArgumentList '--self-check v0.3.1' -Wait -PassThru
           if ($check.ExitCode -ne 0) { throw "Portable self-check failed: $($check.ExitCode)" }
           $env:WGPU_BACKEND = 'dx12'
           $app = Start-Process -FilePath $exe -ArgumentList '--smoke-gui' -PassThru
@@ -73,8 +73,9 @@ jobs:
             $errorFile = Join-Path $root 'startup-error.txt'
             if (Test-Path $errorFile) { Get-Content $errorFile }
           }
-      - name: Verify updater transaction and rollback
+      - name: Verify updater transaction, managed profile resume, IP gate and rollback
         shell: pwsh
+        timeout-minutes: 8
         run: ./scripts/windows-update-smoke.ps1 -Portable dist/portable
       - uses: actions/upload-artifact@v4
         with:
@@ -147,6 +148,6 @@ jobs:
           test "$(git rev-parse origin/master)" = "$merged"
           git merge-base --is-ancestor "$GITHUB_SHA" "$merged"
           test "$(git rev-parse "$GITHUB_SHA^{tree}")" = "$(git rev-parse "$merged^{tree}")"
-          gh release create v0.3.1 verified/TunnelDeck-v0.3.1-windows-x64.zip verified/TunnelDeck-v0.3.1-windows-x64.zip.sha256 --target "$merged" --latest --title 'TunnelDeck v0.3.1 — Windows x64 Portable' --notes 'Safe update transaction, verified rollback, one-shot profile restoration behind IP checks, embedded runtime defaults, observed tunnel import and profile cards. Windows automated tests, release build, multi-viewport GUI smoke and isolated updater success/rollback fixtures passed. Actual different-version update, provider routing and live Neo/Mobile handover remain to be verified.'
+          gh release create v0.3.1 verified/TunnelDeck-v0.3.1-windows-x64.zip verified/TunnelDeck-v0.3.1-windows-x64.zip.sha256 --target "$merged" --latest --title 'TunnelDeck v0.3.1 — Windows x64 Portable' --notes 'Safe update transaction, verified rollback, one-shot profile restoration behind IP checks, embedded runtime defaults, observed tunnel import and profile cards. Windows automated tests, release build, multi-viewport GUI smoke and isolated updater success, managed profile restoration, IP gate and rollback fixtures passed. Actual different-version update, provider routing and live Neo/Mobile handover remain to be verified.'
           test "$(gh release view v0.3.1 --json isDraft --jq .isDraft)" = false
           test "$(gh release view v0.3.1 --json isPrerelease --jq .isPrerelease)" = false
