@@ -9,7 +9,7 @@ fn valid_id(id:&str)->bool{id==LEGACY||uuid::Uuid::parse_str(id).map(|v|v.simple
 pub struct SessionStore{root:PathBuf}
 impl SessionStore{
  pub fn new(root:&Path)->Self{Self{root:root.to_owned()}}
- fn directory(&self,id:&str)->Result<PathBuf>{
+ pub(crate) fn directory(&self,id:&str)->Result<PathBuf>{
   if !valid_id(id){bail!("Invalid session ID");}
   if id==LEGACY{return Ok(self.root.clone());}
   let parent=self.root.join("sessions");

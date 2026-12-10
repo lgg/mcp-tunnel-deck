@@ -181,5 +181,12 @@
   "docker_probe": "Test local STDIO handshake",
   "docker_probe_warn": "Starts the selected Docker Gateway profile and may start its containers. No tunnel is created; only initialize and tools/list are requested.",
   "docker_probe_confirm": "Confirm local probe",
-  "docker_probe_ok": "Gateway handshake and first tool-list page succeeded; individual tools and authorization are not tested."
+  "docker_probe_ok": "Gateway handshake and first tool-list page succeeded; individual tools and authorization are not tested.",
+  "local_runner": "Local script / CLI runner",
+  "local_runner_hint": "Explicitly configured executable only. The runner must follow the documented result protocol. No browser quota rollover. Time and retry budgets are finite.",
+  "runner_timeout": "Total runtime budget (seconds)",
+  "runner_retries": "Safe transient retries (0–5)",
+  "runner_confirm": "I reviewed this executable and arguments, and authorize the bounded run.",
+  "runner_start": "Save checkpoint and start runner",
+  "runner_ack": "Acknowledge uncertain run after manual inspection"
 }
