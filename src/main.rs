@@ -5,6 +5,7 @@ use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,
 use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint,handoff_backend,sessions,runner};
 use zeroize::Zeroizing;
 mod ui_design;
+#[cfg(windows)]mod native_shell;
 
 fn main(){
     let headless=std::env::args_os().skip(1).any(|a|matches!(a.to_str(),Some("--smoke-gui"|"--self-check"|"--apply-update"|"--post-update"|"--bridge"|"--codex-runner")));
@@ -75,30 +76,37 @@ fn run()->anyhow::Result<()> {
     let mut viewport=egui::ViewportBuilder::default().with_inner_size([1120.,760.]).with_min_inner_size([640.,460.]).with_icon(egui::IconData{rgba:ui_design::icon_rgba(0),width:32,height:32});
     if let Some(v)=bounds{viewport=viewport.with_inner_size([v[2],v[3]]).with_position([v[0],v[1]]);}
     let options=eframe::NativeOptions{viewport,renderer,..Default::default()};
-    eframe::run_native("TunnelDeck",options,Box::new(move|cc|Ok(Box::new(Deck::new(config,controller,root,portable,lock,&cc.egui_ctx,autostart,post_update,require_intent,smoke))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
+    eframe::run_native("TunnelDeck",options,Box::new(move|cc|Ok(Box::new(Deck::new(config,controller,root,portable,lock,cc,autostart,post_update,require_intent,smoke))))).map_err(|e|anyhow::anyhow!("GUI failed: {e}"))?;
     Ok(())
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagnostics,Updates}
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
-    page:Page,compact:bool,tray_panel:bool,tray_anchor:Option<egui::Pos2>,tray_focused:bool,tray_signal:Arc<std::sync::Mutex<Option<TrayRequest>>>,tray_state:u8,tray_counts:Option<ui_design::Counts>,widget_position:Option<egui::Pos2>,widget_last_saved:Option<[f32;2]>,widget_seed:Option<egui::Pos2>, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,post_update_started:std::time::Instant,smoke_frames:Option<u32>,smoke_mini:bool,smoke_tray:bool,
-    #[cfg(windows)] tray:Option<tray_icon::TrayIcon>,
+    page:Page,applied_dark:Option<bool>, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
+    checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,post_update_started:std::time::Instant,smoke_frames:Option<u32>,smoke_requested:bool,
+    #[cfg(windows)] shell:Option<native_shell::Shell>,
 }
 impl Deck {
-    fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File,ctx:&egui::Context,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool)->Self {
+    fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File,cc:&eframe::CreationContext<'_>,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool)->Self {
         let locale=if config.locale=="system"{system_locale()}else{config.locale.clone()};
         let catalog=Catalog::load_portable(&locale,&portable,&root).unwrap_or_else(|_|Catalog::builtin("en").expect("embedded English"));
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-        let exit=Arc::new(AtomicBool::new(false));let tray_signal=Arc::new(std::sync::Mutex::new(None));
-        let widget_position=fs::read(root.join("widget-position.json")).ok().and_then(|b|serde_json::from_slice::<[f32;2]>(&b).ok()).filter(|p|p.iter().all(|n|n.is_finite()&&n.abs()<100000.)).map(|p|egui::pos2(p[0],p[1]));
-        #[cfg(windows)] let tray=make_tray(ctx,controller.tx.clone(),exit.clone(),&catalog,tray_signal.clone()).ok();
+        let exit=Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]let (shell,shell_error)={
+            use raw_window_handle::{HasWindowHandle,RawWindowHandle};
+            let result=cc.window_handle().map_err(|e|anyhow::anyhow!("Window handle unavailable: {e}")).and_then(|h|{
+                let RawWindowHandle::Win32(w)=h.as_raw()else{anyhow::bail!("Expected native Windows handle");};
+                native_shell::Shell::start(w.hwnd.get(),root.clone(),portable.clone(),config.clone(),controller.snapshot.clone(),controller.tx.clone(),cc.egui_ctx.clone(),exit.clone())
+            });
+            match result{Ok(shell)=>(Some(shell),String::new()),Err(e)=>(None,format!("Native shell unavailable; main window stays visible: {e}"))}
+        };
+        #[cfg(not(windows))]let shell_error=String::new();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,compact:false,tray_panel:false,tray_anchor:None,tray_focused:false,tray_signal,tray_state:255,tray_counts:None,widget_position,widget_last_saved:None,widget_seed:None,catalog,ip_input,message:catalog_error,secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_mini:false,smoke_tray:false,#[cfg(windows)] tray}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,applied_dark:None,catalog,ip_input,message:if shell_error.is_empty(){catalog_error}else{shell_error},secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_requested:false,#[cfg(windows)] shell}
     }
-    fn tray_available(&self)->bool{#[cfg(windows)] {return self.tray.is_some();} #[cfg(not(windows))] {false}}
+    fn tray_available(&self)->bool{#[cfg(windows)] {return self.shell.as_ref().is_some_and(|s|s.alive());} #[cfg(not(windows))] {false}}
     fn save(&mut self){
         let blocked=self.controller.snapshot.lock().map(|s|s.startup_pending||s.updates.busy||s.updates.exit_for_update).unwrap_or(true);
         if blocked{self.message=self.catalog.get("save_blocked").into();return;}
@@ -110,24 +118,20 @@ impl Deck {
 }
 fn system_locale()->String{platform::system_locale()}
 impl eframe::App for Deck {
-    fn clear_color(&self,_:&egui::Visuals)->[f32;4]{[0.,0.,0.,0.]}
+    fn clear_color(&self,_:&egui::Visuals)->[f32;4]{if self.config.dark{[0.,0.,0.,1.]}else{[0.98,0.98,0.98,1.]}}
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         let snapshot=self.controller.snapshot.lock().map(|s|s.clone()).unwrap_or_default();
         if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");let locale=if c.locale=="system"{system_locale()}else{c.locale.clone()};match Catalog::load_portable(&locale,&self.portable,&self.root){Ok(catalog)=>{self.catalog=catalog;self.message.clear();},Err(e)=>self.message=e.to_string()}}}
         if snapshot.updates.exit_for_update{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
-        if self.hide_first{self.hide_first=false;if self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}
-        if ctx.input(|i|i.key_pressed(egui::Key::Escape))&&self.tray_panel{self.tray_panel=false;}
-        if ctx.input(|i|i.viewport().close_requested())&&self.config.close_to_tray&&self.tray_available()&&!self.exit.load(Ordering::SeqCst){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}
-        ui_design::style(ctx,self.config.dark);
-        ctx.request_repaint_after(Duration::from_millis(700));
-        let request=self.tray_signal.lock().ok().and_then(|mut s|s.take());
-        match request{
-            Some(TrayRequest::Toggle(x,y))=>{self.tray_panel=!self.tray_panel;self.tray_focused=false;self.tray_anchor=Some(ui_design::anchor([x,y],320.,(218.+snapshot.entries.len().min(7) as f32*32.).min(450.),true));},
-            Some(TrayRequest::Open)=>{self.compact=false;self.tray_panel=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},
-            None=>{}
+        #[cfg(windows)]{
+            if self.hide_first{self.hide_first=false;if let Some(shell)=&self.shell{let _=shell.send(native_shell::Request::Hide);}}
+            if ctx.input(|i|i.viewport().close_requested())&&self.config.close_to_tray&&!self.exit.load(Ordering::SeqCst){
+                if self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::Hide)){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
+            }
         }
-        #[cfg(windows)]{let state=ui_design::state(&snapshot);let c=ui_design::counts(&snapshot);if let Some(tray)=&self.tray{if state!=self.tray_state{if let Ok(icon)=tray_icon::Icon::from_rgba(ui_design::icon_rgba(state),32,32){let _=tray.set_icon(Some(icon));}self.tray_state=state;}if self.tray_counts!=Some(c){let _=tray.set_tooltip(Some(format!("TunnelDeck · {} MCP · {} tunnels · {} offline",c.local,c.tunnels,c.offline)));self.tray_counts=Some(c);}}}
-        if self.smoke_frames.is_some(){self.page=Page::Settings;self.compact=true;self.tray_panel=true;}
+        if self.applied_dark!=Some(self.config.dark){ui_design::style(ctx,self.config.dark);self.applied_dark=Some(self.config.dark);}
+        ctx.request_repaint_after(Duration::from_millis(700));
+        if self.smoke_frames.is_some(){self.page=Page::Settings;}
         let mut save=false;let mut valid_json=true;
         let catalog=&self.catalog;
         let draft_dirty=snapshot.saved_config.as_ref().is_some_and(|saved|{
@@ -140,9 +144,7 @@ impl eframe::App for Deck {
                 ui.heading("TunnelDeck");
                 ui.small(concat!("v",env!("CARGO_PKG_VERSION")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                    if ui.button(catalog.get(if self.compact{"full_view"}else{"show_widget"})).clicked(){
-                        self.compact=!self.compact;if self.compact{self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));}else{self.widget_seed=None;}
-                    }
+                    #[cfg(windows)]if ui.add_enabled(self.tray_available(),egui::Button::new(catalog.get("show_widget"))).clicked(){if let Some(shell)=&self.shell{let _=shell.send(native_shell::Request::ToggleMini);}}
                 });
             });ui.add_space(5.);
         });
@@ -160,7 +162,7 @@ impl eframe::App for Deck {
                         ui.heading(catalog.get("overview"));ui.add_space(8.);
                         let gate_text=match &snapshot.gate{Gate::Disabled=>catalog.get("disabled").to_owned(),Gate::Allowed(ip)=>format!("{} · {ip}",catalog.get("ip_allowed")),Gate::Mismatch(ip)=>format!("{} · {ip}",catalog.get("ip_mismatch")),Gate::Unavailable=>catalog.get("ip_unavailable").into()};
                         ui.label(format!("{}: {gate_text}",catalog.get("ip_guard")));
-                        ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}if !self.compact&&ui.button(catalog.get("restart_all")).clicked(){let _=self.controller.tx.send(Action::RestartAll);}});
+                        ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}if ui.button(catalog.get("restart_all")).clicked(){let _=self.controller.tx.send(Action::RestartAll);}});
                         ui.separator();
                         for entry in &snapshot.entries{
                             ui_design::section(ui,&entry.name,"",|ui|{
@@ -497,56 +499,18 @@ impl eframe::App for Deck {
                 if !snapshot.message.is_empty(){ui.label(&snapshot.message);}if !self.message.is_empty(){ui.label(&self.message);}
             });
         });
-        if self.compact&&!self.exit.load(Ordering::SeqCst){
-            let mut builder=egui::ViewportBuilder::default().with_title("TunnelDeck Mini").with_inner_size([310.,106.]).with_decorations(false).with_transparent(true).with_taskbar(false).with_resizable(false).with_window_level(if self.config.widget_always_on_top{egui::WindowLevel::AlwaysOnTop}else{egui::WindowLevel::Normal});
-            if let Some(pos)=self.widget_seed{builder=builder.with_position(pos);}
-            let mut open=false;let mut hide=false;let mut pos=None;let mut ready=false;
-            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("mini"),builder,|sub,class|{
-                if class==egui::ViewportClass::Embedded{open=true;return;}
-                self.smoke_mini=true;ready=true;
-                ui_design::style(sub,self.config.dark);
-                egui::CentralPanel::default().frame(ui_design::compact_frame(self.config.dark)).show(sub,|ui|{
-                    ui.horizontal(|ui|{
-                        let title=ui.add(egui::Label::new(egui::RichText::new("TUNNELDECK").size(12.).strong()).sense(egui::Sense::drag()));
-                        if title.drag_started(){sub.send_viewport_cmd(egui::ViewportCommand::StartDrag);}
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if ui.small_button("×").clicked(){hide=true;}if ui.small_button("↗").clicked(){open=true;}});
-                    });
-                    ui_design::summary(ui,&snapshot,catalog);
-                    ui.small(match &snapshot.gate{Gate::Disabled=>catalog.get("disabled"),Gate::Allowed(_)=>catalog.get("ip_allowed"),Gate::Mismatch(_)=>catalog.get("ip_mismatch"),Gate::Unavailable=>catalog.get("ip_unavailable")});
-                });
-                if sub.input(|i|i.viewport().close_requested()){hide=true;}
-                pos=sub.input(|i|i.viewport().outer_rect.map(|r|{let scale=i.viewport().native_pixels_per_point.unwrap_or(1.);egui::pos2(r.min.x*scale,r.min.y*scale)}));sub.request_repaint_after(Duration::from_millis(700));
-            });
-            if let Some(p)=pos{let a=[p.x,p.y];if a.iter().all(|n|n.is_finite())&&self.widget_last_saved!=Some(a){self.widget_last_saved=Some(a);self.widget_position=Some(p);if let Ok(b)=serde_json::to_vec(&a){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("widget-position.json"),&b);}}}
-            if ready&&!open&&!hide&&self.smoke_frames.is_none(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}
-            if open||hide{self.compact=false;self.widget_seed=None;if open||!self.tray_available(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}}
-        }
-        if self.tray_panel&&!self.exit.load(Ordering::SeqCst){
-            let height=(218.+snapshot.entries.len().min(7) as f32*32.).min(450.);
-            let mut builder=egui::ViewportBuilder::default().with_title("TunnelDeck Tray").with_inner_size([320.,height]).with_decorations(false).with_transparent(true).with_taskbar(false).with_resizable(false).with_always_on_top();
-            if let Some(pos)=self.tray_anchor{builder=builder.with_position(pos);}
-            let mut action=0;let mut focused=self.tray_focused;
-            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("tray-panel"),builder,|sub,class|{
-                if class==egui::ViewportClass::Embedded{action=1;return;}
-                self.smoke_tray=true;
-                ui_design::style(sub,self.config.dark);
-                egui::CentralPanel::default().frame(ui_design::compact_frame(self.config.dark)).show(sub,|ui|{
-                    ui.strong("TunnelDeck");ui_design::summary(ui,&snapshot,catalog);ui.separator();
-                    egui::ScrollArea::vertical().max_height((height-215.).max(22.)).show(ui,|ui|{for e in &snapshot.entries{ui.horizontal_wrapped(|ui|{ui.label(if e.tunnel_ready.or(e.reachable)==Some(true){"●"}else{"○"});ui.label(&e.name);ui.small(catalog.get(state_key(e.state)));});}});
-                    ui.separator();ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("start_all")).clicked(){let _=self.controller.tx.send(Action::StartAll);}if ui.button(catalog.get("stop_all")).clicked(){let _=self.controller.tx.send(Action::StopAll);}});ui.horizontal_wrapped(|ui|{if ui.button(catalog.get("open_window")).clicked(){action=1;}if ui.button(catalog.get("show_widget")).clicked(){action=2;}if ui.button(catalog.get("hide_view")).clicked(){action=3;}if ui.button(catalog.get("exit")).clicked(){action=4;}});
-                });
-                let f=sub.input(|i|i.viewport().focused);if f==Some(true){focused=true;}else if focused&&f==Some(false){action=5;}if sub.input(|i|i.viewport().close_requested()){action=5;}sub.request_repaint_after(Duration::from_millis(700));
-            });
-            self.tray_focused=focused;
-            if action!=0{self.tray_panel=false;match action{1=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},2=>{self.compact=!self.compact;if self.compact{self.widget_seed=Some(ui_design::widget_anchor(self.widget_position));}else{ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);}},3=>{self.compact=false;ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));},4=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},_=>{}}}
-        }
-        if !self.compact{if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
+        if let Some(rect)=ctx.input(|i|i.viewport().inner_rect){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}
         if let Some(frames)=self.smoke_frames.as_mut(){
             *frames+=1;
-            if *frames>=3&&self.smoke_mini&&self.smoke_tray{
-                if let Err(e)=mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"settings and compact viewport frames"){self.message=e.to_string();}
-                self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }else{ctx.request_repaint();}
+            #[cfg(windows)]{
+                if *frames>=3&&!self.smoke_requested{self.smoke_requested=true;if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::Smoke)){self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}
+                match self.shell.as_ref().map(|s|s.smoke_status()).unwrap_or(2){
+                    1=>{let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"native mini hidden-root drag hit-test, tray actions and main recovery");self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},
+                    2=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},
+                    _=>{ctx.request_repaint_after(Duration::from_millis(100));}
+                }
+            }
+            #[cfg(not(windows))]if *frames>=3{let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"root frames");self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
         }
         if self.post_update.is_some(){self.post_update_frames=self.post_update_frames.saturating_add(1);}
         if self.post_update.is_some()&&self.post_update_frames>=3{
@@ -586,26 +550,3 @@ fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,l
     if !valid{ui.small("Invalid JSON — last valid value retained");}valid
 }
 
-enum TrayRequest{Toggle(f64,f64),Open}
-#[cfg(windows)]
-fn make_tray(ctx:&egui::Context,tx:tokio::sync::mpsc::UnboundedSender<Action>,exit:Arc<AtomicBool>,catalog:&Catalog,signal:Arc<std::sync::Mutex<Option<TrayRequest>>>)->anyhow::Result<tray_icon::TrayIcon>{
-    use tray_icon::{Icon,TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState,menu::{Menu,MenuItem,MenuEvent}};
-    let menu=Menu::new();
-    let open=MenuItem::new(catalog.get("open_window"),true,None);
-    let start=MenuItem::new(catalog.get("start_all"),true,None);
-    let stop=MenuItem::new(catalog.get("stop_all"),true,None);
-    let quit=MenuItem::new(catalog.get("exit"),true,None);
-    menu.append_items(&[&open,&start,&stop,&quit])?;
-    let (a,b,c,d)=(open.id().clone(),start.id().clone(),stop.id().clone(),quit.id().clone());
-    let click_ctx=ctx.clone();let click_signal=signal.clone();
-    TrayIconEvent::set_event_handler(Some(move|event:TrayIconEvent|{if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=event{if let Ok(mut s)=click_signal.lock(){*s=Some(TrayRequest::Toggle(rect.position.x+rect.size.width as f64/2.,rect.position.y));}click_ctx.request_repaint_of(egui::ViewportId::ROOT);}}));
-    let ctx=ctx.clone();
-    MenuEvent::set_event_handler(Some(move|event:MenuEvent|{
-        if event.id==a{if let Ok(mut s)=signal.lock(){*s=Some(TrayRequest::Open);}ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));}
-        else if event.id==b{let _=tx.send(Action::StartAll);}
-        else if event.id==c{let _=tx.send(Action::StopAll);}
-        else if event.id==d{exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
-        ctx.request_repaint_of(egui::ViewportId::ROOT);
-    }));
-    Ok(TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip("TunnelDeck").with_icon(Icon::from_rgba(ui_design::icon_rgba(0),32,32)?).build()?)
-}

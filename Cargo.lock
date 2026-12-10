@@ -2114,6 +2114,7 @@ dependencies = [
  "eframe",
  "fs2",
  "process-wrap",
+ "raw-window-handle",
  "reqwest",
  "rmcp",
  "rusqlite",

@@ -249,5 +249,6 @@
   "unsaved_changes": "Unsaved changes",
   "discard_draft": "Discard edits",
   "draft_discarded": "Draft discarded",
-  "update_save_first": "Save or discard your settings changes before applying the update."
+  "update_save_first": "Save or discard your settings changes before applying the update.",
+  "toggle_widget": "Toggle Mini View"
 }
