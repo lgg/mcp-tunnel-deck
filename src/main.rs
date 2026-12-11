@@ -197,6 +197,8 @@ impl eframe::App for Deck {
                                     if entry.desired&&ui.button(catalog.get("restart_now")).clicked(){let _=self.controller.tx.send(Action::Restart(entry.id.clone()));}
                                 });}
                                 if !entry.detail.is_empty(){ui.small(&entry.detail);}
+                                if !entry.endpoint.is_empty(){show_web_confirmations(ui,catalog,&snapshot,&self.controller.tx,&entry.id);}
+                                if !snapshot.web_confirmation_error.is_empty(){ui.small(format!("{}: {}",catalog.get("web_store_error"),snapshot.web_confirmation_error));}
                             });
                         }
                         if snapshot.entries.is_empty(){ui.label(catalog.get("no_profiles"));}
@@ -255,6 +257,12 @@ impl eframe::App for Deck {
                                             self.message=catalog.get("provider_switched").into();
                                         }
                                         ui.hyperlink_to(catalog.get("official_install"),t.provider.docs());
+                                        ui.collapsing(catalog.get("web_setup_title"),|ui|{
+                                            use mcp_tunnel_deck::web_confirmation::Consumer;
+                                            ui.small(catalog.get(if t.provider.is_default(){"web_openai_route_hint"}else{"web_https_route_hint"}));
+                                            for consumer in Consumer::ALL{ui.horizontal_wrapped(|ui|{ui.strong(consumer.label());ui.hyperlink_to(catalog.get("official_install"),consumer.docs());});ui.small(catalog.get(consumer.guidance()));}
+                                            ui.small(catalog.get("web_grok_unverified"));
+                                        });
                                         ui.label(catalog.get("health_port"));if ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535)).changed(){t.external_route_ack=false;}
                                         if t.provider==Kind::OpenAi||t.provider==Kind::Ngrok{
                                             let mut file=t.profile_file.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
@@ -638,6 +646,26 @@ fn state_key(state:State)->&'static str{match state{State::Observed=>"external",
 fn mode_key(mode:&LaunchMode)->&'static str{match mode{LaunchMode::Observe=>"external",LaunchMode::Direct=>"direct",LaunchMode::Cmd=>"cmd",LaunchMode::PowerShell=>"powershell"}}
 fn field_response(ui:&mut egui::Ui,label:&str,value:&mut String)->egui::Response{ui.add_space(6.);ui.add(egui::Label::new(egui::RichText::new(label).size(13.).color(ui.visuals().weak_text_color())).wrap());let width=ui.available_width().min(680.).max(40.);ui.add_sized([width,36.],egui::TextEdit::singleline(value).desired_width(width-12.).margin(egui::Margin::symmetric(10,8)))}
 fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{field_response(ui,label,value).changed()}
+fn show_web_confirmations(ui:&mut egui::Ui,catalog:&Catalog,snapshot:&mcp_tunnel_deck::controller::Snapshot,tx:&tokio::sync::mpsc::UnboundedSender<Action>,id:&str){
+    use mcp_tunnel_deck::web_confirmation::Consumer;
+    let Some(store)=&snapshot.web_confirmations else{return;};
+    ui.separator();ui.strong(catalog.get("web_confirm_title"));ui.small(catalog.get("web_confirm_hint"));
+    for consumer in Consumer::ALL{ui.push_id(consumer.label(),|ui|{
+        let mark=store.get(id,consumer);let mut checked=mark.is_some();
+        ui.horizontal_wrapped(|ui|{
+            if ui.checkbox(&mut checked,consumer.label()).changed(){let _=tx.send(Action::ConfirmWeb(id.into(),consumer,checked));}
+            if let Some(mark)=mark{
+                if let Some(reason)=mark.stale{
+                    ui.strong(catalog.get("web_needs_recheck"));ui.small(catalog.get(reason.key()));
+                    if ui.button(catalog.get("web_reconfirm")).clicked(){let _=tx.send(Action::ConfirmWeb(id.into(),consumer,true));}
+                    if ui.button(catalog.get("web_not_working")).clicked(){let _=tx.send(Action::ConfirmWeb(id.into(),consumer,false));}
+                }else{ui.small(catalog.get("web_confirmed"));}
+                if let Some(at)=chrono::DateTime::from_timestamp(i64::try_from(mark.confirmed_at).unwrap_or(0),0){ui.small(at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string());}
+            }else{ui.small(catalog.get("web_not_confirmed"));}
+            ui.hyperlink_to(catalog.get("official_install"),consumer.docs());
+        });
+    });}
+}
 fn show_mcp_record(ui:&mut egui::Ui,catalog:&Catalog,record:&mcp_tunnel_deck::mcp_health::Record,policy:&mcp_tunnel_deck::mcp_health::Policy){
     let checked:chrono::DateTime<chrono::Local>=record.checked_at().into();
     ui.small(format!("{} · {} {}",catalog.get(record.status.key()),catalog.get("checks_last"),checked.format("%Y-%m-%d %H:%M")));
