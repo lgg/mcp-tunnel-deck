@@ -27,3 +27,17 @@ Run the runner in an interactive Windows desktop session (not Session 0) with th
 The Windows gate is implemented in `scripts/windows-release-gate.ps1`. It validates all release script syntax, checks the open PR and source SHA, and only then creates a private fixture root. Cargo's integration test targets produce the ordinary executable for packaging. No build is repeated in publication. The runner user needs Rust/Cargo on PATH or in `%USERPROFILE%\.cargo\bin` and a working x64 MSVC build environment. The workflow never installs system dependencies or changes the runner account.
 
 Process lifecycle regression fixtures separately verify dropping the supervisor, root-process crashes, dependency loss, explicit stop and cancellation of a session runner. Only the spawned job is terminated; the unrelated-process fixture verifies external processes are preserved.
+
+
+## Trusted LAN, web clients and economical diagnostics (#28)
+
+Record actual results, account type, provider version, transport and Windows build in #26. Do not treat source review or a mock fixture as live acceptance.
+
+- [ ] Migrate an existing v0.3.4 local/observed/imported profile; confirm old data, DPAPI references, no automatic new public exposure and updater rollback behavior. Keep a backup of data/config.json before saving new schema fields; an older binary may not understand new settings.
+- [ ] On a second trusted PC run a harmless Streamable HTTP MCP. Scope the firewall to TunnelDeck; verify local use remains working while the tunnel is active. Verify IPv4 and available ULA IPv6, invalid and unauthorized addresses, no remote process control; inspect legacy SSE where available.
+- [ ] Test OpenAI private LAN binding, Cloudflare and ngrok independently using real authenticated provider routes; verify exact guarded origin, host/path mapping and credential separation. Record unsupported SSE/OAuth combinations honestly. Test Custom with a controlled trusted agent. Disable or stop the local agent and confirm the relay denies traffic.
+- [ ] Observe the request count in a controlled MCP fixture: enter a valid endpoint, blur/Enter/save, change to invalid text, repeated unchanged focus, switch credential, rapid edits, manual Test. Check no per-keystroke requests or old results applied to changed address.
+- [ ] Save each interval, including 33 hours and 3 days; disable automatic checks, use manual Test, toggle independent events, test sleep/wake and relevant network change; verify process readiness and IP Guard remain separate. Verify fresh protocol evidence is required for a new managed tunnel and a stale/unknown diagnostic cannot itself restart an owned process.
+- [ ] Verify EN/RU profile cards, actual field focus, disabled/unknown/stale status and no confirmation dialogs. Confirm individual clients, restart app/tunnel/owned MCP or change auth/route, preserve stale mark and timestamp, reconfirm/revoke manually. Local or remote protocol success must not change user evidence.
+- [ ] Verify public HTTPS remote Test on an authorized fixture (valid TLS, DNS-only public addresses, independent auth, no redirects) and blocked private address/DNS responses. Verify ChatGPT web, Gemini web and Claude web only with actual supported accounts; record unavailable plans/regions, no Grok web compatibility claim.
+- [ ] Verify the actual Windows portable release archive and SHA-256, native shell, multi-monitor/DPI and update transactions. Physical/live checks remain separate from the automated release gate.

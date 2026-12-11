@@ -1,8 +1,8 @@
 <div align="center">
   <img src="assets/logo.svg" alt="TunnelDeck logo" width="144" height="144">
   <h1>TunnelDeck</h1>
-  <p><strong>One desktop for your local MCP infrastructure</strong></p>
-  <p>Manage MCP servers, tunnels, health checks and development sessions from a portable Windows application.</p>
+  <p><strong>Connect your own MCP servers to cloud AI web apps</strong></p>
+  <p>Local and trusted-LAN MCP connections, guided tunnel setup, economical diagnostics and manual web-client confirmation in one portable Windows app.</p>
   <p>
     <a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest"><img src="assets/download.svg" alt="Download Windows x64 Portable" width="228" height="42"></a>
   </p>
@@ -37,6 +37,15 @@ The main dashboard, a compact always-on-top Mini View and a system tray panel gi
 | **Network guard** | Optionally permit managed starts only when observed public IP matches an approved address. |
 | **Sessions & Relay** | Save checkpoints, export handoffs, explicitly configure bounded local runners and optional reviewed summaries; opt-in one-shot task scheduling. |
 | **Local vault & updates** | Protect local secret references with Windows DPAPI and private data ACLs; check private releases, verify downloads, stage replacements and recover from failed startup. |
+
+## Connect your MCP to a web AI client
+
+1. In Profiles add an MCP, give it a name, choose this computer or another computer on your trusted LAN, and enter its HTTP/SSE URL with the correct port and path. LAN requires explicit authorization and a literal private IP. Configure the optional bearer secret in the local vault.
+2. Commit the address or save; the lightweight inline protocol check runs once if automatic checks are enabled. Test MCP works manually even when they are off.
+3. Add a tunnel for the MCP, select its provider and follow the setup guide. Start only the local agent; never expose an unauthenticated public MCP. OpenAI private tunnels are specific to ChatGPT. Generic HTTPS routes require independent authentication and product-specific support.
+4. Test origin and, where available, the remote HTTPS MCP separately. After actually verifying the connection in the supported web app, mark the corresponding client checkbox. A changed connection or restart retains the mark but asks for reconfirmation.
+
+Automatic MCP checks default to every 12 hours. Select Events only, 15 minutes, 1/6/12/24 hours or a custom interval (15 minutes to 365 days), choose event triggers or switch off automatic protocol checks entirely. Process, provider readiness and IP guard remain independent. LAN forwarding supports Streamable HTTP; legacy SSE inspection is supported, but a legacy LAN SSE tunnel needs a separately compatible secure route. See [provider and web setup](docs/tunnel-providers.md#cloud-ai-web-setup).
 
 ## Getting started
 

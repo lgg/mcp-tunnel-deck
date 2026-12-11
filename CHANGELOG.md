@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.4.0 — Trusted LAN MCP and cloud web connection workflow
+
+- Add explicit local/trusted-LAN origin selection and validated HTTP/SSE diagnostics; protect LAN boundaries without remote process management or automatic public exposure.
+- Guarded loopback Streamable HTTP relay for managed LAN tunnel adapters, reviewed external provider route mapping and explicit public HTTPS protocol checks with pinned DNS and separate credentials.
+- Replace frequent MCP handshake polling with a configurable scheduler: default 12 hours, event-only, presets, custom intervals, auto-off and manual Test MCP. Keep operational readiness and IP Guard separate.
+- Per-client manual web confirmation with durable timestamps, staleness, inline reconfirm/revoke, and independent MCP/provider/remote status. Product-specific web setup guidance, no automatic AI calls.
+- English/Russian workflow and acceptance documentation; new boundary, queue, draft and confirmation fixtures. Legacy SSE LAN relay/OAuth rewriting and real provider/account acceptance are not implied; see #26.
+
 ## v0.3.4 — Windows reliability and session continuity
 
 - Versioned launch, protocol, health, profile and catalog contracts; preserve authenticated, unsupported, unknown, timed-out and unreachable MCP states.
