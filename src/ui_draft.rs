@@ -31,17 +31,22 @@ impl JsonDraft {
 }
 #[derive(Default)]
 pub struct ProfileDraft {
+    pub endpoint_commit:Option<Option<mcp_tunnel_deck::mcp_health::Key>>,
     pub args:JsonDraft,
     pub env:JsonDraft,
     pub secret_env:JsonDraft,
 }
 impl ProfileDraft {
+    pub fn init_endpoint(&mut self,p:&mcp_tunnel_deck::config::Profile){if self.endpoint_commit.is_none(){self.endpoint_commit=Some(mcp_tunnel_deck::mcp_health::Key::of(p));}}
+    pub fn commit_endpoint(&mut self,p:&mcp_tunnel_deck::config::Profile)->bool{let key=mcp_tunnel_deck::mcp_health::Key::of(p);if self.endpoint_commit.as_ref()==Some(&key){return false;}self.endpoint_commit=Some(key.clone());key.is_some()}
     pub fn invalid(&self)->bool {self.args.invalid()||self.env.invalid()||self.secret_env.invalid()}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn endpoint_commit_ignores_unchanged_invalid_and_equivalent_edits(){let mut p=mcp_tunnel_deck::config::Config::default().profiles.remove(0);let mut d=ProfileDraft::default();d.init_endpoint(&p);assert!(!d.commit_endpoint(&p));p.endpoint="http://".into();assert!(!d.commit_endpoint(&p));p.endpoint="http://127.0.0.1:9876/mcp".into();assert!(d.commit_endpoint(&p));assert!(!d.commit_endpoint(&p));p.probe_auth_secret="new-secret".into();assert!(d.commit_endpoint(&p));assert!(!d.commit_endpoint(&p));}
     #[test]
     fn invalid_edit_survives_frames_and_does_not_replace_saved_value() {
         let mut d=JsonDraft::default();

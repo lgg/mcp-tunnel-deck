@@ -183,13 +183,23 @@ impl eframe::App for Deck {
                                 ui.horizontal_wrapped(|ui|{
                                     ui.label(catalog.get(state_key(entry.state)));
                                     ui.label(format!("MCP: {}",catalog.get(entry.mcp_status.map(|s|s.key()).unwrap_or("health_unknown"))));
-                                    if let Some(ready)=entry.tunnel_ready{ui.label(catalog.get(if ready{"provider_ready"}else{"unreachable"}));}
+                                    if let Some(p)=snapshot.saved_config.as_ref().and_then(|c|c.profiles.iter().find(|p|p.id==entry.id)){
+                                        let key=mcp_tunnel_deck::mcp_health::Key::of(p);
+                                        let pending=key.as_ref().is_some_and(|k|snapshot.mcp_pending.contains(k));
+                                        if ui.add_enabled(key.is_some()&&!pending,egui::Button::new(catalog.get("test_mcp"))).clicked(){let _=self.controller.tx.send(Action::TestMcp(p.clone(),true));}
+                                        if pending{ui.spinner();}
+                                        if let Some(record)=key.as_ref().and_then(|k|snapshot.mcp_records.get(k)){show_mcp_record(ui,catalog,record,&self.config.mcp_checks);}
+                                    }
+                                    if let Some(ready)=entry.tunnel_ready{ui.label(format!("{}: {}",catalog.get("provider_ready"),catalog.get(if ready{"reachable"}else{"unreachable"})));}
+                                    if let Some(t)=snapshot.saved_config.as_ref().and_then(|c|c.profiles.iter().find(|p|p.id==entry.id)).and_then(|p|p.tunnel.as_ref()){if !t.provider.is_default(){show_remote_check(ui,catalog,&snapshot,&self.controller.tx,t);}else{ui.small(catalog.get("remote_openai_unavailable"));}}
                                 });
                                 if entry.mode!=LaunchMode::Observe{ui.horizontal_wrapped(|ui|{
                                     if ui.button(catalog.get(if entry.desired{"stop"}else{"start"})).clicked(){let _=self.controller.tx.send(if entry.desired{Action::Stop(entry.id.clone())}else{Action::Start(entry.id.clone())});}
                                     if entry.desired&&ui.button(catalog.get("restart_now")).clicked(){let _=self.controller.tx.send(Action::Restart(entry.id.clone()));}
                                 });}
                                 if !entry.detail.is_empty(){ui.small(&entry.detail);}
+                                if !entry.endpoint.is_empty(){show_web_confirmations(ui,catalog,&snapshot,&self.controller.tx,&entry.id);}
+                                if !snapshot.web_confirmation_error.is_empty(){ui.small(format!("{}: {}",catalog.get("web_store_error"),snapshot.web_confirmation_error));}
                             });
                         }
                         if snapshot.entries.is_empty(){ui.label(catalog.get("no_profiles"));}
@@ -206,9 +216,38 @@ impl eframe::App for Deck {
                                 ui_design::section(ui,&heading,kind,|ui|{
                                 if !p.endpoint.is_empty(){ui.label(egui::RichText::new(&p.endpoint).size(12.).monospace());}
                                 ui.small(catalog.get(mode_key(&p.mode)));
+                                if snapshot.saved_config.as_ref().is_some_and(|c|c.profiles.iter().any(|saved|saved.id==p.id&&serde_json::to_value(saved).ok()==serde_json::to_value(&*p).ok()))&&!p.endpoint.is_empty(){show_web_confirmations(ui,catalog,&snapshot,&self.controller.tx,&p.id);}
                                 egui::CollapsingHeader::new(catalog.get("edit_profile")).id_salt("profile").show(ui,|ui|{
-                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);if field(ui,catalog.get("endpoint"),&mut p.endpoint){if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
-                                    ui.label(catalog.get("launch_mode"));egui::ComboBox::from_id_salt("mode").width(ui.available_width().min(340.)).selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
+                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);
+                                    use mcp_tunnel_deck::discovery::Origin;
+                                    draft.init_endpoint(p);
+                                    let previous_origin=p.origin;
+                                    egui::ComboBox::from_id_salt("mcp_origin").selected_text(catalog.get(if p.origin==Origin::Local{"origin_local"}else{"origin_lan"})).show_ui(ui,|ui|{
+                                        ui.selectable_value(&mut p.origin,Origin::Local,catalog.get("origin_local"));
+                                        ui.selectable_value(&mut p.origin,Origin::Lan,catalog.get("origin_lan"));
+                                    });
+                                    if p.origin!=previous_origin {p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}else if p.origin==Origin::Lan{p.mode=LaunchMode::Observe;p.auto_start=false;}}
+                                    let address=field_response(ui,catalog.get("endpoint"),&mut p.endpoint);
+                                    if address.changed(){p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
+                                    let auth=field_response(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);
+                                    if auth.changed(){p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
+                                    let mut committed=address.lost_focus()||auth.lost_focus()||((address.has_focus()||auth.has_focus())&&ui.input(|i|i.key_pressed(egui::Key::Enter)));
+                                    if p.origin==Origin::Lan {
+                                        ui.small(catalog.get("lan_origin_hint"));
+                                        committed|=ui.checkbox(&mut p.lan_authorized,catalog.get("lan_origin_ack")).changed();
+                                        if p.tunnel.as_ref().is_some_and(|t|t.provider.is_default()){ui.small(catalog.get("lan_openai_guarded"));}
+                                    }
+                                    if !p.endpoint.is_empty(){if let Err(e)=p.endpoint_url(){ui.small(e.to_string());}}
+                                    if committed&&draft.commit_endpoint(p)&&self.config.mcp_checks.enabled{let _=self.controller.tx.send(Action::TestMcp(p.clone(),false));}
+                                    let key=mcp_tunnel_deck::mcp_health::Key::of(p);
+                                    ui.horizontal_wrapped(|ui|{
+                                        let pending=key.as_ref().is_some_and(|k|snapshot.mcp_pending.contains(k));
+                                        if ui.add_enabled(key.is_some()&&!pending,egui::Button::new(catalog.get("test_mcp"))).clicked(){let _=self.controller.tx.send(Action::TestMcp(p.clone(),true));}
+                                        if pending{ui.spinner();ui.small(catalog.get("checking_mcp"));}
+                                        if let Some(record)=key.as_ref().and_then(|k|snapshot.mcp_records.get(k)){show_mcp_record(ui,catalog,record,&self.config.mcp_checks);}
+                                        else if !pending{ui.small(catalog.get("health_unknown"));if !self.config.mcp_checks.enabled{ui.small(catalog.get("checks_manual_only"));}}
+                                    });if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
+                                    ui.label(catalog.get("launch_mode"));egui::ComboBox::from_id_salt("mode").width(ui.available_width().min(340.)).selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}if p.origin==Origin::Lan&&p.tunnel.is_none()&&mode!=LaunchMode::Observe{continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
                                         use mcp_tunnel_deck::tunnel_provider::Kind;
                                         let previous=t.provider;
@@ -220,6 +259,44 @@ impl eframe::App for Deck {
                                             self.message=catalog.get("provider_switched").into();
                                         }
                                         ui.hyperlink_to(catalog.get("official_install"),t.provider.docs());
+                                        if p.mode==LaunchMode::Direct&&!t.provider.is_default(){ui.small(catalog.get(if Path::new(&p.executable).is_absolute()&&Path::new(&p.executable).is_file(){"provider_exe_found"}else{"provider_exe_missing"}));}
+                                        ui.collapsing(catalog.get("provider_setup"),|ui|{
+                                            let (key,cmd)=match t.provider{Kind::OpenAi=>("provider_setup_openai","tunnel-client --help"),Kind::Cloudflare=>("provider_setup_cf","cloudflared tunnel --help"),Kind::Ngrok=>("provider_setup_ngrok","ngrok config check"),Kind::Custom=>("provider_setup_custom","{endpoint} / {health_address}")};
+                                            ui.small(catalog.get(key));if ui.button(catalog.get("copy_command")).clicked(){ctx.copy_text(cmd.to_owned());}
+                                        });
+                                        ui.collapsing(catalog.get("web_setup_title"),|ui|{
+                                            use mcp_tunnel_deck::web_confirmation::Consumer;
+                                            ui.small(catalog.get(if t.provider.is_default(){"web_openai_route_hint"}else{"web_https_route_hint"}));
+                                            for consumer in Consumer::ALL{ui.horizontal_wrapped(|ui|{ui.strong(consumer.label());ui.hyperlink_to(catalog.get("official_install"),consumer.docs());});ui.small(catalog.get(consumer.guidance()));}
+                                            ui.small(catalog.get("web_grok_unverified"));
+                                        });
+                                        if p.origin==Origin::Lan {
+                                            ui.small(catalog.get("lan_relay_hint"));
+                                            if ui.checkbox(&mut t.lan_forward_auth,catalog.get("lan_forward_auth")).changed(){t.external_route_ack=false;}
+                                            if !t.provider.is_default()&&p.mode==LaunchMode::Direct {
+                                                let mut port=t.lan_forward_port.unwrap_or(10080);
+                                                ui.label(catalog.get("lan_relay_port"));
+                                                if ui.add(egui::DragValue::new(&mut port).range(1024..=65535)).changed()||t.lan_forward_port.is_none(){t.lan_forward_port=Some(port);t.external_route_ack=false;}
+                                                ui.horizontal_wrapped(|ui|{
+                                                    if ui.button(catalog.get("lan_generate_route")).clicked(){
+                                                        let id=format!("lan-route-{}",uuid::Uuid::new_v4().simple());
+                                                        let token=mcp_tunnel_deck::lan_forwarder::new_capability();
+                                                        match DpapiVault::new(self.root.join("secrets")).put(&id,token.as_bytes()){Ok(())=>{t.lan_forward_secret=id;t.external_route_ack=false;self.message=catalog.get("secret_saved").into();},Err(e)=>self.message=e.to_string()}
+                                                    }
+                                                    if ui.add_enabled(!t.lan_forward_secret.is_empty(),egui::Button::new(catalog.get("lan_copy_route"))).clicked(){
+                                                        let result=DpapiVault::new(self.root.join("secrets")).get(&t.lan_forward_secret).and_then(|token|mcp_tunnel_deck::lan_forwarder::route_url(port,std::str::from_utf8(&token)?));
+                                                        match result{Ok(url)=>ctx.copy_text(url),Err(e)=>self.message=e.to_string()}
+                                                    }
+                                                });
+                                                ui.small(catalog.get("lan_external_mapping"));
+                                            }
+                                        }
+                                        if !t.provider.is_default(){
+                                            field(ui,catalog.get("remote_url"),&mut t.remote_url);
+                                            field(ui,catalog.get("remote_probe_secret"),&mut t.remote_probe_secret);
+                                            if !t.remote_url.is_empty(){if let Err(e)=mcp_tunnel_deck::discovery::validate_remote(&t.remote_url){ui.small(e.to_string());}}
+                                            if !t.remote_probe_secret.is_empty()&&t.remote_probe_secret.eq_ignore_ascii_case(&p.probe_auth_secret){ui.small(catalog.get("remote_separate_secret"));}else{show_remote_check(ui,catalog,&snapshot,&self.controller.tx,t);}
+                                        }else{ui.small(catalog.get("remote_openai_unavailable"));}
                                         ui.label(catalog.get("health_port"));if ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535)).changed(){t.external_route_ack=false;}
                                         if t.provider==Kind::OpenAi||t.provider==Kind::Ngrok{
                                             let mut file=t.profile_file.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
@@ -289,6 +366,25 @@ impl eframe::App for Deck {
                             ui.checkbox(&mut self.config.close_to_tray,catalog.get("close_tray"));
                             ui.checkbox(&mut self.config.widget_always_on_top,catalog.get("always_top"));
                         });
+                        ui_design::section(ui,catalog.get("checks_title"),catalog.get("checks_hint"),|ui|{
+                            use mcp_tunnel_deck::mcp_health::{Interval,Unit};
+                            let policy=&mut self.config.mcp_checks;
+                            ui.checkbox(&mut policy.enabled,catalog.get("checks_auto"));
+                            ui.add_enabled_ui(policy.enabled,|ui|{
+                                egui::ComboBox::from_id_salt("mcp_check_interval").selected_text(catalog.get(policy.interval.key())).show_ui(ui,|ui|{
+                                    for value in Interval::ALL{ui.selectable_value(&mut policy.interval,value,catalog.get(value.key()));}
+                                });
+                                if policy.interval==Interval::Custom{ui.horizontal_wrapped(|ui|{
+                                    ui.add(egui::DragValue::new(&mut policy.custom_value).range(1..=525600));
+                                    egui::ComboBox::from_id_salt("mcp_check_unit").selected_text(catalog.get(policy.custom_unit.key())).show_ui(ui,|ui|{for value in Unit::ALL{ui.selectable_value(&mut policy.custom_unit,value,catalog.get(value.key()));}});
+                                });if policy.validate().is_err(){ui.small(catalog.get("checks_bounds"));}}
+                                ui.checkbox(&mut policy.on_startup,catalog.get("checks_startup"));
+                                ui.checkbox(&mut policy.on_start,catalog.get("checks_process"));
+                                ui.checkbox(&mut policy.on_config,catalog.get("checks_config"));
+                                ui.checkbox(&mut policy.on_network,catalog.get("checks_network"));
+                            });
+                            ui.small(catalog.get("checks_bounds"));
+                        });
                         ui_design::section(ui,catalog.get("ip_guard"),catalog.get("ip_guard_hint"),|ui|{
                             ui.checkbox(&mut self.config.ip.enabled,catalog.get("ip_guard"));
                             field(ui,catalog.get("allowed_ips"),&mut self.ip_input);field(ui,catalog.get("lookup_url"),&mut self.config.ip.lookup_url);
@@ -304,7 +400,7 @@ impl eframe::App for Deck {
                         ui_design::section(ui,catalog.get("vault_title"),catalog.get("vault_hint"),|ui|{
                             field(ui,catalog.get("secret_name"),&mut self.secret_id);
                             ui.label(catalog.get("secret_value"));ui.add_sized([ui.available_width().min(600.).max(40.),34.],egui::TextEdit::singleline(&mut *self.secret_value).password(true));
-                            if ui.button(catalog.get("save_secret")).clicked(){let result=DpapiVault::new(self.root.join("secrets")).put(&self.secret_id,self.secret_value.as_bytes());self.secret_value=Zeroizing::new(String::new());self.message=match result{Ok(())=>catalog.get("secret_saved").into(),Err(e)=>e.to_string()};}
+                            if ui.button(catalog.get("save_secret")).clicked(){let result=DpapiVault::new(self.root.join("secrets")).put(&self.secret_id,self.secret_value.as_bytes());self.secret_value=Zeroizing::new(String::new());self.message=match result{Ok(())=>{let _=self.controller.tx.send(Action::SecretChanged(self.secret_id.clone()));catalog.get("secret_saved").into()},Err(e)=>e.to_string()};}
                         });
                     }
                     Page::Relay=>{
@@ -582,7 +678,45 @@ impl eframe::App for Deck {
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}
 fn mode_key(mode:&LaunchMode)->&'static str{match mode{LaunchMode::Observe=>"external",LaunchMode::Direct=>"direct",LaunchMode::Cmd=>"cmd",LaunchMode::PowerShell=>"powershell"}}
-fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{ui.add_space(6.);ui.add(egui::Label::new(egui::RichText::new(label).size(13.).color(ui.visuals().weak_text_color())).wrap());let width=ui.available_width().min(680.).max(40.);ui.add_sized([width,36.],egui::TextEdit::singleline(value).desired_width(width-12.).margin(egui::Margin::symmetric(10,8))).changed()}
+fn field_response(ui:&mut egui::Ui,label:&str,value:&mut String)->egui::Response{ui.add_space(6.);ui.add(egui::Label::new(egui::RichText::new(label).size(13.).color(ui.visuals().weak_text_color())).wrap());let width=ui.available_width().min(680.).max(40.);ui.add_sized([width,36.],egui::TextEdit::singleline(value).desired_width(width-12.).margin(egui::Margin::symmetric(10,8)))}
+fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{field_response(ui,label,value).changed()}
+fn show_web_confirmations(ui:&mut egui::Ui,catalog:&Catalog,snapshot:&mcp_tunnel_deck::controller::Snapshot,tx:&tokio::sync::mpsc::UnboundedSender<Action>,id:&str){
+    use mcp_tunnel_deck::web_confirmation::Consumer;
+    let Some(store)=&snapshot.web_confirmations else{return;};
+    ui.separator();ui.strong(catalog.get("web_confirm_title"));ui.small(catalog.get("web_confirm_hint"));
+    for consumer in Consumer::ALL{ui.push_id(consumer.label(),|ui|{
+        let mark=store.get(id,consumer);let mut checked=mark.is_some();
+        ui.horizontal_wrapped(|ui|{
+            if ui.checkbox(&mut checked,consumer.label()).changed(){let _=tx.send(Action::ConfirmWeb(id.into(),consumer,checked));}
+            if let Some(mark)=mark{
+                if let Some(reason)=mark.stale{
+                    ui.strong(catalog.get("web_needs_recheck"));ui.small(catalog.get(reason.key()));
+                    if ui.button(catalog.get("web_reconfirm")).clicked(){let _=tx.send(Action::ConfirmWeb(id.into(),consumer,true));}
+                    if ui.button(catalog.get("web_not_working")).clicked(){let _=tx.send(Action::ConfirmWeb(id.into(),consumer,false));}
+                }else{ui.small(catalog.get("web_confirmed"));}
+                if let Some(at)=chrono::DateTime::from_timestamp(i64::try_from(mark.confirmed_at).unwrap_or(0),0){ui.small(at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string());}
+            }else{ui.small(catalog.get("web_not_confirmed"));}
+            ui.hyperlink_to(catalog.get("official_install"),consumer.docs());
+        });
+    });}
+}
+fn show_remote_check(ui:&mut egui::Ui,catalog:&Catalog,snapshot:&mcp_tunnel_deck::controller::Snapshot,tx:&tokio::sync::mpsc::UnboundedSender<Action>,t:&tunnel::Binding){
+    let key=(t.remote_url.clone(),t.remote_probe_secret.clone());
+    let valid=mcp_tunnel_deck::discovery::validate_remote(&key.0).is_ok();
+    ui.horizontal_wrapped(|ui|{
+        if ui.add_enabled(valid&&snapshot.remote_pending.is_none(),egui::Button::new(catalog.get("remote_test"))).clicked(){let _=tx.send(Action::TestRemote(key.0.clone(),key.1.clone()));}
+        if snapshot.remote_pending.as_ref()==Some(&key){ui.spinner();}
+        if let Some((status,at))=snapshot.remote_records.get(&key){let date:chrono::DateTime<chrono::Local>=(*at).into();ui.small(format!("{} · {}",catalog.get(status.key()),date.format("%Y-%m-%d %H:%M")));}
+    });
+    ui.small(catalog.get("remote_test_hint"));
+}
+fn show_mcp_record(ui:&mut egui::Ui,catalog:&Catalog,record:&mcp_tunnel_deck::mcp_health::Record,policy:&mcp_tunnel_deck::mcp_health::Policy){
+    let checked:chrono::DateTime<chrono::Local>=record.checked_at().into();
+    ui.small(format!("{} · {} {}",catalog.get(record.status.key()),catalog.get("checks_last"),checked.format("%Y-%m-%d %H:%M")));
+    if let Some(at)=record.last_success{let date:chrono::DateTime<chrono::Local>=at.into();ui.small(format!("{} {}",catalog.get("checks_last_success"),date.format("%Y-%m-%d %H:%M")));}
+    if !record.fresh(policy.stale_after()){ui.small(catalog.get("checks_stale"));}
+    if !policy.enabled{ui.small(catalog.get("checks_manual_only"));}
+}
 fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,label:&str,error:&str,value:&mut T,draft:&mut ui_draft::JsonDraft){
     ui.label(label);
     let width=ui.available_width().min(680.).max(40.);

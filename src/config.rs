@@ -10,6 +10,8 @@ pub enum LaunchMode { #[default] Observe, Direct, Cmd, PowerShell }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
+    pub origin: crate::discovery::Origin,
+    pub lan_authorized: bool,
     pub id: String,
     pub tunnel: Option<crate::tunnel::Binding>,
     pub name: String,
@@ -29,11 +31,28 @@ pub struct Profile {
 }
 
 impl Profile {
+    pub fn endpoint_url(&self) -> Result<reqwest::Url> {
+        crate::discovery::validate_origin(&self.endpoint, self.origin, self.lan_authorized)
+    }
     pub fn validate(&self) -> Result<()> {
         if self.id.is_empty() || self.id.len() > 80 || !self.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') { bail!("Invalid profile ID"); }
         if self.name.trim().is_empty()||self.name.len()>512||self.name.contains('\0') { bail!("Invalid profile name"); }
-        if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; if self.endpoint.is_empty(){bail!("Tunnel requires a local MCP endpoint");} if !tunnel.provider.is_default()&&self.mode==LaunchMode::Direct&&self.executable.trim().is_empty(){bail!("Provider executable is required");} }
-        if !self.endpoint.is_empty() { crate::discovery::validate_endpoint(&self.endpoint)?; }
+        if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; if !tunnel.remote_probe_secret.is_empty()&&tunnel.remote_probe_secret.eq_ignore_ascii_case(&self.probe_auth_secret){bail!("Use a separate remote MCP probe secret reference");} if self.endpoint.is_empty(){bail!("Tunnel requires a local MCP endpoint");} if !tunnel.provider.is_default()&&self.mode==LaunchMode::Direct&&self.executable.trim().is_empty(){bail!("Provider executable is required");} }
+        if !self.endpoint.is_empty() { self.endpoint_url()?; }
+        if self.origin == crate::discovery::Origin::Lan {
+            if self.endpoint.is_empty() { bail!("LAN origin requires an explicit endpoint"); }
+            if self.tunnel.is_none() && self.mode != LaunchMode::Observe { bail!("A LAN MCP origin can only be observed; TunnelDeck cannot manage a remote process"); }
+            if let Some(t)=&self.tunnel{
+                if t.provider.is_default()&&t.profile_file.is_some(){bail!("Imported OpenAI YAML is loopback-only; create a dedicated LAN binding");}
+                if self.mode==LaunchMode::Direct{
+                    if self.endpoint_url()?.path().trim_end_matches('/').ends_with("/sse"){bail!("LAN tunnel relay supports Streamable HTTP; legacy SSE inspection remains available");}
+                    if !t.provider.is_default(){
+                        if !t.external_route_ack{bail!("Review the authenticated provider route for this LAN origin before launch");}
+                        if t.lan_forward_port.is_none_or(|port|port<1024)||t.lan_forward_secret.is_empty()||t.lan_forward_secret.len()>100||!t.lan_forward_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Choose a LAN relay port and generate a route capability");}
+                    }
+                }
+            }
+        }
         if !self.probe_auth_secret.is_empty(){if self.endpoint.is_empty()||self.probe_auth_secret.len()>100||!self.probe_auth_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Invalid MCP probe secret reference");}}
         match self.mode {
             LaunchMode::Direct if self.tunnel.is_none() && self.executable.trim().is_empty() => bail!("Executable is required"),
@@ -57,6 +76,7 @@ impl Profile {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub version: u32,
+    pub mcp_checks: crate::mcp_health::Policy,
     pub locale: String,
     pub dark: bool,
     pub start_with_windows: bool,
@@ -71,7 +91,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { version: 1, locale: "system".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
+        Self { version: 1, mcp_checks: Default::default(), locale: "system".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
             Profile { id: "browser-neo".into(), name: "BrowserOS Neo".into(), endpoint: "http://127.0.0.1:9010/mcp".into(), ..Profile::default() },
             Profile { id: "mobile-mcp".into(), name: "Mobile MCP".into(), endpoint: "http://127.0.0.1:9020/mcp".into(), ..Profile::default() },
         ] }
@@ -82,6 +102,7 @@ impl Config {
         if self.version != 1 { bail!("Unsupported config schema version"); }
         if self.locale.is_empty()||self.locale.len()>20||!self.locale.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'){bail!("Invalid locale code");}
         if self.github_token_secret.len()>100||!self.github_token_secret.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){bail!("Invalid GitHub release secret reference");}
+        self.mcp_checks.validate()?;
         self.ip.validate()?;
         self.relay.validate()?;
         self.tunnel_client.validate()?;
@@ -90,14 +111,16 @@ impl Config {
         for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }
         for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
         let mut endpoint_ports=BTreeSet::new();let mut endpoints=BTreeSet::new();
-        for p in &self.profiles { if !p.endpoint.is_empty(){let url=crate::discovery::validate_endpoint(&p.endpoint)?;if p.tunnel.is_none()&&!endpoints.insert(url.to_string()){bail!("Duplicate local MCP endpoint");}endpoint_ports.insert(url.port_or_known_default().context("Endpoint port missing")?);}}
-        let mut health_ports=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();let mut external_ids=BTreeSet::new();
+        for p in &self.profiles { if !p.endpoint.is_empty(){let url=p.endpoint_url()?;if p.tunnel.is_none()&&!endpoints.insert(url.to_string()){bail!("Duplicate local MCP endpoint");}if p.origin==crate::discovery::Origin::Local{endpoint_ports.insert(url.port_or_known_default().context("Endpoint port missing")?);}}}
+        let mut health_ports=BTreeSet::new();let mut route_ports=BTreeSet::new();let mut route_secrets=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();let mut external_ids=BTreeSet::new();
         for p in &self.profiles { if let Some(t)=&p.tunnel {
             if !health_ports.insert(t.health_port)||endpoint_ports.contains(&t.health_port)||(self.relay_enabled&&t.health_port==self.relay.port) { bail!("Conflicting tunnel health port"); }
+            if p.origin==crate::discovery::Origin::Lan&&!t.provider.is_default()&&p.mode==LaunchMode::Direct{let port=t.lan_forward_port.context("Missing LAN relay port")?;if !route_ports.insert(port)||endpoint_ports.contains(&port)||port==self.relay.port||!route_secrets.insert(t.lan_forward_secret.to_ascii_lowercase()){bail!("Conflicting LAN relay port or capability reference");}}
             if !t.provider_secret.is_empty()&&t.provider==crate::tunnel_provider::Kind::Cloudflare&&!external_ids.insert(t.provider_secret.to_ascii_lowercase()){bail!("Duplicate Cloudflare tunnel token reference");}
             if !t.tunnel_id_secret.is_empty()&&!tunnel_ids.insert(t.tunnel_id_secret.to_ascii_lowercase()){bail!("Duplicate tunnel ID secret reference");}
             if let Some(f)=&t.profile_file{let key=format!("{}:{}",f.to_string_lossy().to_ascii_lowercase(),if t.provider==crate::tunnel_provider::Kind::Ngrok{t.provider_name.as_str()}else{""});if !profile_files.insert(key){bail!("Duplicate imported tunnel profile");}}
         } }
+        if route_ports.iter().any(|port|health_ports.contains(port)){bail!("LAN relay port conflicts with a tunnel health port");}
         self.start_order()?;
         Ok(())
     }
@@ -167,4 +190,34 @@ mod tests {
  let mut cfg=Config::default();cfg.profiles.push(cfg.profiles[0].clone());assert!(cfg.validate().is_err());
  let d=tempfile::tempdir().unwrap();let bad=d.path().join("directory");fs::create_dir(&bad).unwrap();fs::write(bad.join("keep"),b"original").unwrap();
  assert!(atomic_write(&bad,b"replacement").is_err());assert_eq!(fs::read(bad.join("keep")).unwrap(),b"original");
+}
+
+#[cfg(test)]
+mod lan_profile_tests {
+    use super::*;
+    use crate::discovery::Origin;
+    #[test] fn legacy_local_profile_defaults_to_loopback() {
+        let p: Profile = serde_json::from_str(r#"{"id":"old","name":"Old","endpoint":"http://127.0.0.1:9010/mcp"}"#).unwrap();
+        assert_eq!(p.origin, Origin::Local);
+        assert!(!p.lan_authorized);
+        p.validate().unwrap();
+    }
+    #[test] fn lan_origin_requires_explicit_consent_and_no_remote_process() {
+        let mut p = Profile{id:"lan".into(), name:"LAN".into(), endpoint:"http://192.168.1.25:9010/mcp".into(), origin:Origin::Lan, ..Default::default()};
+        assert!(p.validate().is_err());
+        p.lan_authorized=true;
+        p.validate().unwrap();
+        p.mode=LaunchMode::Direct; p.executable="remote.exe".into();
+        assert!(p.validate().is_err());
+        p.mode=LaunchMode::Observe;
+        p.tunnel=Some(crate::tunnel::Binding::default());
+        p.validate().unwrap();
+        p.tunnel.as_mut().unwrap().profile_file=Some(std::path::PathBuf::from("legacy.yaml"));
+        assert!(p.validate().is_err());
+    }
+    #[test] fn lan_origin_port_does_not_conflict_with_local_agent() {
+        let mut cfg=Config::default();
+        cfg.profiles.push(Profile{id:"lan".into(),name:"LAN".into(),endpoint:"http://192.168.1.25:8080/mcp".into(),origin:Origin::Lan,lan_authorized:true,tunnel:Some(crate::tunnel::Binding{provider:crate::tunnel_provider::Kind::Cloudflare,health_port:8080,..Default::default()}),..Default::default()});
+        cfg.validate().unwrap();
+    }
 }

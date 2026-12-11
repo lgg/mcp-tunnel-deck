@@ -30,13 +30,20 @@ pub struct Binding{
  #[serde(skip_serializing_if="String::is_empty")]pub provider_secret:String,
  #[serde(skip_serializing_if="String::is_empty")]pub ready_path:String,
  #[serde(skip_serializing_if="is_false")]pub external_route_ack:bool,
+ #[serde(skip_serializing_if="Option::is_none")]pub lan_forward_port:Option<u16>,
+ #[serde(skip_serializing_if="String::is_empty")]pub lan_forward_secret:String,
+ #[serde(skip_serializing_if="is_false")]pub lan_forward_auth:bool,
+ #[serde(skip_serializing_if="String::is_empty")]pub remote_url:String,
+ #[serde(skip_serializing_if="String::is_empty")]pub remote_probe_secret:String,
 }
 fn is_false(v:&bool)->bool{!*v}
-impl Default for Binding{fn default()->Self{Self{profile_file:None,health_port:8080,tunnel_id_secret:String::new(),api_key_secret:String::new(),provider:Default::default(),provider_name:String::new(),provider_secret:String::new(),ready_path:String::new(),external_route_ack:false}}}
+impl Default for Binding{fn default()->Self{Self{profile_file:None,health_port:8080,tunnel_id_secret:String::new(),api_key_secret:String::new(),provider:Default::default(),provider_name:String::new(),provider_secret:String::new(),ready_path:String::new(),external_route_ack:false,lan_forward_port:None,lan_forward_secret:String::new(),lan_forward_auth:false,remote_url:String::new(),remote_probe_secret:String::new()}}}
 impl Binding{
     pub fn validate(&self,mode:&LaunchMode)->Result<()>{
         if self.health_port<1024{bail!("Tunnel health port must be 1024–65535");}
         if !matches!(mode,LaunchMode::Observe|LaunchMode::Direct){bail!("Tunnel supports observe or direct launch mode only");}
+        if !self.remote_url.is_empty(){if self.provider.is_default(){bail!("OpenAI private tunnels do not provide a public MCP URL");}crate::discovery::validate_remote(&self.remote_url)?;}
+        if self.remote_probe_secret.len()>100||!self.remote_probe_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Invalid remote probe secret reference");}
         self.provider.adapter().validate(self,mode)
     }
     pub(crate) fn validate_openai(&self,mode:&LaunchMode)->Result<()>{
@@ -48,12 +55,16 @@ impl Binding{
 }
 pub fn prepare(profile:&Profile,settings:&ClientSettings,portable:&Path)->Result<Profile>{match &profile.tunnel{Some(b)=>b.provider.adapter().prepare(profile,settings,portable),None=>Ok(profile.clone())}}
 pub(crate) fn prepare_openai(profile:&Profile,settings:&ClientSettings,portable:&Path)->Result<Profile>{
+    prepare_openai_route(profile,settings,portable,None)
+}
+pub(crate) fn prepare_openai_route(profile:&Profile,settings:&ClientSettings,portable:&Path,forward:Option<&str>)->Result<Profile>{
     let mut p=profile.clone();
     let Some(t)=&profile.tunnel else{return Ok(p);};
     if profile.mode==LaunchMode::Observe{return Ok(p);}
     p.executable=settings.binary(portable)?.to_string_lossy().to_string();
     p.args=vec!["run".into()];
     if let Some(path)=&t.profile_file{
+        if p.origin==crate::discovery::Origin::Lan{bail!("Imported OpenAI YAML is loopback-only; create a dedicated LAN binding");}
         if !crate::sessions::plain_file(path){bail!("Imported tunnel profile not found or redirected");}
         p.args.extend(["--profile-file".into(),path.to_string_lossy().to_string(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
         if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>1024*1024{bail!("Invalid tunnel profile file");}
@@ -62,8 +73,9 @@ pub(crate) fn prepare_openai(profile:&Profile,settings:&ClientSettings,portable:
         let target=OpenAiYamlParser.parse(&raw)?;
         if target.endpoint.as_deref()!=Some(p.endpoint.as_str()){bail!("Imported profile MCP endpoint does not match the configured endpoint");}
     }else{
-        crate::discovery::validate_endpoint(&p.endpoint)?;
-        p.args.extend(["--mcp.server-url".into(),p.endpoint.clone(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
+        let endpoint=if p.origin==crate::discovery::Origin::Lan{p.endpoint_url()?;forward.context("LAN OpenAI route requires the guarded local relay")?.to_owned()}else{crate::discovery::validate_endpoint(&p.endpoint)?;p.endpoint.clone()};
+        crate::discovery::validate_endpoint(&endpoint)?;
+        p.args.extend(["--mcp.server-url".into(),endpoint,"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
     }
     // Only the child receives credentials. No secret values in argv or generated files.
     for(key,id)in [("CONTROL_PLANE_TUNNEL_ID",&t.tunnel_id_secret),("CONTROL_PLANE_API_KEY",&t.api_key_secret)]{
@@ -130,12 +142,12 @@ pub fn new_binding(config:&crate::config::Config,local_id:Option<&str>)->Result<
  let mut used=std::collections::BTreeSet::new();
  used.insert(config.relay.port);
  for p in &config.profiles{
-  if let Some(t)=&p.tunnel{used.insert(t.health_port);}
-  if !p.endpoint.is_empty(){if let Ok(u)=crate::discovery::validate_endpoint(&p.endpoint){if let Some(port)=u.port_or_known_default(){used.insert(port);}}}
+  if let Some(t)=&p.tunnel{used.insert(t.health_port);if let Some(port)=t.lan_forward_port{used.insert(port);}}
+  if !p.endpoint.is_empty(){if p.origin==crate::discovery::Origin::Local{if let Ok(u)=p.endpoint_url(){if let Some(port)=u.port_or_known_default(){used.insert(port);}}}}
  }
  let health_port=(8080..=65535).find(|port|!used.contains(port)).context("No unused configured health port")?;
  let local=local_id.map(|id|config.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&!p.endpoint.is_empty()).context("Choose a local MCP profile")).transpose()?;
- Ok(Profile{id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:local.map(|p|format!("{} tunnel",p.name)).unwrap_or_else(||"Tunnel".into()),endpoint:local.map(|p|p.endpoint.clone()).unwrap_or_else(||"http://127.0.0.1:9010/mcp".into()),probe_auth_secret:local.map(|p|p.probe_auth_secret.clone()).unwrap_or_default(),depends_on:local.map(|p|vec![p.id.clone()]).unwrap_or_default(),mode:LaunchMode::Observe,tunnel:Some(Binding{health_port,..Default::default()}),restart:true,..Default::default()})
+ Ok(Profile{origin:local.map(|p|p.origin).unwrap_or_default(),lan_authorized:local.is_some_and(|p|p.lan_authorized),id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:local.map(|p|format!("{} tunnel",p.name)).unwrap_or_else(||"Tunnel".into()),endpoint:local.map(|p|p.endpoint.clone()).unwrap_or_else(||"http://127.0.0.1:9010/mcp".into()),probe_auth_secret:local.map(|p|p.probe_auth_secret.clone()).unwrap_or_default(),depends_on:local.map(|p|vec![p.id.clone()]).unwrap_or_default(),mode:LaunchMode::Observe,tunnel:Some(Binding{health_port,provider:Default::default(),..Default::default()}),restart:true,..Default::default()})
 }
 pub fn valid_profile_name(s:&str)->bool{!s.is_empty()&&s.len()<=65&&s.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'||c==b'_')}
 pub fn default_inventory()->Result<Vec<ImportedProfile>>{let Some(root)=std::env::var_os("APPDATA")else{return Ok(vec![]);};inventory(&PathBuf::from(root).join("tunnel-client"))}

@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Revalidate the corrected process lifetime implementation and exact artifact.
+# v0.4.0: verify the exact trusted-LAN and web MCP release tree.
 
 on:
   workflow_dispatch:

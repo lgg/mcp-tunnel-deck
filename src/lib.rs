@@ -1,4 +1,7 @@
 pub mod config;
+pub mod mcp_health;
+pub mod web_confirmation;
+pub mod lan_forwarder;
 pub mod gate;
 pub mod i18n;
 pub mod relay;

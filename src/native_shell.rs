@@ -45,7 +45,13 @@ fn model(s:&Snapshot,c:&Config,cat:&Catalog)->Model{
   let health=if e.provider.is_some(){e.tunnel_ready}else{e.reachable};
   let ok=health==Some(true);
   let key=if ok{"reachable"}else if health==Some(false)&&matches!(e.state,State::Observed|State::Running){"unreachable"}else{match e.state{State::Observed=>"health_unknown",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}};
-  (e.name.chars().take(90).collect(),cat.get(key).to_owned(),ok)
+  let mut label=cat.get(key).to_owned();
+  if e.provider.is_some(){label=format!("{}: {} · MCP: {}",cat.get("provider_ready"),cat.get(key),cat.get(e.mcp_status.map(|s|s.key()).unwrap_or("health_unknown")));}
+  if let Some(store)=&s.web_confirmations{
+      let marks=mcp_tunnel_deck::web_confirmation::Consumer::ALL.iter().filter_map(|v|store.get(&e.id,*v)).collect::<Vec<_>>();
+      if marks.iter().any(|m|m.stale.is_some()){label.push_str(" · ");label.push_str(cat.get("web_needs_recheck"));}else if !marks.is_empty(){label.push_str(" · ");label.push_str(cat.get("web_confirmed"));}
+  }
+  (e.name.chars().take(90).collect(),label,ok)
  }).collect();
  let status=match &s.gate{Gate::Disabled=>cat.get("disabled"),Gate::Allowed(_)=>cat.get("ip_allowed"),Gate::Mismatch(_)=>cat.get("ip_mismatch"),Gate::Unavailable=>cat.get("ip_unavailable")};
  Model{dark:c.dark,counts:[count.local,count.tunnels,count.waiting,count.offline],metrics:["widget_local","widget_tunnels","widget_waiting","widget_offline"].map(|k|cat.get(k).to_owned()),status:format!("{}: {status}",cat.get("ip_guard")),rows,actions:labels(cat)}

@@ -5,11 +5,32 @@ use serde_json::Value;
 use std::{net::IpAddr,time::Duration};
 use rmcp::transport::{SseClientTransport,sse_client::{SseClient,SseClientConfig,SseTransportError},common::client_side_sse::BoxedSseResponse};
 use axum::http::Uri;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum Origin { #[default] Local, Lan }
+
 pub fn validate_endpoint(input:&str)->Result<reqwest::Url>{
+    validate_origin(input, Origin::Local, false)
+}
+
+/// Only explicitly authorized literal RFC1918 IPv4 or ULA IPv6 origins are accepted.
+/// No DNS resolution, public targets, link-local addresses or IPv4-mapped IPv6.
+pub fn validate_origin(input:&str, origin:Origin, authorized:bool)->Result<reqwest::Url>{
     let url=reqwest::Url::parse(input)?;
     if !matches!(url.scheme(),"http"|"https")||!url.username().is_empty()||url.password().is_some()||url.fragment().is_some()||url.query().is_some(){bail!("Invalid MCP endpoint");}
     let host=url.host_str().context("No endpoint host")?.trim_matches(['[',']']);
-    if !host.parse::<IpAddr>().map(|ip|ip.is_loopback()).unwrap_or(false){bail!("Use a literal loopback IP (127.0.0.1 or ::1)");}
+    let ip:IpAddr=host.parse().map_err(|_|anyhow::anyhow!("Use a literal IP address; hostnames are not supported"))?;
+    match origin {
+        Origin::Local if !ip.is_loopback() => bail!("Use a literal loopback IP (127.0.0.1 or ::1)"),
+        Origin::Lan => {
+            if !authorized { bail!("Authorize this trusted LAN origin first"); }
+            let private=match ip { IpAddr::V4(v)=>v.is_private()&&!matches!(v.octets()[3],0|255), IpAddr::V6(v)=>v.segments()[0]&0xfe00==0xfc00 };
+            if !private { bail!("Use a private RFC1918 IPv4 or ULA IPv6 address"); }
+            let explicit_port=input.split_once("://").and_then(|(_,rest)|rest.split('/').next()).and_then(|authority|authority.rsplit_once(':')).and_then(|(literal,port)|if literal.trim_matches(['[',']']).parse::<IpAddr>().ok()==Some(ip){port.parse::<u16>().ok()}else{None});
+            if explicit_port.is_none_or(|p|p==0)||url.path()=="/" { bail!("Enter the LAN MCP port and path"); }
+        }
+        _=>{}
+    }
     Ok(url)
 }
 #[derive(Clone)]
@@ -44,13 +65,21 @@ pub async fn with_token(input:&str,metadata:bool,token:&str)->Result<ServerInfo>
 }
 async fn connect(input:&str,metadata:bool,token:Option<&str>)->Result<ServerInfo>{
     let origin=validate_endpoint(input)?;
+    connect_url(origin,metadata,token).await
+}
+async fn connect_url(origin:reqwest::Url,metadata:bool,token:Option<&str>)->Result<ServerInfo>{
+    let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
+    connect_client(origin,metadata,token,http).await
+}
+async fn connect_client(origin:reqwest::Url,metadata:bool,token:Option<&str>,http:reqwest::Client)->Result<ServerInfo>{
+    if token.is_some_and(|t|t.is_empty()||t.len()>4096||!t.bytes().all(|b|b.is_ascii_graphic())){bail!("Invalid MCP bearer token");}
+    let input=origin.as_str().to_owned();
     let kind=if origin.path().trim_end_matches('/').ends_with("/sse"){TransportKind::Sse}else{TransportKind::Http};
     tokio::time::timeout(Duration::from_secs(if metadata{8}else{3}),async{
-        let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
         let info=ClientInfo{protocol_version:Default::default(),capabilities:ClientCapabilities::default(),client_info:Implementation::from_build_env()};
         let client=match kind{
             TransportKind::Http=>{
-                let mut config=StreamableHttpClientTransportConfig::with_uri(input.to_owned());if let Some(token)=token{config=config.auth_header(token);}
+                let mut config=StreamableHttpClientTransportConfig::with_uri(input.clone());if let Some(token)=token{config=config.auth_header(token);}
                 let transport=StreamableHttpClientTransport::with_client(http,config);
                 info.serve(transport).await.map_err(|_|anyhow::anyhow!("Streamable HTTP initialize failed; check endpoint, server and authorization"))?
             },
@@ -75,24 +104,69 @@ async fn connect(input:&str,metadata:bool,token:Option<&str>)->Result<ServerInfo
 #[serde(rename_all="PascalCase")]
 pub struct Listener{pub local_address:String,pub local_port:u16,pub owning_process:u32,#[serde(default)]pub process_name:String}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ProbeStatus{Reachable,AuthRequired,Unsupported,Unknown,Unreachable,Timeout}
-impl ProbeStatus{pub fn key(self)->&'static str{match self{Self::Reachable=>"reachable",Self::AuthRequired=>"probe_auth_required",Self::Unsupported=>"probe_unsupported",Self::Unknown=>"probe_unknown",Self::Unreachable=>"unreachable",Self::Timeout=>"probe_timeout"}}}
+pub enum ProbeStatus{Reachable,AuthRequired,AuthFailed,NonMcp,Unsupported,Unknown,Unreachable,Timeout}
+impl ProbeStatus{pub fn key(self)->&'static str{match self{Self::Reachable=>"reachable",Self::AuthRequired=>"probe_auth_required",Self::AuthFailed=>"probe_auth_failed",Self::NonMcp=>"probe_non_mcp",Self::Unsupported=>"probe_unsupported",Self::Unknown=>"probe_unknown",Self::Unreachable=>"unreachable",Self::Timeout=>"probe_timeout"}}}
 #[derive(Clone,Debug)]pub struct Found{pub endpoint:String,pub pid:Option<u32>,pub process:String,pub info:Option<ServerInfo>,pub status:ProbeStatus}
 /// An unsuccessful MCP handshake is not evidence that an endpoint is offline.
 /// Use a bounded, credential-free protocol diagnostic only after failed initialization.
 pub async fn diagnose(input:&str)->ProbeStatus{
  let Ok(url)=validate_endpoint(input)else{return ProbeStatus::Unknown;};
+ diagnose_url(url).await
+}
+async fn diagnose_url(url:reqwest::Url)->ProbeStatus{
  let Ok(client)=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build()else{return ProbeStatus::Unknown;};
+ diagnose_client(url,client).await
+}
+async fn diagnose_client(url:reqwest::Url,client:reqwest::Client)->ProbeStatus{
  let sse=url.path().trim_end_matches('/').ends_with("/sse");
  // HEAD cannot establish a transport. SSE GET and HTTP POST with an invalid JSON-RPC
  // request (no initialize/tool call) give conservative HTTP-level evidence.
  let request=if sse{client.get(url).header("Accept","text/event-stream")}else{client.post(url).header("Accept","application/json, text/event-stream").json(&serde_json::json!({"jsonrpc":"2.0","id":0}))};
  match request.send().await{
-  Ok(response)=>match response.status().as_u16(){401|403=>ProbeStatus::AuthRequired,405|415|426|501=>ProbeStatus::Unsupported,_=>ProbeStatus::Unknown},
+  Ok(response)=>match response.status().as_u16(){401|403=>ProbeStatus::AuthRequired,405|415|426|501=>ProbeStatus::Unsupported,_ if response.status().is_success()&&response.headers().get("content-type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("application/json")&&!v.starts_with("text/event-stream"))=>ProbeStatus::NonMcp,_=>ProbeStatus::Unknown},
   Err(e) if e.is_timeout()=>ProbeStatus::Timeout,
   Err(e) if e.is_connect()=>ProbeStatus::Unreachable,
   Err(_)=>ProbeStatus::Unknown
  }
+}
+/// Remote diagnostics are explicit, HTTPS-only, independent of local discovery.
+pub fn validate_remote(input:&str)->Result<reqwest::Url>{
+    let u=reqwest::Url::parse(input).map_err(|_|anyhow::anyhow!("Invalid remote HTTPS MCP URL"))?;
+    if u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.query().is_some()||u.fragment().is_some()||u.port_or_known_default()!=Some(443)||u.path()=="/"{bail!("Enter a public HTTPS MCP URL with path, without credentials or query, on port 443");}
+    let h=u.host_str().context("Missing remote hostname")?;
+    if h.parse::<IpAddr>().is_ok()||!h.contains('.')||h.ends_with('.')||h.ends_with(".local")||h.ends_with(".localhost")||h.ends_with(".internal")||h.ends_with(".test")||h.ends_with(".invalid")||h.ends_with(".example"){bail!("Use a public HTTPS DNS hostname");}
+    Ok(u)
+}
+fn public_ip(ip:IpAddr)->bool{
+    match ip{
+        IpAddr::V4(v)=>{let [a,b,c,_]=v.octets();!(a==0||a==10||a==127||a>=224||a==100&&(64..=127).contains(&b)||a==169&&b==254||a==172&&(16..=31).contains(&b)||a==192&&(b==168||b==0&&(c==0||c==2)||b==88&&c==99)||a==198&&(b==18||b==19||b==51&&c==100)||a==203&&b==0&&c==113)},
+        IpAddr::V6(v)=>{let s=v.segments();(s[0]&0xe000)==0x2000&&s[0]!=0x2002&&!(s[0]==0x2001&&(s[1]<0x0200||s[1]==0xdb8))&&s[0]!=0x3fff},
+    }
+}
+async fn remote_client(u:&reqwest::Url)->Result<reqwest::Client>{
+    let host=u.host_str().context("Missing remote hostname")?;
+    let addresses:Vec<_>=tokio::time::timeout(Duration::from_secs(3),tokio::net::lookup_host((host,443))).await??.take(33).collect();
+    if addresses.is_empty()||addresses.len()>32||addresses.iter().any(|a|!public_ip(a.ip())){bail!("Remote DNS must resolve only to public addresses");}
+    // Pin every validated resolution for the lifetime of this diagnostic. Never use a proxy or follow redirects.
+    Ok(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(host,&addresses).timeout(Duration::from_secs(3)).build()?)
+}
+pub async fn probe_remote(input:&str,token:Option<&str>)->ProbeStatus{
+    let Ok(url)=validate_remote(input)else{return ProbeStatus::Unknown;};
+    let Ok(client)=remote_client(&url).await else{return ProbeStatus::Unknown;};
+    match connect_client(url.clone(),false,token,client.clone()).await{
+        Ok(_)=>ProbeStatus::Reachable,
+        Err(e)=>{let status=diagnose_client(url,client).await;let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status}}
+    }
+}
+#[cfg(test)]
+mod remote_boundary_tests{
+    use super::*;
+    #[test]fn only_public_https_names_and_addresses(){
+        assert!(validate_remote("https://mcp.example.com/mcp").is_ok());
+        for v in ["http://mcp.example.com/mcp","https://127.0.0.1/mcp","https://[::1]/mcp","https://x.local/mcp","https://a.example.com:8443/mcp","https://user@a.example.com/mcp","https://a.example.com/mcp?token=secret","https://a.example.com/"]{assert!(validate_remote(v).is_err(),"{v}");}
+        for v in ["127.0.0.1","10.0.0.1","192.168.1.1","169.254.169.254","100.64.0.1","198.18.0.1","192.0.2.1","::1","fc00::1","::ffff:8.8.8.8","2001:db8::1","2002::1"]{assert!(!public_ip(v.parse().unwrap()),"{v}");}
+        assert!(public_ip("8.8.8.8".parse().unwrap()));assert!(public_ip("2606:4700::1111".parse().unwrap()));
+    }
 }
 /// Versioned, typed local protocol inspection contract. No tool execution.
 pub trait McpProbeV1:Send+Sync{
@@ -108,9 +182,13 @@ impl McpProbeV1 for LocalProbe{
 }
 pub async fn probe_outcome(input:&str,metadata:bool)->(ProbeStatus,Option<ServerInfo>){LocalProbe.verify(input,metadata,None).await}
 pub async fn probe_outcome_auth(input:&str,metadata:bool,token:Option<&str>)->(ProbeStatus,Option<ServerInfo>){
- let result=if let Some(token)=token{with_token(input,metadata,token).await}else if metadata{inspect(input).await}else{probe(input).await};
+ probe_origin(input,Origin::Local,false,metadata,token).await
+}
+pub async fn probe_origin(input:&str,origin:Origin,authorized:bool,metadata:bool,token:Option<&str>)->(ProbeStatus,Option<ServerInfo>){
+ let Ok(url)=validate_origin(input,origin,authorized)else{return (ProbeStatus::Unknown,None);};
+ let result=connect_url(url.clone(),metadata,token).await;
  match result{Ok(info)=>(ProbeStatus::Reachable,Some(info)),Err(e)=>{
-  let status=diagnose(input).await;
+  let status=diagnose_url(url).await;let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};
   (if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status},None)
  }}
 }
@@ -205,7 +283,7 @@ mod protocol_integration_tests{
   let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let a=l.local_addr().unwrap();
   let router=Router::new().route("/auth",post(||async{StatusCode::UNAUTHORIZED})).route("/sse",get(||async{StatusCode::FORBIDDEN})).route("/unsupported",post(||async{StatusCode::UNSUPPORTED_MEDIA_TYPE})).route("/ordinary",post(||async{"not MCP"}));
   let t=tokio::spawn(async move{let _=axum::serve(l,router).await;});
-  for (p,want) in [("auth",ProbeStatus::AuthRequired),("sse",ProbeStatus::AuthRequired),("unsupported",ProbeStatus::Unsupported),("ordinary",ProbeStatus::Unknown)]{assert_eq!(diagnose(&format!("http://{a}/{p}")).await,want);}
+  for (p,want) in [("auth",ProbeStatus::AuthRequired),("sse",ProbeStatus::AuthRequired),("unsupported",ProbeStatus::Unsupported),("ordinary",ProbeStatus::NonMcp)]{assert_eq!(diagnose(&format!("http://{a}/{p}")).await,want);}
   t.abort();
  }
 }
@@ -215,4 +293,19 @@ mod protocol_integration_tests{
  let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let a=l.local_addr().unwrap();
  let t=tokio::spawn(async move{let _=axum::serve(l,Router::new().route("/mcp",post(||async{tokio::time::sleep(std::time::Duration::from_secs(60)).await;"late"}))).await;});
  assert_eq!(diagnose(&format!("http://{a}/mcp")).await,ProbeStatus::Timeout);t.abort();
+}
+
+#[cfg(test)]
+mod lan_origin_tests {
+ use super::*;
+ #[test] fn only_authorized_literal_private_addresses() {
+  for url in ["http://10.1.2.3:9010/mcp","http://172.31.2.3:9020/sse","https://192.168.1.4:8443/mcp","http://[fd00::42]:9010/mcp"] {
+   assert!(validate_origin(url,Origin::Lan,true).is_ok(),"{url}");
+   assert!(validate_origin(url,Origin::Lan,false).is_err(),"{url}");
+   assert!(validate_endpoint(url).is_err(),"{url}");
+  }
+  for url in ["http://127.0.0.1:9010/mcp","http://8.8.8.8:9010/mcp","http://169.254.169.254:9010/mcp","http://100.64.0.1:9010/mcp","http://[::ffff:192.168.1.4]:9010/mcp","http://[fe80::1]:9010/mcp","http://[2001:4860::1]:9010/mcp","http://localhost:9010/mcp","http://192.168.1.4.example.org:9010/mcp","http://user:pass@192.168.1.4:9010/mcp","http://192.168.1.4:9010/mcp?token=secret","http://192.168.1.4:0/mcp","http://192.168.1.4:9010/"] {
+   assert!(validate_origin(url,Origin::Lan,true).is_err(),"{url}");
+  }
+ }
 }
