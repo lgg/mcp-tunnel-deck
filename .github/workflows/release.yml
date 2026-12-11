@@ -37,12 +37,30 @@ jobs:
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           rustc --version
           cargo --version
+      - name: Private Windows fixture directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $private = Join-Path $env:LOCALAPPDATA ('TunnelDeck-CI-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $private | Out-Null
+          $user=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $system=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+          $acl=New-Object System.Security.AccessControl.DirectorySecurity
+          $acl.SetAccessRuleProtection($true,$false)
+          $acl.SetOwner($user)
+          foreach ($sid in @($user,$system)) {
+            $rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,[System.Security.AccessControl.FileSystemRights]::FullControl,[System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow)
+            $acl.AddAccessRule($rule)
+          }
+          Set-Acl -LiteralPath $private -AclObject $acl
+          "TEMP=$private" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$private" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Unit and local mock integration tests (release profile)
         shell: pwsh
-        run: cargo test --locked --release --all-targets
+        run: cargo test --locked --release --all-targets --features test-fixtures
       - name: Build portable executable (reuse release dependencies)
         shell: pwsh
-        run: cargo build --locked --release
+        run: cargo build --locked --release --bin mcp-tunnel-deck
       - name: Assemble portable directory
         shell: pwsh
         run: |
@@ -63,7 +81,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = Join-Path $env:RUNNER_TEMP ('TunnelDeck smoke ' + [Guid]::NewGuid().ToString('N'))
+          $root = Join-Path $env:TEMP ('TunnelDeck smoke ' + [Guid]::NewGuid().ToString('N'))
           Expand-Archive "dist/out/TunnelDeck-$env:RELEASE_TAG-windows-x64.zip" $root
           $exe = Join-Path $root 'TunnelDeck.exe'
           $check = Start-Process -FilePath $exe -ArgumentList "--self-check $env:RELEASE_TAG" -Wait -PassThru
@@ -159,33 +177,19 @@ jobs:
           test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false
           test "$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)" = false
           printf 'Verified merged commit: %s\n' "$merged"
-      - name: Verify consolidation and remove reviewed merged branches
-        if: github.ref_name == 'release/v0.3.3'
+      - name: Remove only the verified merged release branch
         shell: bash
         run: |
           set -euo pipefail
+          branch="$GITHUB_REF_NAME"
+          [[ "$branch" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           git fetch origin +refs/heads/master:refs/remotes/origin/master
-          # Only delete explicitly reviewed heads, never new or changed work.
-          while read -r name expected; do
-            git merge-base --is-ancestor "$expected" origin/master
-            actual="$(git ls-remote --heads origin "refs/heads/$name" | cut -f1)"
-            if [ -z "$actual" ]; then continue; fi
-            if [ "$actual" != "$expected" ]; then echo "::warning::Preserving changed branch $name"; continue; fi
-            if ! git push --force-with-lease="refs/heads/$name:$expected" origin ":refs/heads/$name"; then
-              echo "::warning::Verified ancestor $name could not be removed (branch policy or concurrent change)"
-            fi
-          done <<EOF
-          develop/continuity-catalog-v0.2.0 eb3bf3eae8a9bdc02c43ec69e821ef96b57b8a36
-          develop/discovery-vault-audit 2bd84c33cb159536b5cddbbc2f155f5d402b308a
-          develop/lifecycle-freshness-audit dff337b589b29480bc7240539bd54498d1d4cab6
-          develop/multi-provider-v0.3.0 dc9fbbbc02e4595f6b2bf67b9f8663ffb1c4eab3
-          develop/native-shell-ui 6cddb7a7c291c9733d68596fc58ba2cd4b1035fc
-          develop/protocol-audit 3e374e9135ce62ba6affd5fbb532a7efbcbdab31
-          develop/rust-portable-v0.1.0 55db19d186a7463e16a2a5195da022df7e06af7e
-          develop/update-continuity-audit ea7834ac2bb95c8c29c6a647d6f23ec7a8bad4ea
-          release/recover-v0.2.0 39043d1e10aa1eebcd3ccd96cd3423924609c90e
-          release/recover-v0.3.0 39755cd29b3e8e92c45f57477f3908f45f2670be
-          release/recover-v0.3.1 56e3231293a9a65ba6e72d6dca2973cf216b6d98
-          release/v0.3.3 $GITHUB_SHA
-          EOF
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+          actual="$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)"
+          if [ -z "$actual" ]; then exit 0; fi
+          if [ "$actual" != "$GITHUB_SHA" ]; then
+            echo "::warning::Preserving changed release branch $branch"
+            exit 0
+          fi
+          git push --force-with-lease="refs/heads/$branch:$GITHUB_SHA" origin ":refs/heads/$branch"
           git ls-remote --heads origin
