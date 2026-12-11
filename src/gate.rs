@@ -36,6 +36,7 @@ impl Gate {
     pub fn permits_start(&self) -> bool { matches!(self, Self::Disabled | Self::Allowed(_)) }
 }
 pub trait IpProvider {
+    fn schema_version(&self)->u32{1}
     fn observed_ip(&self) -> impl std::future::Future<Output = Result<IpAddr>> + Send;
 }
 pub struct HttpsIpProvider { url: String }
@@ -86,4 +87,13 @@ mod tests {
         assert!(policy.classify(Some("203.0.113.1".parse().unwrap())).permits_start());
     }
     #[test] fn disabled_is_not_a_network_dependency() { assert!(IpPolicy::default().classify(None).permits_start()); }
+}
+
+#[cfg(test)]mod provider_failure_tests{
+ use super::*;
+ struct Missing;
+ impl IpProvider for Missing{async fn observed_ip(&self)->Result<IpAddr>{bail!("offline fixture")}}
+ struct Wrong;
+ impl IpProvider for Wrong{async fn observed_ip(&self)->Result<IpAddr>{Ok("2001:db8::2".parse().unwrap())}}
+ #[tokio::test]async fn failure_and_ipv6_mismatch_are_closed(){let policy=IpPolicy{enabled:true,allowed:vec!["2001:db8::1".parse().unwrap()],..Default::default()};assert_eq!(policy.check(&Missing).await,Gate::Unavailable);assert!(!policy.check(&Wrong).await.permits_start());assert_eq!(IpPolicy::default().check(&Missing).await,Gate::Disabled);}
 }

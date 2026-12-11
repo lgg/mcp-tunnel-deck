@@ -28,7 +28,7 @@ pub fn metrics(ui:&mut egui::Ui,s:&Snapshot,catalog:&Catalog){
  let c=counts(s);let values=[(c.local,"widget_local"),(c.tunnels,"widget_tunnels"),(c.waiting,"widget_waiting"),(c.offline,"widget_offline")];
  let cols=if ui.available_width()>=540.{4}else{2};
  for row in values.chunks(cols){ui.columns(row.len(),|uis|{for (ui,(n,key)) in uis.iter_mut().zip(row.iter()){
-  let dark=ui.visuals().dark_mode;egui::Frame::new().fill(Color32::from_gray(if dark{26}else{255})).stroke(Stroke::new(1.,Color32::from_gray(if dark{34}else{220}))).corner_radius(10).inner_margin(Margin::same(12)).show(ui,|ui|{
+  let dark=ui.visuals().dark_mode;egui::Frame::new().fill(Color32::from_gray(if dark{26}else{255})).stroke(Stroke::new(1_f32,Color32::from_gray(if dark{34}else{220}))).corner_radius(10).inner_margin(Margin::same(12)).show(ui,|ui|{
    ui.set_min_width(ui.available_width());ui.label(RichText::new(n.to_string()).size(24.).strong());ui.small(catalog.get(key));
   });
  }});ui.add_space(4.);}
@@ -57,3 +57,19 @@ pub fn icon_rgba(state:u8)->Vec<u8>{
  }}out
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn empty_summary_is_zero(){assert_eq!(counts(&Snapshot::default()),Counts::default());assert_eq!(icon_rgba(1).len(),4096);assert_ne!(icon_rgba(1),icon_rgba(2));}}
+
+#[cfg(test)]#[test]fn localized_metric_and_navigation_layout_fits_minimum_width(){
+ let ctx=egui::Context::default();
+ for locale in ["en","ru"]{
+  let cat=Catalog::builtin(locale).unwrap();
+  for dark in [true,false]{
+   style(&ctx,dark);let raw=egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(640.,460.))),..Default::default()};
+   let _=ctx.run(raw,|ctx|{
+    egui::SidePanel::left("test-nav").exact_width(180.).show(ctx,|ui|{
+     for key in ["overview","profiles","discovery","recommended","sessions","settings","relay","diagnostics","updates"]{let rect=navigation(ui,cat.get(key),false).rect;assert!(rect.width()<=200.&&rect.height()<=60.);}
+    });
+    egui::CentralPanel::default().show(ctx,|ui|{metrics(ui,&Snapshot::default(),&cat);assert!(ui.min_rect().right()<=640.);});
+   });
+  }
+ }
+}

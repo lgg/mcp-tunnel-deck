@@ -1,4 +1,5 @@
-name: Final Windows portable release
+name: Windows x64 Portable release
+# Revalidate the corrected process lifetime implementation and exact artifact.
 
 on:
   workflow_dispatch:
@@ -18,73 +19,33 @@ permissions:
 jobs:
   windows:
     if: github.repository == 'lgg/mcp-tunnel-deck' && startsWith(github.ref, 'refs/heads/release/v')
-    runs-on: windows-latest
-    timeout-minutes: 45
+    runs-on: [self-hosted, Windows, X64, mcp-tunnel-deck-runner-ci]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+    defaults:
+      run:
+        shell: powershell
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Toolchain and exact version
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_REF_NAME -notmatch '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Expected a stable versioned release branch' }
-          $tag = $Matches[1]
-          $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw 'Invalid pinned dependency graph' }
-          $pkg = $metadata.packages | Where-Object { $_.name -eq 'mcp-tunnel-deck' }
-          if ("v$($pkg.version)" -ne $tag) { throw 'Branch version does not match Cargo package' }
-          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          rustc --version
-          cargo --version
-      - name: Unit and local mock integration tests (release profile)
-        shell: pwsh
-        run: cargo test --locked --release --all-targets
-      - name: Build portable executable (reuse release dependencies)
-        shell: pwsh
-        run: cargo build --locked --release
-      - name: Assemble portable directory
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Path dist/portable,dist/out -Force | Out-Null
-          Copy-Item target/release/mcp-tunnel-deck.exe dist/portable/TunnelDeck.exe
-          Copy-Item README.md,README.ru.md,CHANGELOG.md dist/portable/
-          Copy-Item -Recurse locales,adapters,docs,catalog,assets dist/portable/
-          $name = "TunnelDeck-$env:RELEASE_TAG-windows-x64.zip"
-          $zip = "dist/out/$name"
-          Compress-Archive -Path dist/portable/* -DestinationPath $zip
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $name" | Set-Content -Encoding ascii "$zip.sha256"
-          git diff --exit-code -- Cargo.lock
-          if ($LASTEXITCODE -ne 0) { throw 'Dependency lockfile changed during build' }
-          Copy-Item Cargo.lock dist/out/Cargo.lock
-      - name: Verify portable GUI, hidden-root Mini View, native tray navigation and quit
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $root = Join-Path $env:RUNNER_TEMP ('TunnelDeck smoke ' + [Guid]::NewGuid().ToString('N'))
-          Expand-Archive "dist/out/TunnelDeck-$env:RELEASE_TAG-windows-x64.zip" $root
-          $exe = Join-Path $root 'TunnelDeck.exe'
-          $check = Start-Process -FilePath $exe -ArgumentList "--self-check $env:RELEASE_TAG" -Wait -PassThru
-          if ($check.ExitCode -ne 0) { throw "Portable self-check failed: $($check.ExitCode)" }
-          $env:WGPU_BACKEND = 'dx12'
-          $app = Start-Process -FilePath $exe -ArgumentList '--smoke-gui' -PassThru
-          try {
-            if (!$app.WaitForExit(60000)) { throw 'GUI smoke timed out before clean exit' }
-            $app.Refresh()
-            if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
-            if (!(Test-Path (Join-Path $root 'data/gui-smoke-ok'))) { throw 'Native hidden-root interaction marker missing' }
-            if (!(Test-Path (Join-Path $root 'data/gui-smoke-quit'))) { throw 'Native tray Quit action marker missing' }
-          } finally {
-            if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
-            $errorFile = Join-Path $root 'startup-error.txt'
-            if (Test-Path $errorFile) { Get-Content $errorFile }
-            foreach ($name in @("native-shell-error.txt","native-shell-smoke-phase.txt")) { $p=Join-Path $root "data/$name"; if (Test-Path $p) { Write-Host "$name : $(Get-Content $p -Raw)" } }
-          }
-      - name: Verify updater transaction, managed resume, IP gate, failed/hung rollback and malformed PE rejection
-        shell: pwsh
-        timeout-minutes: 12
+      - name: Validate release, PowerShell syntax and toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/windows-release-gate.ps1 -Phase Preflight
+      - name: Private fixtures and persistent Cargo target
+        run: ./scripts/windows-release-gate.ps1 -Phase Prepare
+      - name: Single Cargo release-profile build and automated tests
+        run: ./scripts/windows-release-gate.ps1 -Phase Build
+      - name: Assemble portable ZIP and source manifest
+        run: ./scripts/windows-release-gate.ps1 -Phase Package
+      - name: Verify the exact portable GUI and native tray
+        run: ./scripts/windows-release-gate.ps1 -Phase Smoke
+      - name: Verify updater transactions and rollback
+        timeout-minutes: 15
         run: ./scripts/windows-update-smoke.ps1 -Portable dist/portable
       - uses: actions/upload-artifact@v4
         with:
@@ -92,11 +53,14 @@ jobs:
           path: dist/out/*
           if-no-files-found: error
           retention-days: 30
+      - name: Remove disposable fixtures
+        if: always()
+        run: ./scripts/windows-release-gate.ps1 -Phase Cleanup
 
   publish:
     needs: windows
     if: github.repository == 'lgg/mcp-tunnel-deck' && startsWith(github.ref, 'refs/heads/release/v')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64, mcp-tunnel-deck-runner-ci]
     timeout-minutes: 10
     permissions:
       contents: write
@@ -109,83 +73,8 @@ jobs:
         with:
           name: windows-portable-verified
           path: verified
-      - name: Verify exact source, merge and publish the tested artifact
+      - name: Merge exact verified tree and publish the same ZIP
+        shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          branch="$GITHUB_REF_NAME"
-          tag="${branch#release/}"
-          [[ "$branch" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          asset="TunnelDeck-$tag-windows-x64.zip"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          (cd verified && sha256sum -c "$asset.sha256")
-          cmp Cargo.lock verified/Cargo.lock || python -c 'from pathlib import Path; assert Path("Cargo.lock").read_bytes().replace(b"\r\n",b"\n") == Path("verified/Cargo.lock").read_bytes().replace(b"\r\n",b"\n")'
-          test "$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)" = "$GITHUB_SHA"
-          prs="$(gh pr list --head "$branch" --base master --state open --json number,headRefOid)"
-          test "$(jq length <<< "$prs")" = 1
-          pr_num="$(jq -r '.[0].number' <<< "$prs")"
-          test "$(jq -r '.[0].headRefOid' <<< "$prs")" = "$GITHUB_SHA"
-          base="$(git ls-remote --heads origin refs/heads/master | cut -f1)"
-          git fetch origin master
-          git merge-base --is-ancestor "$base" "$GITHUB_SHA"
-          if gh release view "$tag" >/dev/null 2>&1; then echo 'Release exists; refusing overwrite'; exit 1; fi
-          for attempt in $(seq 1 20); do
-            pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_num")"
-            test "$(jq -r .head.sha <<< "$pr")" = "$GITHUB_SHA"
-            if [ "$(jq -r .merged <<< "$pr")" = true ]; then break; fi
-            test "$(git ls-remote --heads origin refs/heads/master | cut -f1)" = "$base"
-            test "$(jq -r .base.sha <<< "$pr")" = "$base"
-            if [ "$(jq -r .mergeable <<< "$pr")" = true ]; then
-              if gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$pr_num/merge" -f sha="$GITHUB_SHA" -f merge_method=merge --jq .merged | grep -Fxq true; then break; fi
-            fi
-            sleep 3
-          done
-          for attempt in $(seq 1 20); do
-            pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_num")"
-            if [ "$(jq -r .merged <<< "$pr")" = true ]; then break; fi
-            sleep 2
-          done
-          test "$(jq -r .merged <<< "$pr")" = true
-          merged="$(jq -r .merge_commit_sha <<< "$pr")"
-          git fetch origin +refs/heads/master:refs/remotes/origin/master
-          test "$(git rev-parse origin/master)" = "$merged"
-          git merge-base --is-ancestor "$GITHUB_SHA" "$merged"
-          test "$(git rev-parse "$GITHUB_SHA^{tree}")" = "$(git rev-parse "$merged^{tree}")"
-          awk '/^## / { if (seen) exit; seen=1; next } seen {print}' CHANGELOG.md > release-notes.md
-          printf '\nAutomated Windows release gate passed: tests, portable build, native GUI and update/rollback fixtures. Physical desktop, actual cross-version upgrades and live MCP/tunnel handover remain separate acceptance checks.\n' >> release-notes.md
-          gh release create "$tag" "verified/$asset" "verified/$asset.sha256" --target "$merged" --latest --title "TunnelDeck $tag — Windows x64 Portable" --notes-file release-notes.md
-          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = false
-          test "$(gh release view "$tag" --json isPrerelease --jq .isPrerelease)" = false
-          printf 'Verified merged commit: %s\n' "$merged"
-      - name: Verify consolidation and remove reviewed merged branches
-        if: github.ref_name == 'release/v0.3.3'
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin +refs/heads/master:refs/remotes/origin/master
-          # Only delete explicitly reviewed heads, never new or changed work.
-          while read -r name expected; do
-            git merge-base --is-ancestor "$expected" origin/master
-            actual="$(git ls-remote --heads origin "refs/heads/$name" | cut -f1)"
-            if [ -z "$actual" ]; then continue; fi
-            if [ "$actual" != "$expected" ]; then echo "::warning::Preserving changed branch $name"; continue; fi
-            if ! git push --force-with-lease="refs/heads/$name:$expected" origin ":refs/heads/$name"; then
-              echo "::warning::Verified ancestor $name could not be removed (branch policy or concurrent change)"
-            fi
-          done <<EOF
-          develop/continuity-catalog-v0.2.0 eb3bf3eae8a9bdc02c43ec69e821ef96b57b8a36
-          develop/discovery-vault-audit 2bd84c33cb159536b5cddbbc2f155f5d402b308a
-          develop/lifecycle-freshness-audit dff337b589b29480bc7240539bd54498d1d4cab6
-          develop/multi-provider-v0.3.0 dc9fbbbc02e4595f6b2bf67b9f8663ffb1c4eab3
-          develop/native-shell-ui 6cddb7a7c291c9733d68596fc58ba2cd4b1035fc
-          develop/protocol-audit 3e374e9135ce62ba6affd5fbb532a7efbcbdab31
-          develop/rust-portable-v0.1.0 55db19d186a7463e16a2a5195da022df7e06af7e
-          develop/update-continuity-audit ea7834ac2bb95c8c29c6a647d6f23ec7a8bad4ea
-          release/recover-v0.2.0 39043d1e10aa1eebcd3ccd96cd3423924609c90e
-          release/recover-v0.3.0 39755cd29b3e8e92c45f57477f3908f45f2670be
-          release/recover-v0.3.1 56e3231293a9a65ba6e72d6dca2973cf216b6d98
-          release/v0.3.3 $GITHUB_SHA
-          EOF
-          git ls-remote --heads origin
+        run: ./scripts/publish-windows-release.ps1

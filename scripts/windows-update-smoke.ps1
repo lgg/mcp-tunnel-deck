@@ -2,6 +2,7 @@
 param([Parameter(Mandatory=$true)][string]$Portable)
 $ErrorActionPreference = 'Stop'
 $source = (Resolve-Path $Portable).Path
+if (!$env:CI_FIXTURE_ROOT -or [System.IO.Path]::GetTempPath().TrimEnd([char]92) -ne $env:CI_FIXTURE_ROOT.TrimEnd([char]92)) { throw 'Updater smoke must use the dedicated disposable CI fixture root' }
 function Stop-Fixture([string]$Root) {
     $exe = Join-Path $Root 'TunnelDeck.exe'
     Get-Process -Name TunnelDeck -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -25,8 +26,8 @@ function Invoke-Fixture([bool]$Rollback, [bool]$Blocked = $false, [bool]$Hung = 
             $fixtureSource = Join-Path $data 'failed-start.rs'
             if ($Hung) { $code = 'fn main(){std::thread::sleep(std::time::Duration::from_secs(180));}' }
             else { $code = 'fn main(){std::process::exit(42);}' }
-            Set-Content -LiteralPath $fixtureSource -Value $code -Encoding utf8NoBOM
-            & rustc --edition 2021 -C opt-level=1 $fixtureSource -o $next
+            [IO.File]::WriteAllText($fixtureSource,$code,([System.Text.UTF8Encoding]::new($false)))
+            & rustc --edition 2021 --target x86_64-pc-windows-msvc -C opt-level=1 $fixtureSource -o $next
             if ($LASTEXITCODE -ne 0) { throw 'Cannot compile rollback fixture' }
         } else { Copy-Item $current $next }
         $oldDigest = (Get-FileHash -LiteralPath $current -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -35,10 +36,10 @@ function Invoke-Fixture([bool]$Rollback, [bool]$Blocked = $false, [bool]$Hung = 
         # A non-autostart managed child proves explicit resume rather than default autostart.
         $fixture = @{profiles=@(@{id='resume-fixture';name='Resume fixture';mode='cmd';shell_command='echo ready>resume-fixture.txt';cwd=$data;auto_start=$false;restart=$false;hide_console=$true});relay_enabled=$false}
         if ($Blocked) { $fixture.ip = @{enabled=$true;allowed=@('203.0.113.1');lookup_url='https://127.0.0.1:1';stop_on_mismatch=$true} }
-        $fixture | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+        [IO.File]::WriteAllText($config,($fixture | ConvertTo-Json -Depth 8 -Compress),([System.Text.UTF8Encoding]::new($false)))
         $configDigest = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash.ToLowerInvariant()
         $plan = @{ schema=1; nonce=$nonce; config_digest=$configDigest; target_digest=$newDigest; created=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); profiles=@("resume-fixture") }
-        $plan | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $data 'update-resume.json') -Encoding utf8NoBOM
+        [IO.File]::WriteAllText((Join-Path $data 'update-resume.json'),($plan | ConvertTo-Json -Compress),([System.Text.UTF8Encoding]::new($false)))
         Set-Content -LiteralPath (Join-Path $data 'sentinel.txt') -Value 'preserve user data' -Encoding ascii
          $arguments = "--apply-update `"$root`" `"$next`" $newDigest $nonce"
         $proc = Start-Process -FilePath $helper -ArgumentList $arguments -PassThru

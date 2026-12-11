@@ -54,14 +54,13 @@ pub(crate) fn prepare_openai(profile:&Profile,settings:&ClientSettings,portable:
     p.executable=settings.binary(portable)?.to_string_lossy().to_string();
     p.args=vec!["run".into()];
     if let Some(path)=&t.profile_file{
-        if !path.is_file(){bail!("Imported tunnel profile not found");}
+        if !crate::sessions::plain_file(path){bail!("Imported tunnel profile not found or redirected");}
         p.args.extend(["--profile-file".into(),path.to_string_lossy().to_string(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
+        if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>1024*1024{bail!("Invalid tunnel profile file");}
         let raw=std::fs::read(path)?;
         if raw.len()>1024*1024{bail!("Imported profile too large");}
-        let config:Value=serde_yaml::from_slice(&raw)?;
-        if config.get("health").and_then(|v|v.get("unix_socket")).and_then(Value::as_str).map(|s|!s.is_empty()).unwrap_or(false){bail!("Imported profile uses a Unix health socket");}
-        let endpoint=config.get("mcp").and_then(|v|v.get("server_urls")).and_then(Value::as_sequence).and_then(|items|items.iter().find(|item|item.get("channel").and_then(Value::as_str)==Some("main"))).and_then(|item|item.get("url")).and_then(Value::as_str).or_else(||config.get("mcp").and_then(|v|v.get("server_url")).and_then(Value::as_str));
-        if endpoint!=Some(p.endpoint.as_str()){bail!("Imported profile MCP endpoint does not match the configured endpoint");}
+        let target=OpenAiYamlParser.parse(&raw)?;
+        if target.endpoint.as_deref()!=Some(p.endpoint.as_str()){bail!("Imported profile MCP endpoint does not match the configured endpoint");}
     }else{
         crate::discovery::validate_endpoint(&p.endpoint)?;
         p.args.extend(["--mcp.server-url".into(),p.endpoint.clone(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
@@ -73,6 +72,26 @@ pub(crate) fn prepare_openai(profile:&Profile,settings:&ClientSettings,portable:
     p.hide_console=true;Ok(p)
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ImportedTarget{pub health_address:Option<String>,pub endpoint:Option<String>}
+pub trait TunnelProfileParserV1:Send+Sync{fn schema_version(&self)->u32{1}fn parse(&self,raw:&[u8])->Result<ImportedTarget>;}
+pub struct OpenAiYamlParser;
+impl TunnelProfileParserV1 for OpenAiYamlParser{
+ fn parse(&self,raw:&[u8])->Result<ImportedTarget>{
+  if raw.len()>1024*1024{bail!("Imported profile too large");}
+  let v:Value=serde_yaml::from_slice(raw)?;
+  if !v.is_mapping(){bail!("Imported profile must be a mapping");}
+  if v.get("health").and_then(|x|x.get("unix_socket")).and_then(Value::as_str).is_some_and(|s|!s.is_empty()){bail!("Imported profile uses a Unix health socket");}
+  let health_address=v.get("health").and_then(|x|x.get("listen_addr")).and_then(Value::as_str).map(str::to_owned);
+  let mut main=v.get("mcp").and_then(|x|x.get("server_urls")).and_then(Value::as_sequence).into_iter().flatten().filter(|item|item.get("channel").and_then(Value::as_str)==Some("main"));
+  let multi=main.next().map(|item|item.get("url").and_then(Value::as_str).context("Main channel URL missing")).transpose()?;
+  if main.next().is_some(){bail!("Ambiguous main channel");}
+  let single=v.get("mcp").and_then(|x|x.get("server_url")).and_then(Value::as_str);
+  if multi.is_some()&&single.is_some()&&multi!=single{bail!("Conflicting main channel URLs");}
+  let endpoint=multi.or(single).filter(|u|crate::discovery::validate_endpoint(u).is_ok()).map(str::to_owned);
+  Ok(ImportedTarget{health_address,endpoint})
+ }
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
 pub struct ImportedProfile{pub name:String,pub path:PathBuf,pub health_address:Option<String>,pub endpoint:Option<String>}
 pub fn inventory(directory:&Path)->Result<Vec<ImportedProfile>>{
     let mut out=Vec::new();if !directory.exists(){return Ok(out);}
@@ -82,10 +101,8 @@ pub fn inventory(directory:&Path)->Result<Vec<ImportedProfile>>{
         let Some(name)=path.file_stem().and_then(|s|s.to_str()).map(str::to_owned)else{continue;};
         if !valid_profile_name(&name){continue;}
         let raw=std::fs::read(&path)?;
-        let value:Value=match serde_yaml::from_slice(&raw){Ok(v)=>v,Err(_)=>continue};
-        let health_address=value.get("health").and_then(|v|v.get("listen_addr")).and_then(Value::as_str).map(str::to_owned);
-        let endpoint=value.get("mcp").and_then(|v|v.get("server_urls")).and_then(Value::as_sequence).and_then(|items|items.iter().find(|item|item.get("channel").and_then(Value::as_str)==Some("main"))).and_then(|item|item.get("url")).and_then(Value::as_str).or_else(||value.get("mcp").and_then(|v|v.get("server_url")).and_then(Value::as_str)).filter(|u|crate::discovery::validate_endpoint(u).map(|p|p.query().is_none()).unwrap_or(false)).map(str::to_owned);
-        out.push(ImportedProfile{name,path,health_address,endpoint});
+        let target=match OpenAiYamlParser.parse(&raw){Ok(v)=>v,Err(_)=>continue};
+        out.push(ImportedProfile{name,path,health_address:target.health_address,endpoint:target.endpoint});
     }
     out.sort_by(|a,b|a.name.cmp(&b.name));Ok(out)
 }
@@ -136,14 +153,15 @@ async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Dura
     use tokio::io::AsyncReadExt;
     use std::process::Stdio;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child=cmd.spawn().context("Diagnostic process failed to start")?;
-    let out=child.stdout.take().context("Missing stdout pipe")?;let err=child.stderr.take().context("Missing stderr pipe")?;
+    let mut wrapped=crate::owned_process::command(cmd,true);
+    let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Diagnostic process failed to start")?;
+    let out=child.stdout().take().context("Missing stdout pipe")?;let err=child.stderr().take().context("Missing stderr pipe")?;
     async fn read_cap(reader:impl tokio::io::AsyncRead+Unpin,limit:usize)->Result<Vec<u8>>{
         let mut bytes=Vec::new();reader.take((limit+1) as u64).read_to_end(&mut bytes).await?;
         if bytes.len()>limit{bail!("Diagnostic output exceeds size limit");}Ok(bytes)
     }
     tokio::time::timeout(timeout,async{
-        let (stdout,stderr,status)=tokio::try_join!(read_cap(out,limit),read_cap(err,limit),async{Ok::<_,anyhow::Error>(child.wait().await?)})?;
+        let (stdout,stderr,status)=tokio::try_join!(read_cap(out,limit),read_cap(err,limit),async{let status=child.wait_root().await?;#[cfg(windows)]child.terminate()?;Ok::<_,anyhow::Error>(status)})?;
         Ok(std::process::Output{status,stdout,stderr})
     }).await?
 }
@@ -172,10 +190,11 @@ pub(crate) async fn doctor_openai(profile:&Profile,vault:&dyn SecretProvider)->R
     Ok(format!("Tunnel doctor failed: {} · {}",output.status,crate::supervisor::classify_output(&combined).unwrap_or("Check profile, credentials, permissions and endpoint")))
 }
 pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
-    let mut found=Vec::new();let mut stack=vec![(root.to_path_buf(),0)];
+    if !crate::sessions::plain_directory(root){bail!("Invalid managed binary directory");}
+    let mut found=Vec::new();let mut stack=vec![(root.to_path_buf(),0)];let mut count=0usize;
     while let Some((dir,depth))=stack.pop(){
         if depth>4{continue;}
-        for entry in std::fs::read_dir(dir)?{let entry=entry?;let kind=entry.file_type()?;if kind.is_symlink(){continue;}if kind.is_dir(){stack.push((entry.path(),depth+1));}else if kind.is_file()&&entry.file_name()==name{found.push(entry.path());}}
+        for entry in std::fs::read_dir(dir)?{let entry=entry?;count+=1;if count>16000{bail!("Managed binary directory too large");}let path=entry.path();if crate::sessions::plain_directory(&path){stack.push((path,depth+1));}else if crate::sessions::plain_file(&path)&&entry.file_name()==name{found.push(path);}}
     }
     if found.len()!=1{bail!("Expected exactly one {name}");}Ok(found.remove(0))
 }
@@ -220,3 +239,5 @@ pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
   let mut slow=child("tunnel::bounded_output_tests::diagnostic_child_timeout_fixture");slow.env("TUNNELDECK_TEST_DIAGNOSTIC_SLEEP","1");assert!(bounded_output(slow,4096,Duration::from_millis(250)).await.is_err());
  }
 }
+
+#[cfg(test)]#[test]fn imported_parser_rejects_ambiguous_routes(){let parser:&dyn TunnelProfileParserV1=&OpenAiYamlParser;assert_eq!(parser.schema_version(),1);assert!(parser.parse(b"mcp:\n  server_url: http://127.0.0.1:9010/mcp\n  server_urls:\n  - channel: main\n    url: http://127.0.0.1:9020/mcp\n").is_err());assert!(parser.parse(b"mcp:\n  server_url: https://example.com/mcp\n").unwrap().endpoint.is_none());}

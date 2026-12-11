@@ -8,10 +8,9 @@ pub struct Recommendation{
  pub id:String,pub name:String,pub category:String,pub source:String,pub install:String,pub releases:String,
  pub windows:String,#[serde(default)]pub windows_download:String,pub macos:String,pub linux:String,pub prerequisites:Vec<String>,pub endpoint:String,pub transport:String,pub command:String,pub hint:String,
 }
-pub fn bundled()->Result<Vec<Recommendation>>{
- let rows:Vec<Recommendation>=serde_json::from_str(include_str!("../catalog/recommended.json"))?;
- validate_rows(&rows)?;Ok(rows)
-}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct CatalogManifest{schema:u32,entries:Vec<Recommendation>}
+fn parse_manifest(raw:&str)->Result<Vec<Recommendation>>{let manifest:CatalogManifest=serde_json::from_str(raw)?;if manifest.schema!=1||manifest.entries.len()>200{bail!("Unsupported catalog schema or size");}validate_rows(&manifest.entries)?;Ok(manifest.entries)}
+pub fn bundled()->Result<Vec<Recommendation>>{parse_manifest(include_str!("../catalog/recommended.json"))}
 fn validate_rows(rows:&[Recommendation])->Result<()>{
  let mut ids=BTreeSet::new();
  for r in rows{
@@ -36,7 +35,9 @@ pub fn load_extensions(directory:&std::path::Path)->Result<Vec<Recommendation>>{
   let path=entry.path();
   if path.extension().and_then(|s|s.to_str())!=Some("json"){continue;}
   if !crate::sessions::plain_file(&path)||std::fs::metadata(&path)?.len()>65536{bail!("Invalid catalog extension file");}
-  let row:Recommendation=serde_json::from_slice(&std::fs::read(path)?)?;
+  let value:serde_json::Value=serde_json::from_slice(&std::fs::read(path)?)?;
+  #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Extension{schema:u32,entry:Recommendation}
+  let row:Recommendation=if value.get("schema").is_some(){let ext:Extension=serde_json::from_value(value)?;if ext.schema!=1{bail!("Unsupported catalog extension schema");}ext.entry}else{serde_json::from_value(value)?};
   // Custom recommendations can link to instructions, never advertise a verified direct installer.
   if !row.windows_download.is_empty(){bail!("Direct installer links are reserved for bundled entries");}
   rows.push(row);
@@ -96,10 +97,11 @@ pub async fn docker_inventory()->Result<DockerInventory>{
  let mut cmd=tokio::process::Command::new(exe);
  cmd.args(["mcp","profile","list","--format","json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
  #[cfg(windows)]cmd.creation_flags(0x08000000);
- let mut child=cmd.spawn().context("Cannot start Docker CLI")?;
- let mut out=child.stdout.take().context("Docker output unavailable")?.take(256*1024+1);
+ let mut wrapped=crate::owned_process::command(cmd,true);
+ let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Cannot start Docker CLI")?;
+ let mut out=child.stdout().take().context("Docker output unavailable")?.take(256*1024+1);
  let (status,bytes)=tokio::time::timeout(std::time::Duration::from_secs(8),async{
-  let mut bytes=Vec::new();out.read_to_end(&mut bytes).await?;if bytes.len()>256*1024{bail!("Docker profile inventory too large");}let status=child.wait().await?;Ok::<_,anyhow::Error>((status,bytes))
+  let mut bytes=Vec::new();out.read_to_end(&mut bytes).await?;if bytes.len()>256*1024{bail!("Docker profile inventory too large");}let status=child.wait_root().await?;Ok::<_,anyhow::Error>((status,bytes))
  }).await??;
  if !status.success(){bail!("Docker MCP Toolkit unavailable or profile list failed");}
  // Retain only validated IDs, server names and kinds. Do not retain config, secrets, URLs or policy payload.
@@ -141,4 +143,44 @@ pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
  }).await.map_err(|_|anyhow::anyhow!("Docker Gateway did not respond within 30 seconds; inspect Docker Desktop and authentication"))?
 }
 
-#[cfg(test)]mod extension_tests{use super::*;#[test]fn extensions_are_data_only_and_reject_duplicates(){let dir=tempfile::tempdir().unwrap();let value:serde_json::Value=serde_json::from_str(include_str!("../catalog/recommended.json")).unwrap();let mut item=value.as_array().unwrap().iter().find(|r|r.get("id").and_then(|v|v.as_str())==Some("playwright")).unwrap().clone();item["id"]=serde_json::json!("custom-example");item["windows_download"]=serde_json::json!("");let path=dir.path().join("custom.json");std::fs::write(&path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).unwrap().iter().any(|r|r.id=="custom-example"));item["id"]=serde_json::json!("playwright");std::fs::write(path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).is_err());}}
+#[cfg(test)]mod extension_tests{use super::*;#[test]fn extensions_are_data_only_and_reject_duplicates(){let dir=tempfile::tempdir().unwrap();let value:serde_json::Value=serde_json::from_str(include_str!("../catalog/recommended.json")).unwrap();let mut item=value["entries"].as_array().unwrap().iter().find(|r|r.get("id").and_then(|v|v.as_str())==Some("playwright")).unwrap().clone();item["id"]=serde_json::json!("custom-example");item["windows_download"]=serde_json::json!("");let path=dir.path().join("custom.json");std::fs::write(&path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).unwrap().iter().any(|r|r.id=="custom-example"));item["id"]=serde_json::json!("playwright");std::fs::write(path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).is_err());}}
+
+/// Resolve only a curated repository, not a user-provided URL or executable.
+pub fn asset_repo(id:&str)->Option<&'static str>{match id{"browser-neo"=>Some("browseros-ai/BrowserOS"),"github"=>Some("github/github-mcp-server"),"docker-gateway"=>Some("docker/mcp-gateway"),_=>None}}
+#[derive(Deserialize)]struct AssetRelease{draft:bool,prerelease:bool,tag_name:String,assets:Vec<ReleaseAsset>}
+#[derive(Deserialize)]struct ReleaseAsset{name:String,browser_download_url:String,size:u64}
+fn select_asset(repo:&str,release:&AssetRelease,arch:&str)->Result<Option<String>>{
+ if release.draft||release.prerelease||release.tag_name.is_empty(){bail!("Not a stable release");}
+ let markers:&[&str]=match arch{"x86_64"=>&["x64","amd64","x86_64"],"aarch64"=>&["arm64","aarch64"],_=>return Ok(None)};
+ let other:&[&str]=if arch=="x86_64"{&["arm64","aarch64","i686","x86-32"]}else{&["x64","amd64","x86_64","i686"]};
+ let mut candidates=Vec::new();
+ for a in &release.assets{
+  let n=a.name.to_ascii_lowercase();
+  if a.size==0||a.size>1024*1024*1024||!n.ends_with(".exe")||!n.contains("win")||!markers.iter().any(|m|n.contains(m))||other.iter().any(|m|n.contains(m))||n.contains("debug"){continue;}
+  let url=reqwest::Url::parse(&a.browser_download_url)?;
+  if !safe_identifier(&release.tag_name)||!safe_identifier(&a.name){continue;}
+  let expected=format!("/{repo}/releases/download/{}/{}",release.tag_name,a.name);
+  if url.scheme()!="https"||url.host_str()!=Some("github.com")||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||url.port_or_known_default()!=Some(443)||url.path()!=expected{continue;}
+  candidates.push(url.to_string());
+ }
+ if candidates.len()>1{bail!("Multiple matching Windows assets; choose from the official release page");}
+ Ok(candidates.pop())
+}
+pub async fn resolve_windows_asset(id:&str)->Result<Option<String>>{
+ let repo=asset_repo(id).ok_or_else(||anyhow::anyhow!("No curated native release repository"))?;
+ let client=reqwest::Client::builder().user_agent("TunnelDeck").redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(12)).build()?;
+ let mut res=client.get(format!("https://api.github.com/repos/{repo}/releases/latest")).send().await.map_err(|_|anyhow::anyhow!("Release lookup failed"))?.error_for_status().map_err(|e|anyhow::anyhow!("Release lookup HTTP {}",e.status().map(|s|s.as_u16()).unwrap_or(0)))?;
+ let mut bytes=Vec::new();while let Some(chunk)=res.chunk().await?{if bytes.len()+chunk.len()>2*1024*1024{bail!("Release metadata too large");}bytes.extend_from_slice(&chunk);}
+ select_asset(repo,&serde_json::from_slice(&bytes)?,std::env::consts::ARCH)
+}
+#[cfg(test)]mod asset_tests{
+ use super::*;
+ #[test]fn architecture_and_origin_must_match(){
+ let mut release:AssetRelease=serde_json::from_value(serde_json::json!({"draft":false,"prerelease":false,"tag_name":"v1","assets":[{"name":"app-windows-x64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-x64.exe","size":10},{"name":"app-windows-arm64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-arm64.exe","size":10}]})).unwrap();
+ assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().unwrap().ends_with("x64.exe"));
+ release.assets[0].browser_download_url="https://github.com/github/github-mcp-server/releases/download/wrong/app-windows-x64.exe".into();assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().is_none());release.assets[0].browser_download_url="https://example.com/app-windows-x64.exe".into();assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().is_none());
+ }
+}
+
+pub fn executable_evidence(value:&str)->bool{let path=std::path::Path::new(value);if path.is_absolute(){return crate::sessions::plain_file(path);}if path.components().count()!=1{return false;}let name=path.file_stem().and_then(|s|s.to_str()).unwrap_or("");prerequisite_on_path(name)}
+#[cfg(test)]#[test]fn versioned_manifest_rejects_unknown_schema(){assert!(parse_manifest(r#"{"schema":2,"entries":[]}"#).is_err());assert!(parse_manifest(r#"{"schema":1,"entries":[]}"#).is_ok());}

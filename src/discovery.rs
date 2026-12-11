@@ -74,7 +74,46 @@ async fn connect(input:&str,metadata:bool,token:Option<&str>)->Result<ServerInfo
 #[derive(Clone,Debug,Deserialize,Serialize)]
 #[serde(rename_all="PascalCase")]
 pub struct Listener{pub local_address:String,pub local_port:u16,pub owning_process:u32,#[serde(default)]pub process_name:String}
-#[derive(Clone,Debug)]pub struct Found{pub endpoint:String,pub pid:Option<u32>,pub process:String,pub info:ServerInfo}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ProbeStatus{Reachable,AuthRequired,Unsupported,Unknown,Unreachable,Timeout}
+impl ProbeStatus{pub fn key(self)->&'static str{match self{Self::Reachable=>"reachable",Self::AuthRequired=>"probe_auth_required",Self::Unsupported=>"probe_unsupported",Self::Unknown=>"probe_unknown",Self::Unreachable=>"unreachable",Self::Timeout=>"probe_timeout"}}}
+#[derive(Clone,Debug)]pub struct Found{pub endpoint:String,pub pid:Option<u32>,pub process:String,pub info:Option<ServerInfo>,pub status:ProbeStatus}
+/// An unsuccessful MCP handshake is not evidence that an endpoint is offline.
+/// Use a bounded, credential-free protocol diagnostic only after failed initialization.
+pub async fn diagnose(input:&str)->ProbeStatus{
+ let Ok(url)=validate_endpoint(input)else{return ProbeStatus::Unknown;};
+ let Ok(client)=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build()else{return ProbeStatus::Unknown;};
+ let sse=url.path().trim_end_matches('/').ends_with("/sse");
+ // HEAD cannot establish a transport. SSE GET and HTTP POST with an invalid JSON-RPC
+ // request (no initialize/tool call) give conservative HTTP-level evidence.
+ let request=if sse{client.get(url).header("Accept","text/event-stream")}else{client.post(url).header("Accept","application/json, text/event-stream").json(&serde_json::json!({"jsonrpc":"2.0","id":0}))};
+ match request.send().await{
+  Ok(response)=>match response.status().as_u16(){401|403=>ProbeStatus::AuthRequired,405|415|426|501=>ProbeStatus::Unsupported,_=>ProbeStatus::Unknown},
+  Err(e) if e.is_timeout()=>ProbeStatus::Timeout,
+  Err(e) if e.is_connect()=>ProbeStatus::Unreachable,
+  Err(_)=>ProbeStatus::Unknown
+ }
+}
+/// Versioned, typed local protocol inspection contract. No tool execution.
+pub trait McpProbeV1:Send+Sync{
+ fn schema_version(&self)->u32{1}
+ fn verify(&self,input:&str,metadata:bool,token:Option<&str>)->impl std::future::Future<Output=(ProbeStatus,Option<ServerInfo>)>+Send;
+}
+#[derive(Clone,Copy,Default)]
+pub struct LocalProbe;
+impl McpProbeV1 for LocalProbe{
+ async fn verify(&self,input:&str,metadata:bool,token:Option<&str>)->(ProbeStatus,Option<ServerInfo>){
+  probe_outcome_auth(input,metadata,token).await
+ }
+}
+pub async fn probe_outcome(input:&str,metadata:bool)->(ProbeStatus,Option<ServerInfo>){LocalProbe.verify(input,metadata,None).await}
+pub async fn probe_outcome_auth(input:&str,metadata:bool,token:Option<&str>)->(ProbeStatus,Option<ServerInfo>){
+ let result=if let Some(token)=token{with_token(input,metadata,token).await}else if metadata{inspect(input).await}else{probe(input).await};
+ match result{Ok(info)=>(ProbeStatus::Reachable,Some(info)),Err(e)=>{
+  let status=diagnose(input).await;
+  (if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status},None)
+ }}
+}
 #[cfg(windows)]
 pub async fn listeners()->Result<Vec<Listener>>{
     let root=std::env::var_os("SystemRoot").context("SystemRoot is missing")?;
@@ -110,7 +149,7 @@ pub async fn scan(explicit:Vec<String>)->Result<Vec<Found>>{
     let limit=std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks=tokio::task::JoinSet::new();
     for(endpoint,(pid,process))in candidates{
-        let limit=limit.clone();tasks.spawn(async move{let _permit=limit.acquire_owned().await.ok()?;let info=probe(&endpoint).await.ok()?;Some(Found{endpoint,pid,process,info})});
+        let limit=limit.clone();tasks.spawn(async move{let _permit=limit.acquire_owned().await.ok()?;let (status,info)=LocalProbe.verify(&endpoint,false,None).await;Some(Found{endpoint,pid,process,info,status})});
     }
     let mut found=Vec::new();while let Some(result)=tasks.join_next().await{if let Ok(Some(item))=result{found.push(item);}}
     found.sort_by(|a,b|a.endpoint.cmp(&b.endpoint));Ok(found)
@@ -133,8 +172,8 @@ mod protocol_integration_tests{
   let router=router.layer(axum::middleware::from_fn(|req:axum::extract::Request,next:axum::middleware::Next|async move{use axum::response::IntoResponse;if req.headers().get("authorization").and_then(|v|v.to_str().ok())!=Some("Bearer test-sse-token"){return axum::http::StatusCode::UNAUTHORIZED.into_response();}next.run(req).await}));
   let ct=server.with_service(||Mock);
   let task=tokio::spawn(async move{let _=axum::serve(listener,router).await;});
-  assert!(inspect(&format!("http://{bind}/sse")).await.is_err());
-  let info=with_token(&format!("http://{bind}/sse"),true,"test-sse-token").await.unwrap();
+  assert_eq!(probe_outcome(&format!("http://{bind}/sse"),true).await.0,ProbeStatus::AuthRequired);
+  let (status,info)=probe_outcome_auth(&format!("http://{bind}/sse"),true,Some("test-sse-token")).await;assert_eq!(status,ProbeStatus::Reachable);let info=info.unwrap();
   assert_eq!(info.transport,TransportKind::Sse);assert!(info.metadata_complete);
   ct.cancel();task.abort();let _=task.await;
  }
@@ -158,3 +197,22 @@ mod protocol_integration_tests{
 }
 
 #[cfg(test)]mod candidate_tests{use super::*;#[test]fn known_endpoints_survive_busy_listener_inventory(){let list=(1024..1152).map(|port|Listener{local_address:"127.0.0.1".into(),local_port:port,owning_process:1,process_name:"fixture".into()}).collect();let candidates=candidates(vec!["http://127.0.0.1:65500/custom".into()],list);assert_eq!(candidates[0].0,"http://127.0.0.1:65500/custom");assert!(candidates.iter().any(|c|c.0=="http://127.0.0.1:9020/mcp"));assert!(candidates.len()<=160);}}
+
+#[cfg(test)]mod typed_probe_tests{
+ use super::*;
+ #[tokio::test]async fn failed_protocol_is_not_false_online(){
+  use axum::{Router,routing::{get,post},http::StatusCode};
+  let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let a=l.local_addr().unwrap();
+  let router=Router::new().route("/auth",post(||async{StatusCode::UNAUTHORIZED})).route("/sse",get(||async{StatusCode::FORBIDDEN})).route("/unsupported",post(||async{StatusCode::UNSUPPORTED_MEDIA_TYPE})).route("/ordinary",post(||async{"not MCP"}));
+  let t=tokio::spawn(async move{let _=axum::serve(l,router).await;});
+  for (p,want) in [("auth",ProbeStatus::AuthRequired),("sse",ProbeStatus::AuthRequired),("unsupported",ProbeStatus::Unsupported),("ordinary",ProbeStatus::Unknown)]{assert_eq!(diagnose(&format!("http://{a}/{p}")).await,want);}
+  t.abort();
+ }
+}
+
+#[cfg(test)]#[tokio::test]async fn timeout_is_not_reachable(){
+ use axum::{Router,routing::post};
+ let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let a=l.local_addr().unwrap();
+ let t=tokio::spawn(async move{let _=axum::serve(l,Router::new().route("/mcp",post(||async{tokio::time::sleep(std::time::Duration::from_secs(60)).await;"late"}))).await;});
+ assert_eq!(diagnose(&format!("http://{a}/mcp")).await,ProbeStatus::Timeout);t.abort();
+}

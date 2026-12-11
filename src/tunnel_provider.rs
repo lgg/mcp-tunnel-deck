@@ -18,6 +18,7 @@ pub type Probe<'a>=Pin<Box<dyn Future<Output=Result<bool>>+Send+'a>>;
 pub type Diagnose<'a>=Pin<Box<dyn Future<Output=Result<String>>+Send+'a>>;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum UpdatePolicy{ManagedOpenAi,External}
 pub trait TunnelProvider:Send+Sync{
+ fn schema_version(&self)->u32{1}
  fn update_policy(&self)->UpdatePolicy{UpdatePolicy::External}
  fn validate(&self,b:&Binding,mode:&LaunchMode)->Result<()>;
  fn prepare(&self,p:&Profile,settings:&ClientSettings,portable:&Path)->Result<Profile>;

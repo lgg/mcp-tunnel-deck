@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
 use eframe::egui;
+use mcp_tunnel_deck::adapter::LaunchAdapterV1;
 use mcp_tunnel_deck::{adapter,config::{Config,LaunchMode,Profile},controller::{Action,Controller},gate::Gate,i18n::Catalog,supervisor::State,vault::{DpapiVault,SecretProvider}};
 use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint,handoff_backend,sessions,runner};
@@ -62,10 +63,13 @@ fn run()->anyhow::Result<()> {
     let renderer=args.windows(2).find(|a|a[0]=="--renderer").and_then(|a|a[1].to_str()).unwrap_or("wgpu").parse::<eframe::Renderer>().map_err(anyhow::Error::msg)?;
     let portable=std::env::current_exe()?.parent().ok_or_else(||anyhow::anyhow!("No executable directory"))?.to_path_buf();
     let root=portable.join("data");
-    fs::create_dir_all(&root)?;
-    let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("instance.lock"))?;
+    platform::secure_private_directory(&root)?;
+    let lock_path=root.join("instance.lock");
+    anyhow::ensure!(!lock_path.exists()||sessions::plain_file_for_ui(&lock_path),"Invalid instance lock path");
+    let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(&lock_path)?;
     if fs2::FileExt::try_lock_exclusive(&lock).is_err(){anyhow::bail!("TunnelDeck is already running");}
     if post_update.is_none()&&replace_app::helper_active(&root){anyhow::bail!("An update helper is still active; do not start a second instance");}
+    platform::secure_private_tree(&root)?;platform::secure_private_tree(&portable.join("logs"))?;
     replace_app::cleanup_helpers(&root);
     let config=Config::load(&root.join("config.json"))?;
     if require_intent{let nonce=post_update.as_deref().ok_or_else(||anyhow::anyhow!("Missing update nonce"))?;anyhow::ensure!(replace_app::helper_active(&root)&&mcp_tunnel_deck::update_resume::Plan::read(&root,&config,nonce)?.is_some(),"Approved update transaction is not active");}
@@ -85,7 +89,7 @@ enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagn
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
     page:Page,json_drafts:Vec<ui_draft::ProfileDraft>,applied_dark:Option<bool>,applied_locale:String, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,saved_checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,saved_runner_settings:runner::Settings,runner_args_draft:ui_draft::JsonDraft,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,adapters:Vec<adapter::Adapter>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,post_update_started:std::time::Instant,smoke_frames:Option<u32>,smoke_requested:bool,smoke_quit_requested:bool,
+    checkpoint:checkpoint::Checkpoint,saved_checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,saved_runner_settings:runner::Settings,runner_args_draft:ui_draft::JsonDraft,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,saved_backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,adapters:Vec<adapter::Adapter>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,asset_checks:std::collections::BTreeMap<String,std::sync::mpsc::Receiver<anyhow::Result<Option<String>>>>,asset_results:std::collections::BTreeMap<String,anyhow::Result<Option<String>>>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,post_update_started:std::time::Instant,smoke_frames:Option<u32>,smoke_requested:bool,smoke_quit_requested:bool,
     #[cfg(windows)] shell:Option<native_shell::Shell>,
 }
 impl Deck {
@@ -103,10 +107,10 @@ impl Deck {
             match result{Ok(shell)=>(Some(shell),String::new()),Err(e)=>(None,format!("Native shell unavailable; main window stays visible: {e}"))}
         };
         #[cfg(not(windows))]let shell_error=String::new();
-        let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
+        let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();let backend=handoff_backend::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
         let adapters=adapter::portable_adapters(&portable,&root).unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,json_drafts:Vec::new(),applied_dark:None,applied_locale:locale,catalog,ip_input,message:if shell_error.is_empty(){catalog_error}else{shell_error},secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),saved_checkpoint:checkpoint.clone(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,saved_runner_settings:runner_settings.clone(),runner_settings,runner_args_draft:Default::default(),runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,adapters,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_requested:false,smoke_quit_requested:false,#[cfg(windows)] shell}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,json_drafts:Vec::new(),applied_dark:None,applied_locale:locale,catalog,ip_input,message:if shell_error.is_empty(){catalog_error}else{shell_error},secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),saved_checkpoint:checkpoint.clone(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,saved_runner_settings:runner_settings.clone(),runner_settings,runner_args_draft:Default::default(),runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),saved_backend:backend.clone(),backend,summary_preview:None,recommendations,adapters,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),asset_checks:Default::default(),asset_results:Default::default(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_requested:false,smoke_quit_requested:false,#[cfg(windows)] shell}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.shell.as_ref().is_some_and(|s|s.alive());} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -144,9 +148,9 @@ impl eframe::App for Deck {
         let draft_dirty=self.json_drafts.iter().any(ui_draft::ProfileDraft::invalid)||snapshot.saved_config.as_ref().is_some_and(|saved|{
             let mut draft=self.config.clone();match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input){Ok(ips)=>draft.ip.allowed=ips,Err(_)=>return true};serde_json::to_value(&draft).ok()!=serde_json::to_value(saved).ok()
         });
-        let session_dirty=self.checkpoint!=self.saved_checkpoint||self.runner_settings!=self.saved_runner_settings||self.runner_args_draft.invalid();
+        let session_dirty=self.checkpoint!=self.saved_checkpoint||self.runner_settings!=self.saved_runner_settings||self.backend!=self.saved_backend||self.runner_args_draft.invalid();
         let mut discard_draft=false;
-        egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::from_gray(18)}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::symmetric(20,10)).stroke(egui::Stroke::new(1.,if self.config.dark{egui::Color32::from_gray(32)}else{egui::Color32::from_gray(218)}))).show(ctx,|ui|{
+        egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::from_gray(18)}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::symmetric(20,10)).stroke(egui::Stroke::new(1_f32,if self.config.dark{egui::Color32::from_gray(32)}else{egui::Color32::from_gray(218)}))).show(ctx,|ui|{
             ui.add_space(5.);
             ui.horizontal(|ui|{
                 ui.label(egui::RichText::new("TunnelDeck").size(21.).strong());
@@ -178,7 +182,7 @@ impl eframe::App for Deck {
                                 ui.label(egui::RichText::new(&entry.endpoint).size(12.).monospace());
                                 ui.horizontal_wrapped(|ui|{
                                     ui.label(catalog.get(state_key(entry.state)));
-                                    ui.label(format!("MCP: {}",catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"})));
+                                    ui.label(format!("MCP: {}",catalog.get(entry.mcp_status.map(|s|s.key()).unwrap_or("health_unknown"))));
                                     if let Some(ready)=entry.tunnel_ready{ui.label(catalog.get(if ready{"provider_ready"}else{"unreachable"}));}
                                 });
                                 if entry.mode!=LaunchMode::Observe{ui.horizontal_wrapped(|ui|{
@@ -268,7 +272,7 @@ impl eframe::App for Deck {
                         ui.separator();
                         if ui.button(catalog.get("refresh")).clicked(){match adapter::portable_adapters(&self.portable,&self.root){Ok(a)=>self.adapters=a,Err(e)=>self.message=e.to_string()}}
                         {
-                            for a in &self.adapters{if !self.config.profiles.iter().any(|p|p.id==a.id){ui.horizontal_wrapped(|ui|{if ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.profile(){self.config.profiles.push(p);}}if !a.setup_hint.is_empty(){ui.small(&a.setup_hint);}});}}
+                            for a in &self.adapters{if !self.config.profiles.iter().any(|p|p.id==a.id){ui.horizontal_wrapped(|ui|{if ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.build_profile(){self.config.profiles.push(p);}}if !a.setup_hint.is_empty(){ui.small(&a.setup_hint);}});}}
                         }
                         if ui.button(catalog.get("save")).clicked(){save=true;}
                     }
@@ -349,8 +353,8 @@ impl eframe::App for Deck {
                         ui.heading(catalog.get("sessions"));ui.small(catalog.get("session_intro"));
                         let store=sessions::SessionStore::new(&self.root);
                         let mut load_id=None;let mut create=false;
-                        let session_dirty=self.checkpoint!=self.saved_checkpoint||self.runner_settings!=self.saved_runner_settings||self.runner_args_draft.invalid();
-                        if session_dirty{ui.horizontal_wrapped(|ui|{ui.small(catalog.get("session_unsaved"));if ui.button(catalog.get("discard_draft")).clicked(){self.checkpoint=self.saved_checkpoint.clone();self.runner_settings=self.saved_runner_settings.clone();self.runner_args_draft=Default::default();self.runner_confirm=false;self.summary_preview=None;}});}
+                        let session_dirty=self.checkpoint!=self.saved_checkpoint||self.runner_settings!=self.saved_runner_settings||self.backend!=self.saved_backend||self.runner_args_draft.invalid();
+                        if session_dirty{ui.horizontal_wrapped(|ui|{ui.small(catalog.get("session_unsaved"));if ui.button(catalog.get("discard_draft")).clicked(){self.checkpoint=self.saved_checkpoint.clone();self.runner_settings=self.saved_runner_settings.clone();self.backend=self.saved_backend.clone();self.runner_args_draft=Default::default();self.runner_confirm=false;self.summary_preview=None;}});}
                         let switch_allowed=!snapshot.handoff_busy&&snapshot.runner_active.is_none()&&!session_dirty;
                         ui.horizontal_wrapped(|ui|{
                             if ui.add_enabled(switch_allowed,egui::Button::new(catalog.get("session_new"))).clicked(){create=true;}
@@ -359,8 +363,8 @@ impl eframe::App for Deck {
                         for (id,name) in &self.session_list{
                             ui.horizontal_wrapped(|ui|{ui.label(name);if id==&self.session_id{ui.small(catalog.get("session_selected"));}else if ui.add_enabled(switch_allowed,egui::Button::new(catalog.get("session_load"))).clicked(){load_id=Some(id.clone());}});
                         }
-                        if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.saved_checkpoint=self.checkpoint.clone();self.runner_settings=Default::default();self.saved_runner_settings=self.runner_settings.clone();self.runner_args_draft=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();}
-                        else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.saved_checkpoint=self.checkpoint.clone();self.runner_settings=match runner::Settings::load(&self.root,&self.session_id){Ok(v)=>v,Err(e)=>{self.message=e.to_string();Default::default()}};self.saved_runner_settings=self.runner_settings.clone();self.runner_args_draft=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();},Err(e)=>self.message=e.to_string()}}
+                        if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.saved_checkpoint=self.checkpoint.clone();self.runner_settings=Default::default();self.saved_runner_settings=self.runner_settings.clone();self.runner_args_draft=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();self.backend=Default::default();self.saved_backend=self.backend.clone();}
+                        else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.saved_checkpoint=self.checkpoint.clone();self.runner_settings=match runner::Settings::load(&self.root,&self.session_id){Ok(v)=>v,Err(e)=>{self.message=e.to_string();Default::default()}};self.saved_runner_settings=self.runner_settings.clone();self.runner_args_draft=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();self.backend=match handoff_backend::Settings::load(&self.root,&self.session_id){Ok(v)=>v,Err(e)=>{self.message=e.to_string();Default::default()}};self.saved_backend=self.backend.clone();},Err(e)=>self.message=e.to_string()}}
                         ui.small(format!("ID: {}",self.session_id));
                         let cp=&mut self.checkpoint;
                         let checkpoint_before=cp.clone();
@@ -392,7 +396,7 @@ impl eframe::App for Deck {
                             let valid_mode=self.codex_thread=="new"||uuid::Uuid::parse_str(&self.codex_thread).is_ok();
                             let path=PathBuf::from(&self.codex_exe);
                             if ui.add_enabled(snapshot.runner_active.is_none()&&valid_mode&&path.is_absolute()&&path.is_file(),egui::Button::new(catalog.get("codex_configure"))).clicked(){
-                                match std::env::current_exe(){Ok(exe)=>{self.runner_settings.executable=exe;self.runner_settings.args=vec!["--codex-runner".into(),self.codex_exe.clone(),self.codex_thread.clone()];self.runner_settings.retry_limit=0;self.runner_args_draft=Default::default();self.runner_confirm=false;},Err(e)=>self.message=e.to_string()}
+                                match std::env::current_exe(){Ok(exe)=>{self.runner_settings.executable=exe;self.runner_settings.args=vec!["--codex-runner".into(),self.codex_exe.clone(),self.codex_thread.clone()];self.runner_settings.retry_limit=0;self.runner_settings.heartbeat_seconds=30;self.runner_args_draft=Default::default();self.runner_confirm=false;},Err(e)=>self.message=e.to_string()}
                             }
                         });
                         let mut exe=self.runner_settings.executable.to_string_lossy().to_string();if field(ui,catalog.get("executable"),&mut exe){self.runner_settings.executable=PathBuf::from(exe);self.runner_confirm=false;}
@@ -400,15 +404,17 @@ impl eframe::App for Deck {
                         let before_args=self.runner_settings.args.clone();ui.push_id(&self.session_id,|ui|json_field(ui,catalog.get("args"),catalog.get("invalid_json"),&mut self.runner_settings.args,&mut self.runner_args_draft));let args_valid=!self.runner_args_draft.invalid();if !args_valid||before_args!=self.runner_settings.args{self.runner_confirm=false;}
                         ui.label(catalog.get("runner_timeout"));if ui.add(egui::DragValue::new(&mut self.runner_settings.timeout_seconds).range(5..=86400)).changed(){self.runner_confirm=false;}
                         ui.label(catalog.get("runner_retries"));if ui.add(egui::DragValue::new(&mut self.runner_settings.retry_limit).range(0..=5)).changed(){self.runner_confirm=false;}
+                        ui.label(catalog.get("runner_heartbeat"));if ui.add(egui::DragValue::new(&mut self.runner_settings.heartbeat_seconds).range(0..=300)).changed(){self.runner_confirm=false;}
                         if let Ok(Some(state))=runner::state(&self.root,&self.session_id){
                             ui.small(format!("{} · #{}",state.status,state.attempt+1));
                             if (state.uncertain()||matches!(state.status.as_str(),"quota_limited"|"approval_required"|"context_full"|"completed"|"stopped"|"transient_failure"))&&snapshot.runner_active.is_none()&&ui.button(catalog.get("runner_ack")).clicked(){self.message=match runner::acknowledge(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
                         }
-                        if let Some(id)=&snapshot.runner_active{ui.small(format!("{}: {id}",catalog.get("running")));if ui.button(catalog.get("stop")).clicked(){let _=self.controller.tx.send(Action::StopRunner);}}
+                        if let Some(id)=&snapshot.runner_active{ui.small(format!("{}: {id}",catalog.get("running")));if ui.button(catalog.get(if snapshot.runner_pause_requested{"runner_resume"}else{"runner_pause"})).clicked(){let _=self.controller.tx.send(Action::PauseRunner(!snapshot.runner_pause_requested));}if ui.button(catalog.get("stop")).clicked(){let _=self.controller.tx.send(Action::StopRunner);}}
                         else{
                             let checkpoint_exists=self.session_list.iter().any(|(id,_)|id==&self.session_id);
                             if !checkpoint_exists{ui.small(catalog.get("session_save_checkpoint_first"));}
                             if ui.add_enabled(args_valid&&checkpoint_exists,egui::Button::new(catalog.get("runner_save"))).clicked(){self.message=match self.runner_settings.save(&self.root,&self.session_id){Ok(())=>{self.saved_runner_settings=self.runner_settings.clone();catalog.get("session_saved").into()},Err(e)=>e.to_string()};}
+                            if ui.add_enabled(args_valid&&checkpoint_exists&&!session_dirty,egui::Button::new(catalog.get("runner_dry_run"))).clicked(){self.message=match runner::dry_run(&self.root,&self.session_id,&self.runner_settings){Ok(())=>catalog.get("runner_dry_ok").into(),Err(e)=>e.to_string()};}
                             ui.checkbox(&mut self.runner_confirm,catalog.get("runner_confirm"));
                             if ui.add_enabled(self.runner_confirm&&args_valid,egui::Button::new(catalog.get("runner_start"))).clicked(){
                                 self.runner_confirm=false;
@@ -419,21 +425,33 @@ impl eframe::App for Deck {
                             }
                         }
                         if !snapshot.runner_message.is_empty(){ui.small(&snapshot.runner_message);}
-                        ui.separator();ui.heading(catalog.get("handoff_backend"));
+                        ui.collapsing(catalog.get("runner_history"),|ui|{match runner::history(&self.root,&self.session_id){Ok(rows)=>{for row in rows.iter().rev().take(50){ui.small(format!("{} · #{} · {}",row.at,row.attempt+1,row.status));}},Err(e)=>{ui.small(e.to_string());}}});
+                        ui.separator();ui.heading(catalog.get("handoff_backend"));let before_backend=self.backend.clone();
                         egui::ComboBox::from_id_salt("handoff_backend").selected_text(catalog.get(self.backend.provider.key())).show_ui(ui,|ui|{for p in handoff_backend::Provider::ALL{ui.selectable_value(&mut self.backend.provider,p,catalog.get(p.key()));}});
                         if self.backend.provider!=handoff_backend::Provider::Script{
                             field(ui,catalog.get("backend_model"),&mut self.backend.model);
                             if self.backend.provider!=handoff_backend::Provider::Local{field(ui,catalog.get("backend_secret"),&mut self.backend.secret_ref);}
+                            ui.label(catalog.get("backend_input_limit"));ui.add(egui::DragValue::new(&mut self.backend.input_limit).range(1024..=262144));
+                            ui.label(catalog.get("backend_output_limit"));ui.add(egui::DragValue::new(&mut self.backend.output_limit).range(64..=8192));
+                            if self.backend.provider!=handoff_backend::Provider::Local{
+                                ui.small(catalog.get("backend_price_hint"));
+                                for (key,value) in [("backend_input_price",&mut self.backend.input_price_microusd_per_million),("backend_output_price",&mut self.backend.output_price_microusd_per_million),("backend_cost_limit",&mut self.backend.max_cost_microusd)]{ui.label(catalog.get(key));ui.add(egui::DragValue::new(value).range(0..=1_000_000_000u64));}
+                            }
+                            if self.backend.provider==handoff_backend::Provider::OpenAi{field(ui,catalog.get("backend_previous_response"),&mut self.backend.previous_response_id);ui.checkbox(&mut self.backend.store_response,catalog.get("backend_store_response"));ui.small(catalog.get("backend_response_hint"));}
+                            else{self.backend.previous_response_id.clear();self.backend.store_response=false;}
                         }
+                        if before_backend!=self.backend{self.summary_preview=None;}
+                        if ui.add_enabled(!snapshot.handoff_busy&&self.session_list.iter().any(|(id,_)|id==&self.session_id),egui::Button::new(catalog.get("backend_save"))).clicked(){self.message=match self.backend.save(&self.root,&self.session_id){Ok(())=>{self.saved_backend=self.backend.clone();catalog.get("session_saved").into()},Err(e)=>e.to_string()};}
                         ui.small(catalog.get("backend_privacy"));
                         if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("backend_preview"))).clicked(){
-                            match self.backend.validate().and_then(|_|cp.handoff()).and_then(|s|{handoff_backend::validate_input(&s)?;Ok(s)}){
+                            self.summary_preview=None;
+                            match self.backend.validate().and_then(|_|cp.handoff()).and_then(|s|{self.backend.preview_budget(&s)?;Ok(s)}){
                                 Ok(s)=>self.summary_preview=Some((self.backend.clone(),s)),Err(e)=>self.message=e.to_string(),
                             }
                         }
                         let mut send=false;let mut discard=false;
                         if let Some((settings,input))=&self.summary_preview{
-                            ui.group(|ui|{ui.strong(catalog.get(settings.provider.key()));ui.label(&settings.model);ui.label(catalog.get("backend_review"));egui::ScrollArea::vertical().id_salt("backend_preview").max_height(240.).show(ui,|ui|{ui.label(input);});
+                            ui.group(|ui|{ui.strong(catalog.get(settings.provider.key()));ui.label(&settings.model);if !settings.previous_response_id.is_empty(){ui.label(&settings.previous_response_id);}if let Ok(budget)=settings.preview_budget(input){ui.small(budget);}ui.label(catalog.get("backend_review"));egui::ScrollArea::vertical().id_salt("backend_preview").max_height(240.).show(ui,|ui|{ui.label(input);});
                                 ui.horizontal(|ui|{if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("backend_send"))).clicked(){send=true;}if ui.button(catalog.get("cancel")).clicked(){discard=true;}});
                             });
                         }
@@ -453,7 +471,12 @@ impl eframe::App for Deck {
                             ui.push_id(&rec.id,|ui|{
                                 ui.heading(&rec.name);
                                 ui.small(format!("{} · {}",rec.category,rec.transport));
-                                ui.horizontal_wrapped(|ui|{ui.hyperlink_to(catalog.get("official_install"),&rec.install);ui.hyperlink_to("GitHub",&rec.source);ui.hyperlink_to(catalog.get("releases"),&rec.releases);if cfg!(windows)&&!rec.windows_download.is_empty(){ui.hyperlink_to(catalog.get("download_windows"),&rec.windows_download);}});
+                                ui.horizontal_wrapped(|ui|{ui.hyperlink_to(catalog.get("official_install"),&rec.install);ui.hyperlink_to("GitHub",&rec.source);ui.hyperlink_to(catalog.get("releases"),&rec.releases);});
+                                if cfg!(windows)&&recommended::asset_repo(&rec.id).is_some(){
+                                    if let Some(rx)=self.asset_checks.get(&rec.id){match rx.try_recv(){Ok(result)=>{self.asset_results.insert(rec.id.clone(),result);self.asset_checks.remove(&rec.id);},Err(std::sync::mpsc::TryRecvError::Disconnected)=>{self.asset_checks.remove(&rec.id);},Err(std::sync::mpsc::TryRecvError::Empty)=>{ui.small(catalog.get("asset_busy"));ctx.request_repaint_after(Duration::from_millis(250));}}}
+                                    if ui.add_enabled(!self.asset_checks.contains_key(&rec.id),egui::Button::new(catalog.get("resolve_asset"))).clicked(){let (tx,rx)=std::sync::mpsc::channel();let id=rec.id.clone();self.asset_results.remove(&id);self.asset_checks.insert(id.clone(),rx);std::thread::spawn(move||{let result=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(anyhow::Error::from).and_then(|rt|rt.block_on(recommended::resolve_windows_asset(&id)));let _=tx.send(result);});}
+                                    if let Some(result)=self.asset_results.get(&rec.id){match result{Ok(Some(url))=>{ui.hyperlink_to(catalog.get("download_windows"),url);},Ok(None)=>{ui.small(catalog.get("asset_missing"));},Err(e)=>{ui.small(e.to_string());}}}
+                                }
                                 ui.label(rec.platform_hint());ui.small(&rec.hint);
                                 if rec.transport=="gateway"{if ui.button(catalog.get("docker_inventory")).clicked(){let _=self.controller.tx.send(Action::DockerInventory);}if !snapshot.docker_status.is_empty(){ui.small(&snapshot.docker_status);}if let Some(inv)=&snapshot.docker_inventory{if rec.id=="docker-hub"{ui.small(catalog.get(if inv.contains("dockerhub"){"docker_configured"}else{"docker_not_detected"}));}else{for profile in &inv.profiles{ui.collapsing(&profile.id,|ui|{for server in &profile.servers{ui.small(format!("{} · {}",server.name.as_deref().unwrap_or(catalog.get("unknown_server")),&server.kind));}if ui.add_enabled(!snapshot.docker_probe_busy,egui::Button::new(catalog.get("docker_probe"))).clicked(){self.docker_confirm=Some(profile.id.clone());}});}}}}
                                 if rec.id=="docker-gateway"{
@@ -470,24 +493,26 @@ impl eframe::App for Deck {
                                 let endpoint=self.rec_endpoints.entry(rec.id.clone()).or_insert_with(||rec.endpoint.clone());
                                 field(ui,catalog.get("endpoint"),endpoint);
                                 let valid=mcp_tunnel_deck::discovery::validate_endpoint(endpoint).is_ok();
+                                if valid{if let Some(profile)=self.config.profiles.iter().find(|p|p.endpoint==*endpoint&&p.tunnel.is_none()){ui.small(catalog.get("rec_configured"));if !profile.executable.is_empty(){ui.small(catalog.get(if recommended::executable_evidence(&profile.executable){"rec_executable_found"}else{"rec_executable_missing"}));}}else{ui.small(catalog.get("rec_not_configured"));}}
                                 ui.horizontal_wrapped(|ui|{
                                     if ui.add_enabled(valid,egui::Button::new(catalog.get("verify_mcp"))).clicked(){let _=self.controller.tx.send(Action::Inspect(endpoint.clone()));self.page=Page::Discovery;}
                                     if ui.add_enabled(valid&&!self.config.profiles.iter().any(|p|p.endpoint==*endpoint&&p.tunnel.is_none()),egui::Button::new(catalog.get("observe_add"))).clicked(){
                                         self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:rec.name.clone(),endpoint:endpoint.clone(),..Default::default()});self.page=Page::Profiles;
                                     }
                                 });
-                                if let Some(entry)=snapshot.entries.iter().find(|e|e.endpoint==*endpoint){ui.small(catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"}));}
-                                else{ui.small(catalog.get("health_unknown"));}
+                                if let Some(entry)=snapshot.entries.iter().find(|e|e.endpoint==*endpoint){ui.small(catalog.get(entry.mcp_status.map(|s|s.key()).unwrap_or("health_unknown")));if entry.provider.is_some(){ui.small(format!("{}: {}",catalog.get("tunnel_client"),catalog.get(match entry.tunnel_ready{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"})));}}
+                                else if snapshot.inspector_endpoint==*endpoint{ui.small(catalog.get(snapshot.inspector_status.map(|s|s.key()).unwrap_or("health_unknown")));}else if let Some(found)=snapshot.found.iter().find(|f|f.endpoint==*endpoint){ui.small(catalog.get(found.status.key()));}else{ui.small(catalog.get("health_unknown"));}
                             });
                         }
                     }
                     Page::Discovery=>{
                         ui.heading(catalog.get("discovery"));if ui.add_enabled(!snapshot.scanning,egui::Button::new(catalog.get("scan"))).clicked(){let _=self.controller.tx.send(Action::Scan);}
                         if snapshot.scanning{ui.spinner();}
-                        for found in &snapshot.found{ui.separator();ui.strong(&found.info.name);ui.small(format!("{} · {} · {}{}",found.endpoint,found.info.version,found.process,found.pid.map(|pid|format!(" · PID {pid}")).unwrap_or_default()));ui.horizontal(|ui|{
+                        for found in &snapshot.found{ui.separator();ui.strong(found.info.as_ref().map(|i|i.name.as_str()).unwrap_or(catalog.get(found.status.key())));ui.small(format!("{} · {} · {}{}",found.endpoint,catalog.get(found.status.key()),found.process,found.pid.map(|pid|format!(" · PID {pid}")).unwrap_or_default()));ui.horizontal(|ui|{
                             if ui.button(catalog.get("inspect")).clicked(){let _=self.controller.tx.send(Action::Inspect(found.endpoint.clone()));}
-                            if ui.add_enabled(!self.config.profiles.iter().any(|p|p.endpoint==found.endpoint&&p.tunnel.is_none()),egui::Button::new(catalog.get("add"))).clicked(){self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:found.info.name.clone(),endpoint:found.endpoint.clone(),..Default::default()});self.page=Page::Profiles;}
+                            if ui.add_enabled(matches!(found.status,mcp_tunnel_deck::discovery::ProbeStatus::Reachable|mcp_tunnel_deck::discovery::ProbeStatus::AuthRequired)&&!self.config.profiles.iter().any(|p|p.endpoint==found.endpoint&&p.tunnel.is_none()),egui::Button::new(catalog.get("add"))).clicked(){self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:found.info.as_ref().map(|i|i.name.clone()).unwrap_or_else(||found.endpoint.clone()),endpoint:found.endpoint.clone(),..Default::default()});self.page=Page::Profiles;}
                         });}
+                        if let Some(status)=snapshot.inspector_status{ui.separator();ui.label(format!("{} · {}",snapshot.inspector_endpoint,catalog.get(status.key())));}
                         if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {} · {:?}",info.version,info.protocol_version,info.transport));ui.collapsing("Capabilities",|ui|{ui.monospace(serde_json::to_string_pretty(&info.capabilities).unwrap_or_default());});if !info.metadata_complete{ui.small(catalog.get("metadata_partial"));}for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
                     }
                     Page::Updates=>{

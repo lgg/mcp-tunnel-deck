@@ -23,6 +23,7 @@ impl SecretProvider for DpapiVault {
     fn put(&self, id: &str, value: &[u8]) -> Result<()> {
         if value.is_empty() || value.len() > 65536 { bail!("Invalid secret size"); }
         let path=self.path(id)?;if path.exists()&&!crate::sessions::plain_file(&path){bail!("Invalid vault file");}
+        #[cfg(windows)]crate::platform::secure_private_tree(&self.root)?;
         crate::config::atomic_write(&path, &crypt(value, true)?)
     }
 }

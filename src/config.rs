@@ -43,6 +43,8 @@ impl Profile {
         if self.env.keys().any(|k| { let key=k.to_ascii_uppercase(); key.ends_with("_TOKEN")||key.ends_with("_API_KEY")||key.ends_with("_SECRET")||key.ends_with("_PASSWORD")||matches!(key.as_str(),"TOKEN"|"PASSWORD"|"SECRET"|"API_KEY"|"AUTHORIZATION"|"CONTROL_PLANE_TUNNEL_ID") }) { bail!("Sensitive environment variables must use secret references"); }
         let mut names=BTreeSet::new();
         if self.env.keys().chain(self.secret_env.keys()).any(|k|!names.insert(k.to_ascii_uppercase())) { bail!("Duplicate environment key (case insensitive)"); }
+        if self.secret_env.values().any(|id|id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))){bail!("Invalid environment secret reference");}
+        if self.args.len()>256||self.args.iter().any(|a|a.len()>32768||a.contains('\0'))||self.executable.contains('\0')||self.shell_command.contains('\0')||self.env.values().any(|v|v.contains('\0')){bail!("Invalid process arguments or environment");}
         for k in self.env.keys().chain(self.secret_env.keys()) {
             if k.is_empty() || k.contains('=') || k.contains('\0') { bail!("Invalid environment key"); }
         }
@@ -129,6 +131,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let parent = path.parent().context("No parent directory")?;
     fs::create_dir_all(parent)?;
+    if !crate::sessions::plain_directory(parent)||path.exists()&&!crate::sessions::plain_file(path){bail!("Unsafe atomic write destination");}
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(bytes)?; tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| e.error)?;
@@ -159,3 +162,9 @@ mod tests {
 
 #[cfg(test)]
 #[test]fn malformed_locale_and_release_reference_rejected(){let mut c=Config::default();c.locale="../ru".into();assert!(c.validate().is_err());c.locale="system".into();c.github_token_secret="../token".into();assert!(c.validate().is_err());}
+
+#[cfg(test)]#[test]fn duplicates_and_atomic_destination_failures_are_safe(){
+ let mut cfg=Config::default();cfg.profiles.push(cfg.profiles[0].clone());assert!(cfg.validate().is_err());
+ let d=tempfile::tempdir().unwrap();let bad=d.path().join("directory");fs::create_dir(&bad).unwrap();fs::write(bad.join("keep"),b"original").unwrap();
+ assert!(atomic_write(&bad,b"replacement").is_err());assert_eq!(fs::read(bad.join("keep")).unwrap(),b"original");
+}
