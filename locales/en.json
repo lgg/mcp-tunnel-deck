@@ -171,8 +171,8 @@
   "backend_send": "Confirm and process",
   "backend_draft": "Draft handoff — review before use",
   "backend_copy": "Copy draft",
-  "session_new": "New session (discard unsaved edits)",
-  "session_load": "Load (discard unsaved edits)",
+  "session_new": "New session",
+  "session_load": "Open",
   "session_selected": "Selected",
   "runner_report": "External runner status",
   "runner_report_hint": "Read a fresh, explicit runner-status.json for this session. Reports are advisory and never execute or approve an action.",
@@ -242,7 +242,7 @@
   "handover_hint": "Stop the original tunnel process yourself before starting its managed profile. An occupied health port blocks launch.",
   "staged_version": "Verified staged version:",
   "edit_profile": "Edit profile",
-  "invalid_json": "Invalid JSON — correct the profile fields before saving",
+  "invalid_json": "Invalid JSON — correct the fields before saving.",
   "save_requested": "Save requested; see controller status",
   "controller_unavailable": "Controller is unavailable",
   "save_blocked": "Settings cannot be saved during an update transaction.",
@@ -254,5 +254,7 @@
   "system_language": "System language",
   "language_hint": "The language is previewed immediately. Save to apply it to the tray and future launches.",
   "launch_mode": "Launch mode",
-  "appearance_save_hint": "Appearance and Windows behavior can be saved while MCP processes are running."
+  "appearance_save_hint": "Appearance and Windows behavior can be saved while MCP processes are running.",
+  "session_unsaved": "Save or discard session and runner edits before switching.",
+  "session_save_checkpoint_first": "Save the checkpoint before saving runner settings."
 }

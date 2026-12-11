@@ -11,7 +11,7 @@ impl Outcome{
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Decision{ManualResume,Observe,RetryAfter(u64),PrepareHandoff,WaitForCapacity,RequireApproval,Inspect,Done,Stop}
-#[derive(Clone,Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
 pub struct Checkpoint{
  pub schema:u32,pub project:String,pub branch:String,pub commit:String,pub goal:String,pub constraints:String,pub completed:String,pub remaining:String,pub verification:String,pub next_action:String,pub outcome:Outcome,pub retry_count:u32,pub retry_limit:u32,

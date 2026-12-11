@@ -4,7 +4,7 @@ use serde::{Deserialize,Serialize};
 use std::{path::{Path,PathBuf},time::Duration,process::Stdio};
 use crate::{checkpoint::Outcome,gate::{IpPolicy,HttpsIpProvider},sessions::SessionStore};
 use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
-#[derive(Clone,Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
 pub struct Settings{pub executable:PathBuf,pub args:Vec<String>,pub cwd:PathBuf,pub timeout_seconds:u64,pub retry_limit:u32}
 impl Default for Settings{fn default()->Self{Self{executable:PathBuf::new(),args:vec![],cwd:PathBuf::new(),timeout_seconds:3600,retry_limit:0}}}
@@ -42,8 +42,9 @@ pub fn state(root:&Path,id:&str)->Result<Option<RunState>>{
  let path=state_path(root,id)?;if !path.exists(){return Ok(None);}
  if !crate::sessions::plain_file(&path)||std::fs::metadata(&path)?.len()>4096{bail!("Runner state too large");}
  let s:RunState=serde_json::from_slice(&std::fs::read(path)?)?;
- if s.session_id!=id||uuid::Uuid::parse_str(&s.attempt_id).map(|v|v.simple().to_string()!=s.attempt_id).unwrap_or(true)||s.attempt>5{bail!("Runner state session mismatch or invalid attempt");}Ok(Some(s))
+ if s.session_id!=id||uuid::Uuid::parse_str(&s.attempt_id).map(|v|v.simple().to_string()!=s.attempt_id).unwrap_or(true)||s.attempt>5||!valid_status(&s.status){bail!("Runner state session mismatch, invalid attempt or unknown status");}Ok(Some(s))
 }
+fn valid_status(s:&str)->bool{matches!(s,"running"|"waiting_ip"|"retry_wait"|"uncertain"|"quota_limited"|"approval_required"|"context_full"|"completed"|"stopped"|"transient_failure"|"acknowledged"|"blocked_ip"|"budget_exhausted"|"launch_failed")}
 fn save(root:&Path,s:&RunState)->Result<()>{crate::config::atomic_write(&state_path(root,&s.session_id)?,&serde_json::to_vec_pretty(s)?)}
 pub fn mark_uncertain(root:&Path,id:&str)->Result<()>{
  if let Some(mut s)=state(root,id)?{if s.uncertain(){s.status="uncertain".into();s.at=crate::relay::now();save(root,&s)?;}}Ok(())
@@ -131,4 +132,12 @@ mod persistence_tests{
   assert_eq!(Settings::load(d.path(),&a).unwrap().args,vec!["--example"]);
   assert!(Settings::load(d.path(),&b).unwrap().args.is_empty());
  }
+}
+
+#[cfg(test)]
+#[test]
+fn unrecognized_persisted_runner_state_fails_closed(){
+ let dir=tempfile::tempdir().unwrap();let id=crate::sessions::LEGACY;
+ let state=RunState::new(id,&uuid::Uuid::new_v4().simple().to_string(),0,"unexpected");
+ save(dir.path(),&state).unwrap();assert!(self::state(dir.path(),id).is_err());
 }
