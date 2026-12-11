@@ -4,7 +4,7 @@ use anyhow::{bail,Context,Result};
 use eframe::egui;
 use mcp_tunnel_deck::{config::Config,controller::{Action,Snapshot},gate::Gate,i18n::Catalog,supervisor::State};
 use std::{cell::{Cell,RefCell},path::{Path,PathBuf},ptr::{null,null_mut},sync::{Arc,Mutex,mpsc,atomic::{AtomicBool,AtomicU8,Ordering}},time::{Duration,Instant}};
-use windows_sys::Win32::{Foundation::*,Graphics::Gdi::*,UI::{WindowsAndMessaging::*,HiDpi::*},System::LibraryLoader::GetModuleHandleW};
+use windows_sys::Win32::{Foundation::*,Graphics::Gdi::*,UI::{WindowsAndMessaging::*,HiDpi::*,Input::KeyboardAndMouse::{GetCapture,SetCapture,ReleaseCapture,GetKeyState,VK_SHIFT,VK_TAB,VK_RETURN,VK_SPACE,VK_LEFT,VK_RIGHT,VK_UP,VK_DOWN}},System::LibraryLoader::GetModuleHandleW};
 use tray_icon::{TrayIconBuilder,TrayIconEvent,Icon,MouseButton,MouseButtonState,menu::{Menu,MenuItem,MenuEvent}};
 const MINI_W:i32=350;const MINI_H:i32=116;const PANEL_W:i32=350;const PANEL_H:i32=368;
 const MINI:isize=1;const PANEL:isize=2;
@@ -50,7 +50,7 @@ fn model(s:&Snapshot,c:&Config,cat:&Catalog)->Model{
  let status=match &s.gate{Gate::Disabled=>cat.get("disabled"),Gate::Allowed(_)=>cat.get("ip_allowed"),Gate::Mismatch(_)=>cat.get("ip_mismatch"),Gate::Unavailable=>cat.get("ip_unavailable")};
  Model{dark:c.dark,counts:[count.local,count.tunnels,count.waiting,count.offline],metrics:["widget_local","widget_tunnels","widget_waiting","widget_offline"].map(|k|cat.get(k).to_owned()),status:format!("{}: {status}",cat.get("ip_guard")),rows,actions:labels(cat)}
 }
-thread_local!{static MODEL:RefCell<Model>=RefCell::new(Model::default());static EVENTS:RefCell<Vec<Request>>=const{RefCell::new(Vec::new())};static DOWN:Cell<Option<(isize,Request)>>=const{Cell::new(None)};static SCROLL:Cell<usize>=const{Cell::new(0)};}
+thread_local!{static MODEL:RefCell<Model>=RefCell::new(Model::default());static EVENTS:RefCell<Vec<Request>>=const{RefCell::new(Vec::new())};static DOWN:Cell<Option<(isize,Request)>>=const{Cell::new(None)};static SCROLL:Cell<usize>=const{Cell::new(0)};static KEY_FOCUS:Cell<Option<(isize,usize)>>=const{Cell::new(None)};}
 fn event(r:Request){EVENTS.with(|q|{if let Ok(mut q)=q.try_borrow_mut(){q.push(r);}})}
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().filter(|n|*n!=0).chain(Some(0)).collect()}
 fn xy(l:LPARAM)->(i32,i32){((l as u16 as i16) as i32,((l>>16) as u16 as i16) as i32)}
@@ -60,7 +60,10 @@ fn clamp_axis(pos:i32,size:i32,start:i32,end:i32,margin:i32)->i32{let low=start.
 fn inside(x:i32,y:i32,r:[i32;4])->bool{x>=r[0]&&x<r[2]&&y>=r[1]&&y<r[3]}
 const MINI_BUTTONS:[([i32;4],Request);2]=[([266,9,302,39],Request::Main),([306,9,340,39],Request::MiniClose)];
 const PANEL_BUTTONS:[([i32;4],Request);6]=[([12,198,338,226],Request::Main),([12,230,338,258],Request::ToggleMini),([12,262,338,290],Request::Hide),([12,294,173,322],Request::Start),([177,294,338,322],Request::Stop),([12,326,338,354],Request::Quit)];
-fn hit(kind:isize,x:i32,y:i32)->Option<Request>{let buttons=if kind==MINI{&MINI_BUTTONS[..]}else{&PANEL_BUTTONS[..]};buttons.iter().find(|(r,_)|inside(x,y,*r)).map(|(_,a)|*a)}
+fn buttons(kind:isize)->&'static [([i32;4],Request)]{if kind==MINI{&MINI_BUTTONS}else{&PANEL_BUTTONS}}
+fn hit(kind:isize,x:i32,y:i32)->Option<Request>{buttons(kind).iter().find(|(r,_)|inside(x,y,*r)).map(|(_,a)|*a)}
+fn next_focus(kind:isize,previous:Option<(isize,usize)>,back:bool)->usize{let len=buttons(kind).len();match previous{Some((k,i)) if k==kind&&i<len=>if back{(i+len-1)%len}else{(i+1)%len},_=>if back{len-1}else{0}}}
+unsafe fn cancel_press(hwnd:HWND){DOWN.with(|a|a.set(None));if GetCapture()==hwnd{ReleaseCapture();}}
 unsafe fn dpi(hwnd:HWND)->u32{GetDpiForWindow(hwnd).max(96)}
 unsafe fn rect(hwnd:HWND)->RECT{let mut r:RECT=std::mem::zeroed();GetWindowRect(hwnd,&mut r);r}
 unsafe fn resize_region(hwnd:HWND){let mut r:RECT=std::mem::zeroed();if GetClientRect(hwnd,&mut r)!=0{let radius=px(20,dpi(hwnd));let reg=CreateRoundRectRgn(0,0,r.right+1,r.bottom+1,radius,radius);if !reg.is_null()&&SetWindowRgn(hwnd,reg,1)==0{DeleteObject(reg);}}}
@@ -70,14 +73,18 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
   WM_ERASEBKGND=>1,
   WM_PAINT=>{paint(hwnd,kind);0},
   WM_NCHITTEST if kind==MINI=>{let (sx,sy)=xy(l);let r=rect(hwnd);let d=dpi(hwnd);let (x,y)=(logical(sx-r.left,d),logical(sy-r.top,d));if (0..43).contains(&y)&&hit(kind,x,y).is_none(){HTCAPTION as LRESULT}else{HTCLIENT as LRESULT}},
-  WM_LBUTTONDOWN=>{let(x,y)=xy(l);let d=dpi(hwnd);DOWN.with(|a|a.set(hit(kind,logical(x,d),logical(y,d)).map(|r|(kind,r))));0},
-  WM_LBUTTONUP=>{let(x,y)=xy(l);let d=dpi(hwnd);let up=hit(kind,logical(x,d),logical(y,d));let down=DOWN.with(|a|a.replace(None));if let Some(action)=up{if down==Some((kind,action)){event(action);}}0},
-  WM_CANCELMODE|WM_CAPTURECHANGED=>{DOWN.with(|a|a.set(None));DefWindowProcW(hwnd,msg,w,l)},
-  WM_SHOWWINDOW if w==0=>{DOWN.with(|a|a.set(None));DefWindowProcW(hwnd,msg,w,l)},
+  WM_LBUTTONDOWN=>{let(x,y)=xy(l);let d=dpi(hwnd);let target=hit(kind,logical(x,d),logical(y,d));DOWN.with(|a|a.set(target.map(|r|(kind,r))));KEY_FOCUS.with(|a|a.set(None));if target.is_some(){SetCapture(hwnd);}InvalidateRect(hwnd,null(),0);0},
+  WM_LBUTTONUP=>{let(x,y)=xy(l);let d=dpi(hwnd);let up=hit(kind,logical(x,d),logical(y,d));let down=DOWN.with(|a|a.replace(None));if GetCapture()==hwnd{ReleaseCapture();}if let Some(action)=up{if down==Some((kind,action)){event(action);}}0},
+  WM_CANCELMODE=>{cancel_press(hwnd);DefWindowProcW(hwnd,msg,w,l)},
+  WM_CAPTURECHANGED=>{DOWN.with(|a|a.set(None));DefWindowProcW(hwnd,msg,w,l)},
+  WM_SHOWWINDOW if w==0=>{cancel_press(hwnd);KEY_FOCUS.with(|a|a.set(None));DefWindowProcW(hwnd,msg,w,l)},
   WM_MOUSEMOVE=>{let(x,y)=xy(l);let d=dpi(hwnd);if w&1==0{DOWN.with(|a|a.set(None));}else if DOWN.with(|a|a.get().is_some_and(|(k,r)|k==kind&&hit(kind,logical(x,d),logical(y,d))!=Some(r))){DOWN.with(|a|a.set(None));}InvalidateRect(hwnd,null(),0);0},
   WM_MOUSEWHEEL if kind==PANEL=>{let delta=((w>>16) as u16 as i16) as i32;let max=MODEL.with(|m|m.try_borrow().map(|m|m.rows.len().saturating_sub(4)).unwrap_or(0));SCROLL.with(|s|s.set(if delta>0{s.get().saturating_sub(1)}else{(s.get()+1).min(max)}));InvalidateRect(hwnd,null(),0);0},
-  WM_ACTIVATE=>{if w as u16==WA_INACTIVE as u16{DOWN.with(|a|a.set(None));if kind==PANEL{event(Request::PanelBlur);}}DefWindowProcW(hwnd,msg,w,l)},
-  WM_KEYDOWN if w==27=>{event(if kind==MINI{Request::MiniClose}else{Request::PanelClose});0},
+  WM_ACTIVATE=>{if w as u16==WA_INACTIVE as u16{cancel_press(hwnd);KEY_FOCUS.with(|a|a.set(None));InvalidateRect(hwnd,null(),0);if kind==PANEL{event(Request::PanelBlur);}}DefWindowProcW(hwnd,msg,w,l)},
+  WM_KILLFOCUS=>{KEY_FOCUS.with(|a|a.set(None));InvalidateRect(hwnd,null(),0);DefWindowProcW(hwnd,msg,w,l)},
+  WM_KEYDOWN if w==27=>{cancel_press(hwnd);event(if kind==MINI{Request::MiniClose}else{Request::PanelClose});0},
+  WM_KEYDOWN if matches!(w as u16,VK_TAB|VK_LEFT|VK_RIGHT|VK_UP|VK_DOWN)=>{let key=w as u16;let back=matches!(key,VK_LEFT|VK_UP)||(key==VK_TAB&&GetKeyState(VK_SHIFT as i32)<0);KEY_FOCUS.with(|a|a.set(Some((kind,next_focus(kind,a.get(),back)))));InvalidateRect(hwnd,null(),0);0},
+  WM_KEYDOWN if matches!(w as u16,VK_RETURN|VK_SPACE)=>{if l&(1<<30)==0{if let Some(action)=KEY_FOCUS.with(|a|a.get()).filter(|(k,_)|*k==kind).and_then(|(_,i)|buttons(kind).get(i).map(|(_,r)|*r)){event(action);}}0},
   WM_CLOSE=>{event(if kind==MINI{Request::MiniClose}else{Request::PanelClose});0},
   WM_EXITSIZEMOVE if kind==MINI=>{event(Request::SavePosition);0},
   WM_DISPLAYCHANGE=>{event(Request::DisplayChange);0},
@@ -104,7 +111,8 @@ unsafe fn paint(hwnd:HWND,kind:isize){
  let bg=gray(if m.dark{0}else{250});let fg=gray(if m.dark{235}else{25});let muted=gray(if m.dark{165}else{90});let border=gray(if m.dark{53}else{205});
  fill(dc,[0,0,width,height],d,border);fill(dc,[1,1,width-1,height-1],d,bg);
  let mut mouse:POINT=std::mem::zeroed();GetCursorPos(&mut mouse);let r=rect(hwnd);let cursor=(logical(mouse.x-r.left,d),logical(mouse.y-r.top,d));
- let button=|r:[i32;4],label:&str|{fill(dc,r,d,gray(if inside(cursor.0,cursor.1,r){if m.dark{44}else{218}}else if m.dark{23}else{235}));text(dc,r,d,label,13,false,fg,true);};
+ let focused=KEY_FOCUS.with(|a|a.get()).filter(|(k,_)|*k==kind).and_then(|(_,i)|buttons(kind).get(i).map(|(r,_)|*r));
+ let button=|r:[i32;4],label:&str|{let color=gray(if inside(cursor.0,cursor.1,r){if m.dark{44}else{218}}else if m.dark{23}else{235});if focused==Some(r){fill(dc,r,d,fg);fill(dc,[r[0]+2,r[1]+2,r[2]-2,r[3]-2],d,color);}else{fill(dc,r,d,color);}text(dc,r,d,label,13,false,fg,true);};
  if kind==MINI{
   fill(dc,[13,19,21,27],d,if m.counts[0]+m.counts[1]>0{fg}else{muted});text(dc,[29,9,258,39],d,"TUNNELDECK",13,true,fg,false);
   button(MINI_BUTTONS[0].0,"↗");button(MINI_BUTTONS[1].0,"×");
@@ -243,12 +251,12 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
     2 if moved.is_some()&&load_position(&root)==moved=>{
      // A canceled native press must not emit a Main request on a later release.
      let l=button_point(mini,284,24);SendMessageW(mini,WM_LBUTTONDOWN,1,l);SendMessageW(mini,WM_CANCELMODE,0,0);SendMessageW(mini,WM_LBUTTONUP,0,l);
-     if EVENTS.with(|q|q.borrow().contains(&Request::Main)){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{click(mini,284,24);smoke_phase=3;}
+     if EVENTS.with(|q|q.borrow().contains(&Request::Main))||GetCapture()==mini{smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{click(mini,284,24);smoke_phase=3;}
     },
     3 if main_visible(main)&&IsWindowVisible(mini)==0=>{let r=rect(main);toggle_panel(panel,r.left+100,r.bottom,r.bottom);smoke_phase=4;},
     4 if IsWindowVisible(panel)!=0=>{click(panel,100,244);smoke_phase=5;},
     5 if IsWindowVisible(mini)!=0&&IsWindowVisible(main)==0=>{let r=rect(mini);toggle_panel(panel,r.left+100,r.bottom,r.bottom);smoke_phase=6;},
-    6 if IsWindowVisible(panel)!=0=>{click(panel,100,276);smoke_phase=7;},
+    6 if IsWindowVisible(panel)!=0=>{KEY_FOCUS.with(|a|a.set(None));for _ in 0..3{SendMessageW(panel,WM_KEYDOWN,VK_RIGHT as WPARAM,0);}SendMessageW(panel,WM_KEYDOWN,VK_RETURN as WPARAM,0);smoke_phase=7;},
     7 if IsWindowVisible(main)==0&&IsWindowVisible(mini)==0&&IsWindowVisible(panel)==0=>{event(Request::Main);smoke_phase=8;},
     8 if main_visible(main)=>{smoke.store(1,Ordering::Release);smoke_phase=9;ctx.request_repaint_of(egui::ViewportId::ROOT);},
     _=>{}
@@ -262,4 +270,5 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn negative_monitor_coordinates_and_hit_regions(){assert_eq!(clamp_axis(-1500,350,-1920,0,12),-1500);assert_eq!(clamp_axis(-2100,350,-1920,0,12),-1908);assert_eq!(hit(MINI,50,20),None);assert_eq!(hit(MINI,284,24),Some(Request::Main));assert_eq!(hit(PANEL,100,244),Some(Request::ToggleMini));assert_eq!(hit(PANEL,100,276),Some(Request::Hide));assert_eq!(hit(PANEL,100,340),Some(Request::Quit));}
+ #[test]fn keyboard_focus_wraps_without_leaking_between_surfaces(){assert_eq!(next_focus(MINI,None,false),0);assert_eq!(next_focus(MINI,None,true),1);assert_eq!(next_focus(MINI,Some((MINI,1)),false),0);assert_eq!(next_focus(PANEL,Some((PANEL,0)),true),5);assert_eq!(next_focus(PANEL,Some((MINI,1)),false),0);}
 }
