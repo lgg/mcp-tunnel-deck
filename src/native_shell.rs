@@ -32,6 +32,8 @@ impl Shell{
  pub fn smoke_status(&self)->u8{self.smoke.load(Ordering::Acquire)}
 }
 impl Drop for Shell{fn drop(&mut self){let _=self.tx.send(Request::Shutdown);if let Some(thread)=self.thread.take(){let start=Instant::now();while !thread.is_finished()&&start.elapsed()<Duration::from_millis(300){std::thread::sleep(Duration::from_millis(10));}if thread.is_finished(){let _=thread.join();}}}}
+struct OwnedAux(HWND);
+impl Drop for OwnedAux{fn drop(&mut self){unsafe{if IsWindow(self.0)!=0{DestroyWindow(self.0);}}}}
 struct Recover{main:HWND,exit:Arc<AtomicBool>,alive:Arc<AtomicBool>}
 impl Drop for Recover{fn drop(&mut self){self.alive.store(false,Ordering::Release);if !self.exit.load(Ordering::Acquire){unsafe{if IsWindow(self.main)!=0{ShowWindowAsync(self.main,SW_RESTORE);}}}}}
 #[derive(Clone,Default)]
@@ -169,7 +171,8 @@ unsafe fn toggle_mini(main:HWND,mini:HWND,panel:HWND,ctx:&egui::Context,view:&At
  if IsWindowVisible(mini)!=0{ShowWindow(panel,SW_HIDE);ShowWindowAsync(main,SW_HIDE);view.store(View::Mini as u8,Ordering::Release);}
 }
 unsafe fn toggle_panel(panel:HWND,x:i32,top:i32,bottom:i32){if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);}else if place_panel(panel,x,top,bottom){SCROLL.with(|s|s.set(0));ShowWindow(panel,SW_SHOW);UpdateWindow(panel);SetForegroundWindow(panel);}}
-unsafe fn click(hwnd:HWND,x:i32,y:i32){let d=dpi(hwnd);let l=((px(y,d) as isize)<<16)|(px(x,d) as isize&0xffff);PostMessageW(hwnd,WM_LBUTTONDOWN,1,l);PostMessageW(hwnd,WM_LBUTTONUP,0,l);}
+unsafe fn button_point(hwnd:HWND,x:i32,y:i32)->LPARAM{let d=dpi(hwnd);((px(y,d) as isize)<<16)|(px(x,d) as isize&0xffff)}
+unsafe fn click(hwnd:HWND,x:i32,y:i32){let l=button_point(hwnd,x,y);PostMessageW(hwnd,WM_LBUTTONDOWN,1,l);PostMessageW(hwnd,WM_LBUTTONUP,0,l);}
 #[allow(clippy::too_many_arguments)]
 fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mutex<Snapshot>>,controller:tokio::sync::mpsc::UnboundedSender<Action>,ctx:egui::Context,exit:Arc<AtomicBool>,rx:mpsc::Receiver<Request>,ready:mpsc::SyncSender<Result<()>>,alive:Arc<AtomicBool>,view:Arc<AtomicU8>,smoke:Arc<AtomicU8>)->Result<()>{
  let _recover=Recover{main,exit:exit.clone(),alive:alive.clone()};
@@ -177,14 +180,15 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
  SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
  let instance=GetModuleHandleW(null());let class=wide("TunnelDeckNativeAuxV1");let mut wc:WNDCLASSW=std::mem::zeroed();wc.lpfnWndProc=Some(wndproc);wc.hInstance=instance;wc.hCursor=LoadCursorW(null_mut(),IDC_ARROW);wc.lpszClassName=class.as_ptr();
  if RegisterClassW(&wc)==0{let _=ready.send(Err(anyhow::anyhow!("Cannot register native auxiliary class")));return Ok(());}
- let mini=create(&class,instance,MINI)?;let panel=match create(&class,instance,PANEL){Ok(v)=>v,Err(e)=>{DestroyWindow(mini);return Err(e);}};
+ let mini_owner=OwnedAux(create(&class,instance,MINI)?);let mini=mini_owner.0;
+ let panel_owner=OwnedAux(create(&class,instance,PANEL)?);let panel=panel_owner.0;
  let requested_locale=locale(&config);let(mut current_locale,mut cat)=match Catalog::load_portable(&requested_locale,&portable,&root){Ok(c)=>(requested_locale,c),Err(_)=>(String::new(),Catalog::builtin("en")?)};
  let menu=Menu::new();let actions=labels(&cat);let items:Vec<_>=actions.iter().map(|label|MenuItem::new(label,true,None)).collect();
  for item in &items{menu.append(item)?;}
  let tray=TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip("TunnelDeck").with_icon(Icon::from_rgba(crate::ui_design::icon_rgba(0),32,32)?).build()?;
  let mut saved=load_position(&root);let mut refresh=Instant::now()-Duration::from_secs(2);let mut last_state=255;let mut last_count=None;
  let mut smoke_phase=0u8;let mut reported_phase=0u8;let mut smoke_at=Instant::now();let mut blur_at=None;let mut latest_config=config.clone();let mut moved:Option<[i32;2]>=None;
- alive.store(true,Ordering::Release);if ready.send(Ok(())).is_err(){DestroyWindow(panel);DestroyWindow(mini);return Ok(());}
+ alive.store(true,Ordering::Release);if ready.send(Ok(())).is_err(){return Ok(());}
  let mut running=true;
  while running&&IsWindow(main)!=0{
   // Bound each batch so sustained mouse/paint messages cannot starve lifecycle requests.
@@ -236,7 +240,11 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
      if SendMessageW(mini,WM_NCHITTEST,0,l)!=HTCAPTION as LRESULT{smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{
       SetWindowPos(mini,null_mut(),r.left-10,r.top+10,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);let actual=rect(mini);moved=Some([actual.left,actual.top]);if moved==Some([r.left,r.top]){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{PostMessageW(mini,WM_EXITSIZEMOVE,0,0);smoke_phase=2;}
      }},
-    2 if moved.is_some()&&load_position(&root)==moved=>{click(mini,284,24);smoke_phase=3;},
+    2 if moved.is_some()&&load_position(&root)==moved=>{
+     // A canceled native press must not emit a Main request on a later release.
+     let l=button_point(mini,284,24);SendMessageW(mini,WM_LBUTTONDOWN,1,l);SendMessageW(mini,WM_CANCELMODE,0,0);SendMessageW(mini,WM_LBUTTONUP,0,l);
+     if EVENTS.with(|q|q.borrow().contains(&Request::Main)){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{click(mini,284,24);smoke_phase=3;}
+    },
     3 if main_visible(main)&&IsWindowVisible(mini)==0=>{let r=rect(main);toggle_panel(panel,r.left+100,r.bottom,r.bottom);smoke_phase=4;},
     4 if IsWindowVisible(panel)!=0=>{click(panel,100,244);smoke_phase=5;},
     5 if IsWindowVisible(mini)!=0&&IsWindowVisible(main)==0=>{let r=rect(mini);toggle_panel(panel,r.left+100,r.bottom,r.bottom);smoke_phase=6;},
@@ -249,7 +257,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
   if smoke_phase!=reported_phase{reported_phase=smoke_phase;let _=mcp_tunnel_deck::config::atomic_write(&root.join("native-shell-smoke-phase.txt"),smoke_phase.to_string().as_bytes());}
   std::thread::sleep(Duration::from_millis(20));
  }
- drop(tray);DestroyWindow(panel);DestroyWindow(mini);Ok(())
+ drop(tray);Ok(())
  }
 }
 #[cfg(test)]mod tests{use super::*;
