@@ -4,6 +4,10 @@
   <p><strong>Единый центр управления локальной MCP-инфраструктурой</strong></p>
   <p><a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest"><img src="assets/download.svg" alt="Скачать Windows x64 Portable" width="228" height="42"></a></p>
   <p><a href="README.md">English</a> · <a href="CHANGELOG.md">Изменения</a></p>
+  <table>
+    <tr><th>Windows 10 / 11</th><th>macOS</th><th>Ubuntu</th></tr>
+    <tr><td>✅ x64 Portable</td><td>🕒 В планах</td><td>🕒 В планах</td></tr>
+  </table>
 </div>
 
 ---

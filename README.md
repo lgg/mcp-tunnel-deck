@@ -11,7 +11,10 @@
     <a href="CHANGELOG.md">Changelog</a> ·
     <a href="README.ru.md">Русский</a>
   </p>
-  <p><code>Windows 10 / 11</code> · <code>x64 Portable</code> · <code>Rust</code> · <code>EN / RU</code></p>
+  <table>
+    <tr><th>Windows 10 / 11</th><th>macOS</th><th>Ubuntu</th></tr>
+    <tr><td>✅ x64 Portable</td><td>🕒 Planned</td><td>🕒 Planned</td></tr>
+  </table>
 </div>
 
 ---
