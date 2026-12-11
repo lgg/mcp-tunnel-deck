@@ -2,7 +2,8 @@
   <img src="assets/logo.svg" alt="Логотип TunnelDeck" width="144" height="144">
   <h1>TunnelDeck</h1>
   <p><strong>Единый центр управления локальной MCP-инфраструктурой</strong></p>
-  <p><a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest">Скачать Windows x64 Portable</a> · <a href="README.md">English</a> · <a href="CHANGELOG.md">Изменения</a></p>
+  <p><a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest"><img src="assets/download.svg" alt="Скачать Windows x64 Portable" width="228" height="42"></a></p>
+  <p><a href="README.md">English</a> · <a href="CHANGELOG.md">Изменения</a></p>
 </div>
 
 ---

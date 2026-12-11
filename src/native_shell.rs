@@ -110,7 +110,7 @@ unsafe fn paint(hwnd:HWND,kind:isize){
  let (width,height)=if kind==MINI{(MINI_W,MINI_H)}else{(PANEL_W,PANEL_H)};
  let buffer=CreateCompatibleDC(paint_dc);let bitmap=if buffer.is_null(){null_mut()}else{CreateCompatibleBitmap(paint_dc,px(width,d),px(height,d))};let old=if bitmap.is_null(){null_mut()}else{SelectObject(buffer,bitmap)};
  let dc=if bitmap.is_null()||old.is_null(){paint_dc}else{buffer};
- let bg=gray(if m.dark{0}else{250});let fg=gray(if m.dark{235}else{25});let muted=gray(if m.dark{165}else{90});let border=gray(if m.dark{53}else{205});
+ let bg=gray(if m.dark{18}else{250});let fg=gray(if m.dark{235}else{25});let muted=gray(if m.dark{165}else{90});let border=gray(if m.dark{53}else{205});
  fill(dc,[0,0,width,height],d,border);fill(dc,[1,1,width-1,height-1],d,bg);
  let mut mouse:POINT=std::mem::zeroed();GetCursorPos(&mut mouse);let r=rect(hwnd);let cursor=(logical(mouse.x-r.left,d),logical(mouse.y-r.top,d));
  let focused=KEY_FOCUS.with(|a|a.get()).filter(|(k,_)|*k==kind).and_then(|(_,i)|buttons(kind).get(i).map(|(r,_)|*r));
@@ -268,7 +268,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
   }
   if smoke_phase!=reported_phase{reported_phase=smoke_phase;let _=mcp_tunnel_deck::config::atomic_write(&root.join("native-shell-smoke-phase.txt"),smoke_phase.to_string().as_bytes());}
   // Wake immediately for native messages, and poll controller commands at a bounded interval.
-  MsgWaitForMultipleObjectsEx(0,null(),50,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+  if MsgWaitForMultipleObjectsEx(0,null(),50,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==u32::MAX{std::thread::sleep(Duration::from_millis(50));}
  }
  drop(tray);Ok(())
  }

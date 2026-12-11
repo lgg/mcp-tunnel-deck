@@ -122,7 +122,7 @@ fn system_locale()->String{platform::system_locale()}
 fn language_label(code:&str,catalog:&Catalog)->String{match code{"system"=>format!("{} ({})",catalog.get("system_language"),system_locale()),"en"=>"English".into(),"ru"=>"Русский".into(),other=>other.to_owned()}}
 impl Drop for Deck{fn drop(&mut self){self.exit.store(true,Ordering::Release);#[cfg(windows)]if let Some(shell)=&self.shell{let _=shell.send(native_shell::Request::Shutdown);}}}
 impl eframe::App for Deck {
-    fn clear_color(&self,_:&egui::Visuals)->[f32;4]{if self.config.dark{[0.,0.,0.,1.]}else{[0.98,0.98,0.98,1.]}}
+    fn clear_color(&self,_:&egui::Visuals)->[f32;4]{if self.config.dark{[0.07,0.07,0.07,1.]}else{[0.98,0.98,0.98,1.]}}
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         let snapshot=self.controller.snapshot.lock().map(|s|s.clone()).unwrap_or_default();
         if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.json_drafts.clear();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");let locale=if c.locale=="system"{system_locale()}else{c.locale.clone()};match Catalog::load_portable(&locale,&self.portable,&self.root){Ok(catalog)=>{self.catalog=catalog;self.applied_locale=locale;self.message.clear();},Err(e)=>self.message=e.to_string()}}}
@@ -144,8 +144,9 @@ impl eframe::App for Deck {
         let draft_dirty=self.json_drafts.iter().any(ui_draft::ProfileDraft::invalid)||snapshot.saved_config.as_ref().is_some_and(|saved|{
             let mut draft=self.config.clone();match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input){Ok(ips)=>draft.ip.allowed=ips,Err(_)=>return true};serde_json::to_value(&draft).ok()!=serde_json::to_value(saved).ok()
         });
+        let session_dirty=self.checkpoint!=self.saved_checkpoint||self.runner_settings!=self.saved_runner_settings||self.runner_args_draft.invalid();
         let mut discard_draft=false;
-        egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::BLACK}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::symmetric(20,10)).stroke(egui::Stroke::new(1.,if self.config.dark{egui::Color32::from_gray(32)}else{egui::Color32::from_gray(218)}))).show(ctx,|ui|{
+        egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::from_gray(18)}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::symmetric(20,10)).stroke(egui::Stroke::new(1.,if self.config.dark{egui::Color32::from_gray(32)}else{egui::Color32::from_gray(218)}))).show(ctx,|ui|{
             ui.add_space(5.);
             ui.horizontal(|ui|{
                 ui.label(egui::RichText::new("TunnelDeck").size(21.).strong());
@@ -155,13 +156,13 @@ impl eframe::App for Deck {
                 });
             });ui.add_space(5.);
         });
-        egui::SidePanel::left("nav").resizable(false).exact_width(178.).frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::BLACK}else{egui::Color32::from_gray(246)}).inner_margin(egui::Margin::same(12))).show(ctx,|ui|{
+        egui::SidePanel::left("nav").resizable(false).exact_width(178.).frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::from_gray(18)}else{egui::Color32::from_gray(246)}).inner_margin(egui::Margin::same(12))).show(ctx,|ui|{
             ui.add_space(12.);
             for (p,key) in [(Page::Overview,"overview"),(Page::Profiles,"profiles"),(Page::Discovery,"discovery"),(Page::Recommended,"recommended"),(Page::Sessions,"sessions"),(Page::Relay,"relay"),(Page::Diagnostics,"diagnostics"),(Page::Settings,"settings"),(Page::Updates,"updates")] {
                 let selected=self.page==p;if ui_design::navigation(ui,catalog.get(key),selected).clicked(){self.page=p;}
             }
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::BLACK}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::same(22))).show(ctx,|ui|{
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::from_gray(18)}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::same(22))).show(ctx,|ui|{
             egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
                 ui.set_width(ui.available_width().min(920.).max(80.));
                 match self.page{
@@ -362,11 +363,13 @@ impl eframe::App for Deck {
                         else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.saved_checkpoint=self.checkpoint.clone();self.runner_settings=match runner::Settings::load(&self.root,&self.session_id){Ok(v)=>v,Err(e)=>{self.message=e.to_string();Default::default()}};self.saved_runner_settings=self.runner_settings.clone();self.runner_args_draft=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();},Err(e)=>self.message=e.to_string()}}
                         ui.small(format!("ID: {}",self.session_id));
                         let cp=&mut self.checkpoint;
+                        let checkpoint_before=cp.clone();
                         field(ui,catalog.get("session_project"),&mut cp.project);
                         field(ui,catalog.get("session_branch"),&mut cp.branch);
                         field(ui,catalog.get("session_commit"),&mut cp.commit);
                         for (key,value) in [("session_goal",&mut cp.goal),("session_constraints",&mut cp.constraints),("session_completed_steps",&mut cp.completed),("session_remaining",&mut cp.remaining),("session_verification",&mut cp.verification),("session_next",&mut cp.next_action)]{ui.label(catalog.get(key));let width=ui.available_width().min(680.).max(40.);ui.add(egui::TextEdit::multiline(value).desired_width(width).desired_rows(3));}
                         egui::ComboBox::from_id_salt("session_status").selected_text(catalog.get(cp.outcome.key())).show_ui(ui,|ui|{for outcome in checkpoint::Outcome::ALL{ui.selectable_value(&mut cp.outcome,outcome,catalog.get(outcome.key()));}});
+                        if *cp!=checkpoint_before{self.runner_confirm=false;self.summary_preview=None;}
                         ui.label(format!("{}: {:?}",catalog.get("session_decision"),cp.decision()));
                         ui.horizontal_wrapped(|ui|{
                             if ui.add_enabled(snapshot.runner_active.as_deref()!=Some(self.session_id.as_str()),egui::Button::new(catalog.get("save"))).clicked(){self.message=match store.save(&self.session_id,cp){Ok(())=>{self.saved_checkpoint=cp.clone();self.session_list=store.list().unwrap_or_default();catalog.get("session_saved").into()},Err(e)=>e.to_string()};}
@@ -494,12 +497,13 @@ impl eframe::App for Deck {
                             if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_version"))).clicked(){let _=self.controller.tx.send(Action::CheckClientVersion);}
                             if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_updates"))).clicked(){let _=self.controller.tx.send(Action::CheckClient);}
                         });
-                        if let Some(release)=&snapshot.updates.latest_client{ui.label(&release.tag_name);if ui.add_enabled(!snapshot.updates.busy&&self.config.tunnel_client.mode==tunnel::ClientMode::Managed,egui::Button::new(catalog.get("install_client"))).clicked(){let _=self.controller.tx.send(Action::InstallClient);}}
+                        if let Some(release)=&snapshot.updates.latest_client{ui.label(&release.tag_name);if ui.add_enabled(!draft_dirty&&!snapshot.updates.busy&&self.config.tunnel_client.mode==tunnel::ClientMode::Managed,egui::Button::new(catalog.get("install_client"))).clicked(){let _=self.controller.tx.send(Action::InstallClient);}}
                         ui.separator();ui.heading("TunnelDeck");ui.small(catalog.get("private_token_hint"));
                         if ui.add_enabled(!snapshot.updates.busy,egui::Button::new(catalog.get("check_updates"))).clicked(){let _=self.controller.tx.send(Action::CheckApp);}
                         if let Some(release)=&snapshot.updates.latest_app{ui.label(&release.tag_name);if let Some(body)=&release.body{ui.collapsing(catalog.get("release_notes"),|ui|{ui.label(body.chars().take(4000).collect::<String>());});}if ui.add_enabled(!snapshot.updates.busy&&mcp_tunnel_deck::updates::parse_tag(&release.tag_name).ok().zip(semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()).is_some_and(|(new,current)|new>current),egui::Button::new(catalog.get("stage_update"))).clicked(){let _=self.controller.tx.send(Action::StageApp);}}
                         if draft_dirty{ui.small(catalog.get("update_save_first"));if ui.button(catalog.get("discard_draft")).clicked(){discard_draft=true;}}
-                        if snapshot.updates.staged{ui.strong(format!("{} {}",catalog.get("staged_version"),snapshot.updates.staged_version));ui.small(catalog.get("update_restart_hint"));if ui.add_enabled(!draft_dirty&&!snapshot.startup_pending&&!snapshot.updates.busy&&!snapshot.relay.desired&&!snapshot.relay.alive&&snapshot.runner_active.is_none()&&!snapshot.docker_probe_busy&&!snapshot.handoff_busy&&!snapshot.doctor_busy,egui::Button::new(catalog.get("apply_update"))).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}}
+                        if session_dirty{ui.small(catalog.get("session_unsaved"));if ui.button(catalog.get("sessions")).clicked(){self.page=Page::Sessions;}}
+                        if snapshot.updates.staged{ui.strong(format!("{} {}",catalog.get("staged_version"),snapshot.updates.staged_version));ui.small(catalog.get("update_restart_hint"));if ui.add_enabled(!draft_dirty&&!session_dirty&&!snapshot.startup_pending&&!snapshot.updates.busy&&!snapshot.relay.desired&&!snapshot.relay.alive&&snapshot.runner_active.is_none()&&!snapshot.docker_probe_busy&&!snapshot.handoff_busy&&!snapshot.doctor_busy,egui::Button::new(catalog.get("apply_update"))).clicked(){let _=self.controller.tx.send(Action::ApplyStaged);}}
                         if self.post_update.is_none()&&(snapshot.startup_pending||replace_app::interrupted(&self.root)){ui.label(catalog.get("update_interrupted"));if ui.button(catalog.get("update_discard")).clicked(){let _=self.controller.tx.send(Action::DiscardUpdateIntent);}}
                         if snapshot.updates.busy{ui.spinner();}ui.label(&snapshot.updates.message);
                     }

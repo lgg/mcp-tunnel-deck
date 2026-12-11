@@ -4,8 +4,10 @@
   <p><strong>One desktop for your local MCP infrastructure</strong></p>
   <p>Manage MCP servers, tunnels, health checks and development sessions from a portable Windows application.</p>
   <p>
-    <a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest"><strong>Download Windows x64</strong></a> ·
-    <a href="docs/windows-acceptance.md">Getting started</a> ·
+    <a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest"><img src="assets/download.svg" alt="Download Windows x64 Portable" width="228" height="42"></a>
+  </p>
+  <p>
+    <a href="#getting-started">Getting started</a> ·
     <a href="CHANGELOG.md">Changelog</a> ·
     <a href="README.ru.md">Русский</a>
   </p>
