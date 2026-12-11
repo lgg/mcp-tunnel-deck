@@ -185,8 +185,10 @@ pub async fn run_controlled(root:PathBuf,id:String,settings:Settings,policy:IpPo
    _=watch_ip(&policy),if policy.enabled&&policy.stop_on_mismatch=>(None,false),
    _=watch_heartbeat(&heartbeat_path,&id,&nonce,settings.heartbeat_seconds),if settings.heartbeat_seconds>0=>(None,true),
   };
-  let success=match exit{Some(Ok(Ok(s)))=>s.success(),_=>{let _=child.start_kill();let _=tokio::time::timeout(Duration::from_secs(5),child.wait_root()).await;current.status=if heartbeat_stale{"stale_heartbeat"}else{"uncertain"}.into();current.at=crate::relay::now();save(&root,&current)?;return Ok(current);}};
-  // Terminate any descendants before accepting the primary child's final report.
+  let success=match exit{Some(Ok(Ok(s)))=>s.success(),_=>{let _=child.terminate();let _=tokio::time::timeout(Duration::from_secs(5),child.wait_root()).await;current.status=if heartbeat_stale{"stale_heartbeat"}else{"uncertain"}.into();current.at=crate::relay::now();save(&root,&current)?;return Ok(current);}};
+  // A root exit is not proof that descendants have stopped. If termination
+  // cannot be confirmed, the attempt must remain uncertain and cannot retry.
+  #[cfg(windows)]if child.terminate().is_err(){current.status="uncertain".into();current.at=crate::relay::now();save(&root,&current)?;return Ok(current);}
   drop(child);
   let report=std::fs::metadata(&result_path).ok().filter(|m|crate::sessions::plain_file(&result_path)&&m.len()<=4096).and_then(|_|std::fs::read(&result_path).ok()).and_then(|bytes|serde_json::from_slice::<ResultReport>(&bytes).ok());
   let (status,retry)=disposition(report,&id,&nonce,success);current.status=status.into();current.at=crate::relay::now();save(&root,&current)?;

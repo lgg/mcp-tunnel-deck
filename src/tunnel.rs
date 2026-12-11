@@ -161,7 +161,7 @@ async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Dura
         if bytes.len()>limit{bail!("Diagnostic output exceeds size limit");}Ok(bytes)
     }
     tokio::time::timeout(timeout,async{
-        let (stdout,stderr,status)=tokio::try_join!(read_cap(out,limit),read_cap(err,limit),async{Ok::<_,anyhow::Error>(child.wait_root().await?)})?;
+        let (stdout,stderr,status)=tokio::try_join!(read_cap(out,limit),read_cap(err,limit),async{let status=child.wait_root().await?;#[cfg(windows)]child.terminate()?;Ok::<_,anyhow::Error>(status)})?;
         Ok(std::process::Output{status,stdout,stderr})
     }).await?
 }

@@ -26,7 +26,7 @@ impl Supervisor{
     }
     async fn kill_owned(&mut self){
         if let Some(mut child)=self.child.take(){
-            let _=child.start_kill();let _=tokio::time::timeout(Duration::from_secs(5),child.wait_root()).await;
+            let _=child.terminate();let _=tokio::time::timeout(Duration::from_secs(5),child.wait_root()).await;
         }
         self.started=None;self.unhealthy_since=None;
     }
@@ -38,9 +38,11 @@ impl Supervisor{
         if let Some(child)=self.child.as_mut(){
             match child.try_wait_root(){
                 Ok(Some(status))=>{
+                    // Preserve the stable-runtime reset before cleanup clears the start time.
+                    let stable=self.started.is_some_and(|t|t.elapsed()>=Duration::from_secs(60));
                     // The root has exited; terminate any surviving owned descendants before retry.
                     self.kill_owned().await;
-                    if self.started.take().map(|t|t.elapsed()>=Duration::from_secs(60)).unwrap_or(false){self.failures=0;}
+                    if stable{self.failures=0;}
                     let hint=self.hint.lock().ok().and_then(|h|*h);
                     self.detail=format!("Process exited: {status}{}",hint.map(|h|format!(" · {h}")).unwrap_or_default());
                     self.unhealthy_since=None;if hint.is_some_and(permanent_hint){self.desired=false;self.state=State::Failed;}else if status.success()&&!self.profile.restart{self.desired=false;self.state=State::Stopped;}else{self.schedule_retry();}

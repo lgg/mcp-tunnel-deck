@@ -3,9 +3,10 @@
 //! Explicit termination is required even if the primary child has already exited.
 use process_wrap::tokio::{TokioChildWrapper,TokioCommandWrap};
 use std::{io::Result,ops::{Deref,DerefMut},process::ExitStatus};
-pub(crate) struct OwnedChild(Box<dyn TokioChildWrapper>);
+pub(crate) struct OwnedChild(Box<dyn TokioChildWrapper>,bool);
 impl OwnedChild{
-    pub(crate) fn spawn(command:&mut TokioCommandWrap)->Result<Self>{command.spawn().map(Self)}
+    pub(crate) fn spawn(command:&mut TokioCommandWrap)->Result<Self>{command.spawn().map(|child|Self(child,false))}
+    pub(crate) fn terminate(&mut self)->Result<()>{if !self.1{self.0.start_kill()?;self.1=true;}Ok(())}
     /// Supervisor observes the root process, not the lifetime of its descendants.
     pub(crate) fn try_wait_root(&mut self)->Result<Option<ExitStatus>>{self.0.inner_mut().try_wait()}
     pub(crate) async fn wait_root(&mut self)->Result<ExitStatus>{self.0.inner_mut().wait().await}
@@ -21,7 +22,7 @@ impl Drop for OwnedChild{
     fn drop(&mut self){
         // Terminate only this command's job/process group, never enumerate or
         // kill by name/PID. Do not rely solely on a library handle's Drop.
-        let _=self.0.start_kill();
+        let _=self.terminate();
     }
 }
 /// Construct a suspended, job-owned Windows process (or an owned Unix group).

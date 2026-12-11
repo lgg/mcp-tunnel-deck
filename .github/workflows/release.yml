@@ -1,4 +1,5 @@
 name: Windows x64 Portable release
+# Revalidate the corrected process lifetime implementation and exact artifact.
 
 on:
   workflow_dispatch:

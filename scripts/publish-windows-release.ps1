@@ -1,5 +1,6 @@
 # Windows-only publication; no build or test command. Recover by rerunning only this failed job.
 $ErrorActionPreference = 'Stop'
+$env:GIT_TERMINAL_PROMPT='0'
 if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck' -or $env:GITHUB_REF_NAME -notmatch '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Invalid release context' }
 $branch=$env:GITHUB_REF_NAME
 $tag=$Matches[1]
@@ -8,7 +9,7 @@ $api="$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY"
 $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
 function Api([string]$Method,[string]$Uri,$Body=$null) {
   $params=@{UseBasicParsing=$true;Method=$Method;Uri=$Uri;Headers=$headers}
-  if ($null -ne $Body) { $params.ContentType='application/json';$params.Body=($Body | ConvertTo-Json -Depth 10 -Compress) }
+  if ($null -ne $Body) { $params.ContentType='application/json';$params.Body=[Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 10 -Compress)) }
   Invoke-RestMethod @params
 }
 function RunGit([string[]]$Arguments) {
@@ -65,33 +66,35 @@ try { $release=Api GET "$api/releases/tags/$tag" } catch {
   if (!$_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
 }
 if (!$release) {
-  $found=@(Api GET "$api/releases?per_page=100" | Where-Object { $_.tag_name -eq $tag })
+  $allReleases=Api GET "$api/releases?per_page=100"
+  $found=@($allReleases | Where-Object { $_.tag_name -eq $tag })
   if ($found.Count -gt 1) { throw 'Ambiguous release tag' }
   if ($found.Count -eq 1) { $release=$found[0] }
 }
 if (!$release) {
-  $notes=(Get-Content CHANGELOG.md -Raw) -split '(?m)^## ',3
+  $notes=(Get-Content CHANGELOG.md -Raw -Encoding UTF8) -split '(?m)^## ',3
   $body=if ($notes.Count -gt 1) { ($notes[1] -replace '^[^\r\n]*\r?\n','').Trim() } else { 'Windows portable release.' }
   $body+=[Environment]::NewLine+[Environment]::NewLine+'Verified on the dedicated Windows runner. Physical/live acceptance: #26.'
   $release=Api POST "$api/releases" @{tag_name=$tag;target_commitish=$merged;name="TunnelDeck $tag - Windows x64 Portable";body=$body;draft=$true;prerelease=$false}
 }
 if ($release.tag_name -ne $tag -or $release.prerelease) { throw 'Release identity mismatch' }
 if ($release.draft -and $release.target_commitish -ne $merged) { throw 'Existing draft belongs to another commit' }
-if (!$release.draft) {
-  $tagSha=GitValue @('ls-remote','origin',"refs/tags/$tag")
-  if (!$tagSha -or ($tagSha -split '\s+')[0] -ne $merged) { throw 'Existing stable tag is not the verified merge' }
-}
+$tagSha=GitValue @('ls-remote','origin',"refs/tags/$tag")
+if ($tagSha -and ($tagSha -split '\s+')[0] -ne $merged) { throw 'Existing tag is not the verified merge' }
+if (!$release.draft -and !$tagSha) { throw 'Published release tag missing' }
 foreach ($file in @($zip,$sum)) {
   $name=[IO.Path]::GetFileName($file)
   $digest=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
-  $assets=@(Api GET "$api/releases/$($release.id)/assets?per_page=100" | Where-Object {$_.name -eq $name})
+  $allAssets=Api GET "$api/releases/$($release.id)/assets?per_page=100"
+  $assets=@($allAssets | Where-Object {$_.name -eq $name})
   if ($assets.Count -eq 0 -and $release.draft) {
     $upload=$release.upload_url -replace '\{\?name,label\}$',''
     if (([Uri]$upload).Scheme -ne 'https' -or ([Uri]$upload).Host -ne 'uploads.github.com') { throw 'Unexpected upload origin' }
     $assetResult=Invoke-RestMethod -UseBasicParsing -Headers $headers -Method Post -Uri ($upload+'?name='+[Uri]::EscapeDataString($name)) -ContentType 'application/octet-stream' -InFile $file
     # Query the persisted asset metadata; the upload response may precede the digest.
     for ($i=0;$i -lt 10;$i++) {
-      $assets=@(Api GET "$api/releases/$($release.id)/assets?per_page=100" | Where-Object {$_.name -eq $name})
+      $allAssets=Api GET "$api/releases/$($release.id)/assets?per_page=100"
+  $assets=@($allAssets | Where-Object {$_.name -eq $name})
       if ($assets.Count -eq 1 -and $assets[0].digest) { break }
       Start-Sleep -Seconds 2
     }
