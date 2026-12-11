@@ -190,7 +190,8 @@ impl eframe::App for Deck {
                                         if pending{ui.spinner();}
                                         if let Some(record)=key.as_ref().and_then(|k|snapshot.mcp_records.get(k)){show_mcp_record(ui,catalog,record,&self.config.mcp_checks);}
                                     }
-                                    if let Some(ready)=entry.tunnel_ready{ui.label(catalog.get(if ready{"provider_ready"}else{"unreachable"}));}
+                                    if let Some(ready)=entry.tunnel_ready{ui.label(format!("{}: {}",catalog.get("provider_ready"),catalog.get(if ready{"reachable"}else{"unreachable"})));}
+                                    if let Some(t)=snapshot.saved_config.as_ref().and_then(|c|c.profiles.iter().find(|p|p.id==entry.id)).and_then(|p|p.tunnel.as_ref()){if !t.provider.is_default(){show_remote_check(ui,catalog,&snapshot,&self.controller.tx,t);}else{ui.small(catalog.get("remote_openai_unavailable"));}}
                                 });
                                 if entry.mode!=LaunchMode::Observe{ui.horizontal_wrapped(|ui|{
                                     if ui.button(catalog.get(if entry.desired{"stop"}else{"start"})).clicked(){let _=self.controller.tx.send(if entry.desired{Action::Stop(entry.id.clone())}else{Action::Start(entry.id.clone())});}
@@ -233,7 +234,7 @@ impl eframe::App for Deck {
                                     if p.origin==Origin::Lan {
                                         ui.small(catalog.get("lan_origin_hint"));
                                         committed|=ui.checkbox(&mut p.lan_authorized,catalog.get("lan_origin_ack")).changed();
-                                        if p.tunnel.as_ref().is_some_and(|t|t.provider.is_default()){ui.small(catalog.get("lan_openai_unavailable"));}
+                                        if p.tunnel.as_ref().is_some_and(|t|t.provider.is_default()){ui.small(catalog.get("lan_openai_guarded"));}
                                     }
                                     if !p.endpoint.is_empty(){if let Err(e)=p.endpoint_url(){ui.small(e.to_string());}}
                                     if committed&&draft.commit_endpoint(p)&&self.config.mcp_checks.enabled{let _=self.controller.tx.send(Action::TestMcp(p.clone(),false));}
@@ -263,6 +264,33 @@ impl eframe::App for Deck {
                                             for consumer in Consumer::ALL{ui.horizontal_wrapped(|ui|{ui.strong(consumer.label());ui.hyperlink_to(catalog.get("official_install"),consumer.docs());});ui.small(catalog.get(consumer.guidance()));}
                                             ui.small(catalog.get("web_grok_unverified"));
                                         });
+                                        if p.origin==Origin::Lan {
+                                            ui.small(catalog.get("lan_relay_hint"));
+                                            if ui.checkbox(&mut t.lan_forward_auth,catalog.get("lan_forward_auth")).changed(){t.external_route_ack=false;}
+                                            if !t.provider.is_default()&&p.mode==LaunchMode::Direct {
+                                                let mut port=t.lan_forward_port.unwrap_or(10080);
+                                                ui.label(catalog.get("lan_relay_port"));
+                                                if ui.add(egui::DragValue::new(&mut port).range(1024..=65535)).changed()||t.lan_forward_port.is_none(){t.lan_forward_port=Some(port);t.external_route_ack=false;}
+                                                ui.horizontal_wrapped(|ui|{
+                                                    if ui.button(catalog.get("lan_generate_route")).clicked(){
+                                                        let id=format!("lan-route-{}",uuid::Uuid::new_v4().simple());
+                                                        let token=mcp_tunnel_deck::lan_forwarder::new_capability();
+                                                        match DpapiVault::new(self.root.join("secrets")).put(&id,token.as_bytes()){Ok(())=>{t.lan_forward_secret=id;t.external_route_ack=false;self.message=catalog.get("secret_saved").into();},Err(e)=>self.message=e.to_string()}
+                                                    }
+                                                    if ui.add_enabled(!t.lan_forward_secret.is_empty(),egui::Button::new(catalog.get("lan_copy_route"))).clicked(){
+                                                        let result=DpapiVault::new(self.root.join("secrets")).get(&t.lan_forward_secret).and_then(|token|mcp_tunnel_deck::lan_forwarder::route_url(port,std::str::from_utf8(&token)?));
+                                                        match result{Ok(url)=>ctx.copy_text(url),Err(e)=>self.message=e.to_string()}
+                                                    }
+                                                });
+                                                ui.small(catalog.get("lan_external_mapping"));
+                                            }
+                                        }
+                                        if !t.provider.is_default(){
+                                            field(ui,catalog.get("remote_url"),&mut t.remote_url);
+                                            field(ui,catalog.get("remote_probe_secret"),&mut t.remote_probe_secret);
+                                            if !t.remote_url.is_empty(){if let Err(e)=mcp_tunnel_deck::discovery::validate_remote(&t.remote_url){ui.small(e.to_string());}}
+                                            show_remote_check(ui,catalog,&snapshot,&self.controller.tx,t);
+                                        }else{ui.small(catalog.get("remote_openai_unavailable"));}
                                         ui.label(catalog.get("health_port"));if ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535)).changed(){t.external_route_ack=false;}
                                         if t.provider==Kind::OpenAi||t.provider==Kind::Ngrok{
                                             let mut file=t.profile_file.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
@@ -666,9 +694,20 @@ fn show_web_confirmations(ui:&mut egui::Ui,catalog:&Catalog,snapshot:&mcp_tunnel
         });
     });}
 }
+fn show_remote_check(ui:&mut egui::Ui,catalog:&Catalog,snapshot:&mcp_tunnel_deck::controller::Snapshot,tx:&tokio::sync::mpsc::UnboundedSender<Action>,t:&tunnel::Binding){
+    let key=(t.remote_url.clone(),t.remote_probe_secret.clone());
+    let valid=mcp_tunnel_deck::discovery::validate_remote(&key.0).is_ok();
+    ui.horizontal_wrapped(|ui|{
+        if ui.add_enabled(valid&&snapshot.remote_pending.is_none(),egui::Button::new(catalog.get("remote_test"))).clicked(){let _=tx.send(Action::TestRemote(key.0.clone(),key.1.clone()));}
+        if snapshot.remote_pending.as_ref()==Some(&key){ui.spinner();}
+        if let Some((checked,status,at))=&snapshot.remote_record{if checked==&key{let date:chrono::DateTime<chrono::Local>=(*at).into();ui.small(format!("{} · {}",catalog.get(status.key()),date.format("%Y-%m-%d %H:%M")));}}
+    });
+    ui.small(catalog.get("remote_test_hint"));
+}
 fn show_mcp_record(ui:&mut egui::Ui,catalog:&Catalog,record:&mcp_tunnel_deck::mcp_health::Record,policy:&mcp_tunnel_deck::mcp_health::Policy){
     let checked:chrono::DateTime<chrono::Local>=record.checked_at().into();
     ui.small(format!("{} · {} {}",catalog.get(record.status.key()),catalog.get("checks_last"),checked.format("%Y-%m-%d %H:%M")));
+    if let Some(at)=record.last_success{let date:chrono::DateTime<chrono::Local>=at.into();ui.small(format!("{} {}",catalog.get("checks_last_success"),date.format("%Y-%m-%d %H:%M")));}
     if !record.fresh(policy.stale_after()){ui.small(catalog.get("checks_stale"));}
     if !policy.enabled{ui.small(catalog.get("checks_manual_only"));}
 }

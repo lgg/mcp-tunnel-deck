@@ -18,7 +18,7 @@ struct RelayState{
     target:reqwest::Url,http:reqwest::Client,route:String,host:String,forward_auth:bool,
     activation:Arc<Mutex<Option<CancellationToken>>>,limit:Arc<Semaphore>,
 }
-pub struct Forwarder{url:String,activation:Arc<Mutex<Option<CancellationToken>>>,task:JoinHandle<()>}
+pub struct Forwarder{url:String,activation:Arc<Mutex<Option<CancellationToken>>>,task:Option<JoinHandle<()>>}
 impl Forwarder{
     pub async fn start(p:&Profile,vault:&dyn SecretProvider)->Result<Self>{
         if p.origin!=Origin::Lan{bail!("LAN relay requires explicit LAN origin");}
@@ -42,8 +42,9 @@ impl Forwarder{
         let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(300)).build()?;
         let state=RelayState{target,http,route,host,forward_auth,activation:activation.clone(),limit:Arc::new(Semaphore::new(8))};
         let task=tokio::spawn(async move{let _=axum::serve(listener,Router::new().fallback(relay).with_state(state)).await;});
-        Ok(Self{url,activation,task})
+        Ok(Self{url,activation,task:Some(task)})
     }
+    pub async fn close(mut self){self.set_enabled(false);if let Some(task)=self.task.take(){task.abort();let _=task.await;}}
     pub fn url(&self)->&str{&self.url}
     pub fn set_enabled(&self,enabled:bool){
         if let Ok(mut active)=self.activation.lock(){
@@ -52,10 +53,10 @@ impl Forwarder{
         }
     }
 }
-impl Drop for Forwarder{fn drop(&mut self){self.set_enabled(false);self.task.abort();}}
+impl Drop for Forwarder{fn drop(&mut self){self.set_enabled(false);if let Some(task)=self.task.take(){task.abort();}}}
 fn answer(status:StatusCode,message:&'static str)->Response{(status,message).into_response()}
 fn copy_headers(from:&HeaderMap,to:&mut HeaderMap,names:&[&str]){
-    for &name in names{if let Ok(name)=header::HeaderName::from_bytes(name.as_bytes()){for value in from.get_all(&name){to.append(name.clone(),value.clone());}}}
+    for &name in names{if let Ok(name)=header::HeaderName::from_bytes(name.as_bytes()){for value in from.get_all(&name).iter(){to.append(name.clone(),value.clone());}}}
 }
 async fn relay(State(state):State<RelayState>,request:Request)->Response{
     if request.uri().path()!=state.route||request.uri().query().is_some()||request.headers().get(header::HOST).and_then(|v|v.to_str().ok())!=Some(state.host.as_str()){

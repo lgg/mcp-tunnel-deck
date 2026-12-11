@@ -67,11 +67,14 @@ async fn connect(input:&str,metadata:bool,token:Option<&str>)->Result<ServerInfo
     connect_url(origin,metadata,token).await
 }
 async fn connect_url(origin:reqwest::Url,metadata:bool,token:Option<&str>)->Result<ServerInfo>{
+    let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
+    connect_client(origin,metadata,token,http).await
+}
+async fn connect_client(origin:reqwest::Url,metadata:bool,token:Option<&str>,http:reqwest::Client)->Result<ServerInfo>{
     if token.is_some_and(|t|t.is_empty()||t.len()>4096||!t.bytes().all(|b|b.is_ascii_graphic())){bail!("Invalid MCP bearer token");}
     let input=origin.as_str().to_owned();
     let kind=if origin.path().trim_end_matches('/').ends_with("/sse"){TransportKind::Sse}else{TransportKind::Http};
     tokio::time::timeout(Duration::from_secs(if metadata{8}else{3}),async{
-        let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
         let info=ClientInfo{protocol_version:Default::default(),capabilities:ClientCapabilities::default(),client_info:Implementation::from_build_env()};
         let client=match kind{
             TransportKind::Http=>{
@@ -111,6 +114,9 @@ pub async fn diagnose(input:&str)->ProbeStatus{
 }
 async fn diagnose_url(url:reqwest::Url)->ProbeStatus{
  let Ok(client)=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build()else{return ProbeStatus::Unknown;};
+ diagnose_client(url,client).await
+}
+async fn diagnose_client(url:reqwest::Url,client:reqwest::Client)->ProbeStatus{
  let sse=url.path().trim_end_matches('/').ends_with("/sse");
  // HEAD cannot establish a transport. SSE GET and HTTP POST with an invalid JSON-RPC
  // request (no initialize/tool call) give conservative HTTP-level evidence.
@@ -121,6 +127,45 @@ async fn diagnose_url(url:reqwest::Url)->ProbeStatus{
   Err(e) if e.is_connect()=>ProbeStatus::Unreachable,
   Err(_)=>ProbeStatus::Unknown
  }
+}
+/// Remote diagnostics are explicit, HTTPS-only, independent of local discovery.
+pub fn validate_remote(input:&str)->Result<reqwest::Url>{
+    let u=reqwest::Url::parse(input).map_err(|_|anyhow::anyhow!("Invalid remote HTTPS MCP URL"))?;
+    if u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.query().is_some()||u.fragment().is_some()||u.port_or_known_default()!=Some(443)||u.path()=="/"{bail!("Enter a public HTTPS MCP URL with path, without credentials or query, on port 443");}
+    let h=u.host_str().context("Missing remote hostname")?;
+    if h.parse::<IpAddr>().is_ok()||!h.contains('.')||h.ends_with('.')||h.ends_with(".local")||h.ends_with(".localhost")||h.ends_with(".internal")||h.ends_with(".test")||h.ends_with(".invalid")||h.ends_with(".example"){bail!("Use a public HTTPS DNS hostname");}
+    Ok(u)
+}
+fn public_ip(ip:IpAddr)->bool{
+    match ip{
+        IpAddr::V4(v)=>{let [a,b,c,_]=v.octets();!(a==0||a==10||a==127||a>=224||a==100&&(64..=127).contains(&b)||a==169&&b==254||a==172&&(16..=31).contains(&b)||a==192&&(b==168||b==0&&(c==0||c==2)||b==88&&c==99)||a==198&&(b==18||b==19||b==51&&c==100)||a==203&&b==0&&c==113)},
+        IpAddr::V6(v)=>{let s=v.segments();(s[0]&0xe000)==0x2000&&s[0]!=0x2002&&!(s[0]==0x2001&&(s[1]<0x0200||s[1]==0xdb8))&&s[0]!=0x3fff},
+    }
+}
+async fn remote_client(u:&reqwest::Url)->Result<reqwest::Client>{
+    let host=u.host_str().context("Missing remote hostname")?;
+    let addresses:Vec<_>=tokio::time::timeout(Duration::from_secs(3),tokio::net::lookup_host((host,443))).await??.take(33).collect();
+    if addresses.is_empty()||addresses.len()>32||addresses.iter().any(|a|!public_ip(a.ip())){bail!("Remote DNS must resolve only to public addresses");}
+    // Pin every validated resolution for the lifetime of this diagnostic. Never use a proxy or follow redirects.
+    Ok(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(host,&addresses).timeout(Duration::from_secs(3)).build()?)
+}
+pub async fn probe_remote(input:&str,token:Option<&str>)->ProbeStatus{
+    let Ok(url)=validate_remote(input)else{return ProbeStatus::Unknown;};
+    let Ok(client)=remote_client(&url).await else{return ProbeStatus::Unknown;};
+    match connect_client(url.clone(),false,token,client.clone()).await{
+        Ok(_)=>ProbeStatus::Reachable,
+        Err(e)=>{let status=diagnose_client(url,client).await;if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status}}
+    }
+}
+#[cfg(test)]
+mod remote_boundary_tests{
+    use super::*;
+    #[test]fn only_public_https_names_and_addresses(){
+        assert!(validate_remote("https://mcp.example.com/mcp").is_ok());
+        for v in ["http://mcp.example.com/mcp","https://127.0.0.1/mcp","https://[::1]/mcp","https://x.local/mcp","https://a.example.com:8443/mcp","https://user@a.example.com/mcp","https://a.example.com/mcp?token=secret","https://a.example.com/"]{assert!(validate_remote(v).is_err(),"{v}");}
+        for v in ["127.0.0.1","10.0.0.1","192.168.1.1","169.254.169.254","100.64.0.1","198.18.0.1","192.0.2.1","::1","fc00::1","::ffff:8.8.8.8","2001:db8::1","2002::1"]{assert!(!public_ip(v.parse().unwrap()),"{v}");}
+        assert!(public_ip("8.8.8.8".parse().unwrap()));assert!(public_ip("2606:4700::1111".parse().unwrap()));
+    }
 }
 /// Versioned, typed local protocol inspection contract. No tool execution.
 pub trait McpProbeV1:Send+Sync{

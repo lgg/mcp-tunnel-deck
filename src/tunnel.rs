@@ -33,13 +33,17 @@ pub struct Binding{
  #[serde(skip_serializing_if="Option::is_none")]pub lan_forward_port:Option<u16>,
  #[serde(skip_serializing_if="String::is_empty")]pub lan_forward_secret:String,
  #[serde(skip_serializing_if="is_false")]pub lan_forward_auth:bool,
+ #[serde(skip_serializing_if="String::is_empty")]pub remote_url:String,
+ #[serde(skip_serializing_if="String::is_empty")]pub remote_probe_secret:String,
 }
 fn is_false(v:&bool)->bool{!*v}
-impl Default for Binding{fn default()->Self{Self{profile_file:None,health_port:8080,tunnel_id_secret:String::new(),api_key_secret:String::new(),provider:Default::default(),provider_name:String::new(),provider_secret:String::new(),ready_path:String::new(),external_route_ack:false,lan_forward_port:None,lan_forward_secret:String::new(),lan_forward_auth:false}}}
+impl Default for Binding{fn default()->Self{Self{profile_file:None,health_port:8080,tunnel_id_secret:String::new(),api_key_secret:String::new(),provider:Default::default(),provider_name:String::new(),provider_secret:String::new(),ready_path:String::new(),external_route_ack:false,lan_forward_port:None,lan_forward_secret:String::new(),lan_forward_auth:false,remote_url:String::new(),remote_probe_secret:String::new()}}}
 impl Binding{
     pub fn validate(&self,mode:&LaunchMode)->Result<()>{
         if self.health_port<1024{bail!("Tunnel health port must be 1024–65535");}
         if !matches!(mode,LaunchMode::Observe|LaunchMode::Direct){bail!("Tunnel supports observe or direct launch mode only");}
+        if !self.remote_url.is_empty(){if self.provider.is_default(){bail!("OpenAI private tunnels do not provide a public MCP URL");}crate::discovery::validate_remote(&self.remote_url)?;}
+        if self.remote_probe_secret.len()>100||!self.remote_probe_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Invalid remote probe secret reference");}
         self.provider.adapter().validate(self,mode)
     }
     pub(crate) fn validate_openai(&self,mode:&LaunchMode)->Result<()>{

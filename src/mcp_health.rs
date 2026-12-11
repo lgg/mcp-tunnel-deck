@@ -31,7 +31,7 @@ impl Default for Policy {
 impl Policy {
     pub fn validate(&self)->Result<()> {
         let custom=self.custom_value.checked_mul(self.custom_unit.seconds());
-        if !custom.is_some_and(|s|(900..=365*86400).contains(&s)){bail!("Custom MCP check interval must be between 15 minutes and 365 days");}
+        if self.interval==Interval::Custom&&!custom.is_some_and(|s|(900..=365*86400).contains(&s)){bail!("Custom MCP check interval must be between 15 minutes and 365 days");}
         Ok(())
     }
     pub fn period(&self)->Option<Duration>{
