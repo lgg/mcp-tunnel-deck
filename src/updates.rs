@@ -185,3 +185,19 @@ async fn verify_stage(archive:&Path,root:&Path,tag:&str)->Result<(PathBuf,String
  let d=tempfile::tempdir().unwrap();let current=d.path().join("TunnelDeck.exe");fs::write(&current,b"current").unwrap();let archive=d.path().join("bad.zip");let mut z=ZipWriter::new(fs::File::create(&archive).unwrap());z.start_file("TunnelDeck.exe",SimpleFileOptions::default()).unwrap();z.write_all(b"invalid").unwrap();z.finish().unwrap();
  let staged=d.path().join("stage");assert!(verify_stage(&archive,&staged,"v9.0.0").await.is_err());assert!(!staged.exists());assert_eq!(fs::read(current).unwrap(),b"current");
 }
+
+#[cfg(test)]#[tokio::test]async fn truncated_http_download_never_replaces_existing_archive(){
+ use tokio::io::{AsyncReadExt,AsyncWriteExt};
+ let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+ let api=format!("http://{}",listener.local_addr().unwrap());
+ let peer=tokio::spawn(async move{
+  let (mut socket,_)=listener.accept().await.unwrap();let mut request=Vec::new();
+  while !request.ends_with(b"\r\n\r\n"){let mut byte=[0u8;1];if socket.read_exact(&mut byte).await.is_err(){return;}request.push(byte[0]);if request.len()>16384{return;}}
+  socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfi").await.unwrap();socket.shutdown().await.unwrap();
+ });
+ let dir=tempfile::tempdir().unwrap();let name="TunnelDeck-v9.0.0-windows-x64.zip";let original=dir.path().join(name);fs::write(&original,b"original").unwrap();
+ let release=Release{tag_name:"v9.0.0".into(),name:None,body:None,draft:false,prerelease:false,assets:vec![Asset{id:7,name:name.into(),size:7,digest:Some(format!("sha256:{:x}",Sha256::digest(b"fixture")))}]};
+ let client=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none()).build().unwrap();
+ assert!(download_at(&client,&api,APP_REPO,&release,Some("test-key"),dir.path(),approved_redirect).await.is_err());
+ assert_eq!(fs::read(original).unwrap(),b"original");assert_eq!(fs::read_dir(dir.path()).unwrap().count(),1);peer.await.unwrap();
+}

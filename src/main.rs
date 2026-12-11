@@ -444,6 +444,7 @@ impl eframe::App for Deck {
                         if ui.add_enabled(!snapshot.handoff_busy&&self.session_list.iter().any(|(id,_)|id==&self.session_id),egui::Button::new(catalog.get("backend_save"))).clicked(){self.message=match self.backend.save(&self.root,&self.session_id){Ok(())=>{self.saved_backend=self.backend.clone();catalog.get("session_saved").into()},Err(e)=>e.to_string()};}
                         ui.small(catalog.get("backend_privacy"));
                         if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("backend_preview"))).clicked(){
+                            self.summary_preview=None;
                             match self.backend.validate().and_then(|_|cp.handoff()).and_then(|s|{self.backend.preview_budget(&s)?;Ok(s)}){
                                 Ok(s)=>self.summary_preview=Some((self.backend.clone(),s)),Err(e)=>self.message=e.to_string(),
                             }

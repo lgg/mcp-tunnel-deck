@@ -47,7 +47,7 @@ fn local_directory(path:&Path)->Result<()>{
 }
 #[cfg(windows)]
 fn check_owned_tree(root:&Path)->Result<()>{
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::{io::AsRawHandle,fs::OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION,GetFileInformationByHandle};
     let mut pending=vec![root.to_path_buf()];let mut count=0usize;
     while let Some(dir)=pending.pop(){
@@ -56,7 +56,8 @@ fn check_owned_tree(root:&Path)->Result<()>{
             let path=entry?.path();count+=1;if count>16000{bail!("App data has too many entries for safe ACL migration");}
             if crate::sessions::plain_directory(&path){pending.push(path);}
             else if crate::sessions::plain_file(&path){
-                let file=std::fs::File::open(&path)?;
+                // Metadata-only access also works for the exclusively byte-range-locked instance file.
+                let file=std::fs::OpenOptions::new().access_mode(0).share_mode(7).custom_flags(0x00200000).open(&path)?;
                 let mut info:BY_HANDLE_FILE_INFORMATION=unsafe{std::mem::zeroed()};
                 let ok=unsafe{GetFileInformationByHandle(file.as_raw_handle().cast(),&mut info)};
                 if ok==0||info.nNumberOfLinks!=1{bail!("App data contains an invalid or multiply-linked file");}

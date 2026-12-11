@@ -158,7 +158,7 @@ async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Dura
     #[cfg(windows)]wrapped.wrap(process_wrap::tokio::JobObject);
     #[cfg(unix)]wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
     let mut child=wrapped.spawn().context("Diagnostic process failed to start")?;
-    let out=child.stdout.take().context("Missing stdout pipe")?;let err=child.stderr.take().context("Missing stderr pipe")?;
+    let out=child.stdout().take().context("Missing stdout pipe")?;let err=child.stderr().take().context("Missing stderr pipe")?;
     async fn read_cap(reader:impl tokio::io::AsyncRead+Unpin,limit:usize)->Result<Vec<u8>>{
         let mut bytes=Vec::new();reader.take((limit+1) as u64).read_to_end(&mut bytes).await?;
         if bytes.len()>limit{bail!("Diagnostic output exceeds size limit");}Ok(bytes)

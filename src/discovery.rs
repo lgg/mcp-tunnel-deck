@@ -172,8 +172,8 @@ mod protocol_integration_tests{
   let router=router.layer(axum::middleware::from_fn(|req:axum::extract::Request,next:axum::middleware::Next|async move{use axum::response::IntoResponse;if req.headers().get("authorization").and_then(|v|v.to_str().ok())!=Some("Bearer test-sse-token"){return axum::http::StatusCode::UNAUTHORIZED.into_response();}next.run(req).await}));
   let ct=server.with_service(||Mock);
   let task=tokio::spawn(async move{let _=axum::serve(listener,router).await;});
-  assert!(inspect(&format!("http://{bind}/sse")).await.is_err());
-  let info=with_token(&format!("http://{bind}/sse"),true,"test-sse-token").await.unwrap();
+  assert_eq!(probe_outcome(&format!("http://{bind}/sse"),true).await.0,ProbeStatus::AuthRequired);
+  let (status,info)=probe_outcome_auth(&format!("http://{bind}/sse"),true,Some("test-sse-token")).await;assert_eq!(status,ProbeStatus::Reachable);let info=info.unwrap();
   assert_eq!(info.transport,TransportKind::Sse);assert!(info.metadata_complete);
   ct.cancel();task.abort();let _=task.await;
  }
