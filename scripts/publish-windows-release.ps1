@@ -1,0 +1,104 @@
+# Windows-only publication; no build or test command. Recover by rerunning only this failed job.
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck' -or $env:GITHUB_REF_NAME -notmatch '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Invalid release context' }
+$branch=$env:GITHUB_REF_NAME
+$tag=$Matches[1]
+$sha=$env:GITHUB_SHA
+$api="$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY"
+$headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+function Api([string]$Method,[string]$Uri,$Body=$null) {
+  $params=@{UseBasicParsing=$true;Method=$Method;Uri=$Uri;Headers=$headers}
+  if ($null -ne $Body) { $params.ContentType='application/json';$params.Body=($Body | ConvertTo-Json -Depth 10 -Compress) }
+  Invoke-RestMethod @params
+}
+function RunGit([string[]]$Arguments) {
+  $result=& git @Arguments
+  if ($LASTEXITCODE -ne 0) { throw "Git command failed: $($Arguments[0])" }
+  $result
+}
+function GitValue([string[]]$Arguments) { (RunGit $Arguments | Out-String).Trim() }
+function RefSha([string]$Ref) {
+  $line=GitValue @('ls-remote','--heads','origin',$Ref)
+  if (!$line) { return '' }
+  ($line -split '\s+')[0]
+}
+$manifest=Get-Content verified/verified.json -Raw | ConvertFrom-Json
+$asset="TunnelDeck-$tag-windows-x64.zip"
+if ($manifest.schema -ne 1 -or $manifest.sha -ne $sha -or $manifest.tag -ne $tag -or $manifest.archive -ne $asset -or $manifest.digest -notmatch '^[0-9a-f]{64}$') { throw 'Artifact/source identity mismatch' }
+$zip=(Resolve-Path "verified/$asset").Path
+$sum=(Resolve-Path "verified/$asset.sha256").Path
+if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.digest) { throw 'Archive hash mismatch' }
+if ((Get-Content $sum -Raw).Trim() -ne "$($manifest.digest)  $asset") { throw 'Checksum file mismatch' }
+if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.lock) { throw 'Lockfile mismatch' }
+if ((GitValue @('rev-parse','HEAD')) -ne $sha) { throw 'Wrong checkout' }
+$query=[Uri]::EscapeDataString("lgg:$branch")
+$prs=@(Api GET "$api/pulls?state=all&base=master&head=$query" | Where-Object {$_.head.sha -eq $sha})
+if ($prs.Count -ne 1) { throw 'Expected exactly one PR matching verified source' }
+$prNum=$prs[0].number
+$pr=Api GET "$api/pulls/$prNum"
+if (!$pr.merged) {
+  if ($pr.state -ne 'open' -or (RefSha "refs/heads/$branch") -ne $sha) { throw 'Release branch changed or PR closed' }
+  $base=RefSha 'refs/heads/master'
+  RunGit @('fetch','origin','+refs/heads/master:refs/remotes/origin/master')
+  RunGit @('merge-base','--is-ancestor',$base,$sha)
+  for ($i=0;$i -lt 20;$i++) {
+    $pr=Api GET "$api/pulls/$prNum"
+    if ($pr.merged) { break }
+    if ($pr.head.sha -ne $sha -or $pr.base.sha -ne $base -or (RefSha 'refs/heads/master') -ne $base) { throw 'Source or base changed while merging' }
+    if ($pr.mergeable -eq $true) {
+      $merge=Api PUT "$api/pulls/$prNum/merge" @{sha=$sha;merge_method='merge'}
+      if (!$merge.merged) { throw 'GitHub refused the merge' }
+      break
+    }
+    Start-Sleep -Seconds 3
+  }
+  $pr=Api GET "$api/pulls/$prNum"
+}
+if (!$pr.merged -or $pr.head.sha -ne $sha) { throw 'Verified PR not merged' }
+$merged=$pr.merge_commit_sha
+RunGit @('fetch','origin','+refs/heads/master:refs/remotes/origin/master')
+RunGit @('merge-base','--is-ancestor',$sha,$merged)
+RunGit @('merge-base','--is-ancestor',$merged,'origin/master')
+if ((GitValue @('rev-parse',"$sha^{tree}")) -ne (GitValue @('rev-parse',"$merged^{tree}"))) { throw 'Merged tree differs from tested tree' }
+# Draft is resumable: publication only after both exact assets are present.
+$release=$null
+try { $release=Api GET "$api/releases/tags/$tag" } catch {
+  if (!$_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
+}
+if (!$release) {
+  $found=@(Api GET "$api/releases?per_page=100" | Where-Object { $_.tag_name -eq $tag })
+  if ($found.Count -gt 1) { throw 'Ambiguous release tag' }
+  if ($found.Count -eq 1) { $release=$found[0] }
+}
+if (!$release) {
+  $notes=(Get-Content CHANGELOG.md -Raw) -split '(?m)^## ',3
+  $body=if ($notes.Count -gt 1) { ($notes[1] -replace '^[^\r\n]*\r?\n','').Trim() } else { 'Windows portable release.' }
+  $body+=[Environment]::NewLine+[Environment]::NewLine+'Verified on the dedicated Windows runner. Physical/live acceptance: #26.'
+  $release=Api POST "$api/releases" @{tag_name=$tag;target_commitish=$merged;name="TunnelDeck $tag - Windows x64 Portable";body=$body;draft=$true;prerelease=$false}
+}
+if ($release.tag_name -ne $tag -or $release.prerelease) { throw 'Release identity mismatch' }
+if ($release.draft -and $release.target_commitish -ne $merged) { throw 'Existing draft belongs to another commit' }
+if (!$release.draft) {
+  $tagSha=GitValue @('ls-remote','origin',"refs/tags/$tag")
+  if (!$tagSha -or ($tagSha -split '\s+')[0] -ne $merged) { throw 'Existing stable tag is not the verified merge' }
+}
+foreach ($file in @($zip,$sum)) {
+  $name=[IO.Path]::GetFileName($file)
+  $digest=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+  $assets=@(Api GET "$api/releases/$($release.id)/assets?per_page=100" | Where-Object {$_.name -eq $name})
+  if ($assets.Count -eq 0 -and $release.draft) {
+    $upload=$release.upload_url -replace '\{\?name,label\}$',''
+    if (([Uri]$upload).Scheme -ne 'https' -or ([Uri]$upload).Host -ne 'uploads.github.com') { throw 'Unexpected upload origin' }
+    $assetResult=Invoke-RestMethod -UseBasicParsing -Headers $headers -Method Post -Uri ($upload+'?name='+[Uri]::EscapeDataString($name)) -ContentType 'application/octet-stream' -InFile $file
+    $assets=@($assetResult)
+  }
+  if ($assets.Count -ne 1 -or $assets[0].state -ne 'uploaded' -or $assets[0].size -ne (Get-Item -LiteralPath $file).Length -or $assets[0].digest -ne "sha256:$digest") { throw "Release asset integrity mismatch: $name" }
+}
+if ($release.draft) { $release=Api PATCH "$api/releases/$($release.id)" @{draft=$false;prerelease=$false;make_latest='true'} }
+if ($release.draft -or $release.prerelease) { throw 'Stable release was not published' }
+$tagSha=GitValue @('ls-remote','origin',"refs/tags/$tag")
+if (!$tagSha -or ($tagSha -split '\s+')[0] -ne $merged) { throw 'Published tag does not match tested merge' }
+$actual=RefSha "refs/heads/$branch"
+if ($actual -eq $sha) { RunGit @('push',("--force-with-lease=refs/heads/"+$branch+":"+$sha),'origin',":refs/heads/$branch") }
+elseif ($actual) { Write-Warning 'Release branch changed; preserving it' }
+Write-Host "Verified Windows release $tag, PR #$prNum, merge $merged"
