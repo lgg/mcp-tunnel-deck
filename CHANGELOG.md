@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.3 — desktop interaction and configuration reliability
+
+- Native Mini View and tray: mouse capture, cancellation, keyboard focus, acknowledged root restoration and bounded message processing.
+- Persistent profile and runner JSON drafts; invalid input blocks saving and updating. Explicit save or discard before session switches.
+- Harden local configuration, session-state validation and locale loading; add regression tests.
+- Consolidate development and release-recovery branch history, refresh the product documentation and brand mark, and use one exact-source release gate.
+
 ## v0.3.2 — native Windows shell, lifecycle and diagnostics
 
 - Replace frozen synchronous Mini View with independent native translucent Windows widget and tray; explicit Main/Mini/Hide/Quit, DPI and position recovery, real hidden-root interaction smoke.
@@ -8,7 +15,7 @@
 - Time-limited IP authorizations with actual observation timestamps, sleep/clock-change invalidation, per-launch freshness and independent Relay dispatch checks.
 - Single-flight diagnostics fenced against config and updates, bounded diagnostic subprocess output, immediate Relay revocation on stop.
 - LF checkout for lockfile and automation sources to avoid cross-platform publication mismatch.
-- Follow-up fixtures added; final Windows verification pending.
+- Windows automated release gate completed; see release v0.3.2.
 
 ## v0.3.1 — update continuity and migration
 
@@ -18,7 +25,7 @@
 - Transaction lock, verified backup, atomic executable swap, interrupted-update acknowledgement and one-shot managed profile restoration behind IP checks.
 - Explicit staged release version, retryable isolated staging, embedded current runtime assets and custom override directories.
 - Safe bulk observed import, linked tunnel creation, profile cards and update regression fixtures.
-- Windows end-to-end update/rollback fixtures, including failed/hung valid executables and malformed PE rejection; final verification pending.
+- Windows end-to-end update/rollback fixtures, including failed/hung valid executables and malformed PE rejection; see release v0.3.1.
 
 ## v0.3.0
 

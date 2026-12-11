@@ -14,7 +14,7 @@ impl Catalog{
         for (dir,skip_builtin) in [(bundled,embedded_first),(custom,false)]{for code in [base.as_str(),locale]{
             if skip_builtin&&matches!(code,"en"|"ru"){continue;}
             let path=dir.join(format!("{code}.json"));
-            if path.exists(){if std::fs::metadata(&path)?.len()>1024*1024{bail!("Locale catalog too large");}let map:BTreeMap<String,String>=serde_json::from_slice(&std::fs::read(path)?)?;selected.extend(map);}
+            if path.exists(){if !crate::sessions::plain_file(&path){bail!("Locale catalog must be a regular file");}if std::fs::metadata(&path)?.len()>1024*1024{bail!("Locale catalog too large");}let map:BTreeMap<String,String>=serde_json::from_slice(&std::fs::read(path)?)?;selected.extend(map);}
         }}
         Ok(Self{fallback,selected})
     }
@@ -32,3 +32,6 @@ pub fn available(custom:&Path)->Vec<String>{
 
 pub fn available_portable(portable:&Path,data:&Path)->Vec<String>{available(&portable.join("locales")).into_iter().chain(available(&data.join("locales"))).collect::<BTreeSet<_>>().into_iter().collect()}
 #[cfg(test)]#[test]fn packaged_stale_locale_does_not_override_embedded(){let p=tempfile::tempdir().unwrap();let d=tempfile::tempdir().unwrap();std::fs::create_dir_all(p.path().join("locales")).unwrap();std::fs::write(p.path().join("locales/ru.json"),r#"{"start":"stale"}"#).unwrap();assert_eq!(Catalog::load_portable("ru",p.path(),d.path()).unwrap().get("start"),"Запустить");std::fs::create_dir_all(d.path().join("locales")).unwrap();std::fs::write(d.path().join("locales/ru.json"),r#"{"start":"custom"}"#).unwrap();assert_eq!(Catalog::load_portable("ru",p.path(),d.path()).unwrap().get("start"),"custom");}
+
+#[cfg(test)]
+#[test]fn locale_directory_is_rejected(){let d=tempfile::tempdir().unwrap();std::fs::create_dir(d.path().join("ru.json")).unwrap();assert!(Catalog::load("ru",d.path()).is_err());}

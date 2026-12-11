@@ -31,7 +31,7 @@ pub struct Profile {
 impl Profile {
     pub fn validate(&self) -> Result<()> {
         if self.id.is_empty() || self.id.len() > 80 || !self.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') { bail!("Invalid profile ID"); }
-        if self.name.trim().is_empty() { bail!("Profile name is empty"); }
+        if self.name.trim().is_empty()||self.name.len()>512||self.name.contains('\0') { bail!("Invalid profile name"); }
         if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; if self.endpoint.is_empty(){bail!("Tunnel requires a local MCP endpoint");} if !tunnel.provider.is_default()&&self.mode==LaunchMode::Direct&&self.executable.trim().is_empty(){bail!("Provider executable is required");} }
         if !self.endpoint.is_empty() { crate::discovery::validate_endpoint(&self.endpoint)?; }
         if !self.probe_auth_secret.is_empty(){if self.endpoint.is_empty()||self.probe_auth_secret.len()>100||!self.probe_auth_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Invalid MCP probe secret reference");}}
@@ -78,6 +78,8 @@ impl Default for Config {
 impl Config {
     pub fn validate(&self) -> Result<()> {
         if self.version != 1 { bail!("Unsupported config schema version"); }
+        if self.locale.is_empty()||self.locale.len()>20||!self.locale.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'){bail!("Invalid locale code");}
+        if self.github_token_secret.len()>100||!self.github_token_secret.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){bail!("Invalid GitHub release secret reference");}
         self.ip.validate()?;
         self.relay.validate()?;
         self.tunnel_client.validate()?;
@@ -154,3 +156,6 @@ mod tests {
         assert_eq!(fs::read_to_string(path).unwrap(), "broken");
     }
 }
+
+#[cfg(test)]
+#[test]fn malformed_locale_and_release_reference_rejected(){let mut c=Config::default();c.locale="../ru".into();assert!(c.validate().is_err());c.locale="system".into();c.github_token_secret="../token".into();assert!(c.validate().is_err());}
