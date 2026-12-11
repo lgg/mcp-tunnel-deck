@@ -50,7 +50,7 @@ mod tests {
         d.apply(&mut value);
         assert!(d.invalid());
         assert_eq!(value,vec!["old".to_owned()]);
-        assert_eq!(d.edit(&value),"[");
+        assert_eq!(d.edit(&value).as_str(),"[");
         assert!(d.invalid());
         *d.edit(&value)="[\"new\"]".into();
         d.apply(&mut value);
@@ -63,7 +63,7 @@ mod tests {
         let mut value=vec!["old".to_owned()];
         *d.edit(&value)="[".into();d.apply(&mut value);
         value.clear();
-        assert_eq!(d.edit(&value),"[]");
+        assert_eq!(d.edit(&value).as_str(),"[]");
         assert!(!d.invalid());
     }
     #[test]
@@ -75,6 +75,6 @@ mod tests {
         assert!(!drafts[0].invalid());
         drafts.remove(0);
         assert!(drafts[0].invalid());
-        assert_eq!(drafts[0].args.edit(&value),"[");
+        assert_eq!(drafts[0].args.edit(&value).as_str(),"[");
     }
 }

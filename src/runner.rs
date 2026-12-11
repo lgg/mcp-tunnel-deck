@@ -4,7 +4,7 @@ use serde::{Deserialize,Serialize};
 use std::{path::{Path,PathBuf},time::Duration,process::Stdio};
 use crate::{checkpoint::Outcome,gate::{IpPolicy,HttpsIpProvider},sessions::SessionStore};
 use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
-#[derive(Clone,Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
 pub struct Settings{pub executable:PathBuf,pub args:Vec<String>,pub cwd:PathBuf,pub timeout_seconds:u64,pub retry_limit:u32}
 impl Default for Settings{fn default()->Self{Self{executable:PathBuf::new(),args:vec![],cwd:PathBuf::new(),timeout_seconds:3600,retry_limit:0}}}
