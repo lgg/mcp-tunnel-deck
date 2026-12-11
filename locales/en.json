@@ -269,5 +269,15 @@
   "runner_resume": "Resume at safe boundary",
   "runner_dry_run": "Validate saved checkpoint (dry run)",
   "runner_dry_ok": "Checkpoint and launch settings validated; nothing executed",
-  "runner_history": "Runner attempt history"
+  "runner_history": "Runner attempt history",
+  "backend_input_limit": "Input token ceiling",
+  "backend_output_limit": "Output token ceiling",
+  "backend_input_price": "Input price ceiling (micro-USD per million tokens)",
+  "backend_output_price": "Output price ceiling (micro-USD per million tokens)",
+  "backend_cost_limit": "Request budget (micro-USD)",
+  "backend_price_hint": "1 USD = 1,000,000 micro-USD. Enter current provider price ceilings; estimates do not guarantee provider billing.",
+  "backend_previous_response": "Explicit OpenAI response ID (optional)",
+  "backend_store_response": "Store response for explicit continuation",
+  "backend_response_hint": "OpenAI Responses counts previous context before generation. No tools, no auto-resume, no fallback.",
+  "backend_save": "Save backend settings"
 }

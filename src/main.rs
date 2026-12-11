@@ -106,10 +106,10 @@ impl Deck {
             match result{Ok(shell)=>(Some(shell),String::new()),Err(e)=>(None,format!("Native shell unavailable; main window stays visible: {e}"))}
         };
         #[cfg(not(windows))]let shell_error=String::new();
-        let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
+        let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();let backend=handoff_backend::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
         let adapters=adapter::portable_adapters(&portable,&root).unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,json_drafts:Vec::new(),applied_dark:None,applied_locale:locale,catalog,ip_input,message:if shell_error.is_empty(){catalog_error}else{shell_error},secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),saved_checkpoint:checkpoint.clone(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,saved_runner_settings:runner_settings.clone(),runner_settings,runner_args_draft:Default::default(),runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,adapters,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),asset_checks:Default::default(),asset_results:Default::default(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_requested:false,smoke_quit_requested:false,#[cfg(windows)] shell}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,json_drafts:Vec::new(),applied_dark:None,applied_locale:locale,catalog,ip_input,message:if shell_error.is_empty(){catalog_error}else{shell_error},secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),saved_checkpoint:checkpoint.clone(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,saved_runner_settings:runner_settings.clone(),runner_settings,runner_args_draft:Default::default(),runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend,summary_preview:None,recommendations,adapters,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),asset_checks:Default::default(),asset_results:Default::default(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_requested:false,smoke_quit_requested:false,#[cfg(windows)] shell}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.shell.as_ref().is_some_and(|s|s.alive());} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -362,8 +362,8 @@ impl eframe::App for Deck {
                         for (id,name) in &self.session_list{
                             ui.horizontal_wrapped(|ui|{ui.label(name);if id==&self.session_id{ui.small(catalog.get("session_selected"));}else if ui.add_enabled(switch_allowed,egui::Button::new(catalog.get("session_load"))).clicked(){load_id=Some(id.clone());}});
                         }
-                        if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.saved_checkpoint=self.checkpoint.clone();self.runner_settings=Default::default();self.saved_runner_settings=self.runner_settings.clone();self.runner_args_draft=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();}
-                        else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.saved_checkpoint=self.checkpoint.clone();self.runner_settings=match runner::Settings::load(&self.root,&self.session_id){Ok(v)=>v,Err(e)=>{self.message=e.to_string();Default::default()}};self.saved_runner_settings=self.runner_settings.clone();self.runner_args_draft=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();},Err(e)=>self.message=e.to_string()}}
+                        if create{self.session_id=uuid::Uuid::new_v4().simple().to_string();self.checkpoint=Default::default();self.saved_checkpoint=self.checkpoint.clone();self.runner_settings=Default::default();self.saved_runner_settings=self.runner_settings.clone();self.runner_args_draft=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();self.backend=Default::default();}
+                        else if let Some(id)=load_id{match store.load(&id){Ok(cp)=>{self.session_id=id;self.checkpoint=cp;self.saved_checkpoint=self.checkpoint.clone();self.runner_settings=match runner::Settings::load(&self.root,&self.session_id){Ok(v)=>v,Err(e)=>{self.message=e.to_string();Default::default()}};self.saved_runner_settings=self.runner_settings.clone();self.runner_args_draft=Default::default();self.summary_preview=None;self.runner_report=None;self.runner_confirm=false;self.codex_thread.clear();self.backend=handoff_backend::Settings::load(&self.root,&self.session_id).unwrap_or_default();},Err(e)=>self.message=e.to_string()}}
                         ui.small(format!("ID: {}",self.session_id));
                         let cp=&mut self.checkpoint;
                         let checkpoint_before=cp.clone();
@@ -425,21 +425,31 @@ impl eframe::App for Deck {
                         }
                         if !snapshot.runner_message.is_empty(){ui.small(&snapshot.runner_message);}
                         ui.collapsing(catalog.get("runner_history"),|ui|{match runner::history(&self.root,&self.session_id){Ok(rows)=>{for row in rows.iter().rev().take(50){ui.small(format!("{} · #{} · {}",row.at,row.attempt+1,row.status));}},Err(e)=>{ui.small(e.to_string());}}});
-                        ui.separator();ui.heading(catalog.get("handoff_backend"));
+                        ui.separator();ui.heading(catalog.get("handoff_backend"));let before_backend=self.backend.clone();
                         egui::ComboBox::from_id_salt("handoff_backend").selected_text(catalog.get(self.backend.provider.key())).show_ui(ui,|ui|{for p in handoff_backend::Provider::ALL{ui.selectable_value(&mut self.backend.provider,p,catalog.get(p.key()));}});
                         if self.backend.provider!=handoff_backend::Provider::Script{
                             field(ui,catalog.get("backend_model"),&mut self.backend.model);
                             if self.backend.provider!=handoff_backend::Provider::Local{field(ui,catalog.get("backend_secret"),&mut self.backend.secret_ref);}
+                            ui.label(catalog.get("backend_input_limit"));ui.add(egui::DragValue::new(&mut self.backend.input_limit).range(1024..=262144));
+                            ui.label(catalog.get("backend_output_limit"));ui.add(egui::DragValue::new(&mut self.backend.output_limit).range(64..=8192));
+                            if self.backend.provider!=handoff_backend::Provider::Local{
+                                ui.small(catalog.get("backend_price_hint"));
+                                for (key,value) in [("backend_input_price",&mut self.backend.input_price_microusd_per_million),("backend_output_price",&mut self.backend.output_price_microusd_per_million),("backend_cost_limit",&mut self.backend.max_cost_microusd)]{ui.label(catalog.get(key));ui.add(egui::DragValue::new(value).range(0..=1_000_000_000u64));}
+                            }
+                            if self.backend.provider==handoff_backend::Provider::OpenAi{field(ui,catalog.get("backend_previous_response"),&mut self.backend.previous_response_id);ui.checkbox(&mut self.backend.store_response,catalog.get("backend_store_response"));ui.small(catalog.get("backend_response_hint"));}
+                            else{self.backend.previous_response_id.clear();self.backend.store_response=false;}
                         }
+                        if before_backend!=self.backend{self.summary_preview=None;}
+                        if ui.add_enabled(!snapshot.handoff_busy&&self.session_list.iter().any(|(id,_)|id==&self.session_id),egui::Button::new(catalog.get("backend_save"))).clicked(){self.message=match self.backend.save(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
                         ui.small(catalog.get("backend_privacy"));
                         if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("backend_preview"))).clicked(){
-                            match self.backend.validate().and_then(|_|cp.handoff()).and_then(|s|{handoff_backend::validate_input(&s)?;Ok(s)}){
+                            match self.backend.validate().and_then(|_|cp.handoff()).and_then(|s|{self.backend.preview_budget(&s)?;Ok(s)}){
                                 Ok(s)=>self.summary_preview=Some((self.backend.clone(),s)),Err(e)=>self.message=e.to_string(),
                             }
                         }
                         let mut send=false;let mut discard=false;
                         if let Some((settings,input))=&self.summary_preview{
-                            ui.group(|ui|{ui.strong(catalog.get(settings.provider.key()));ui.label(&settings.model);ui.label(catalog.get("backend_review"));egui::ScrollArea::vertical().id_salt("backend_preview").max_height(240.).show(ui,|ui|{ui.label(input);});
+                            ui.group(|ui|{ui.strong(catalog.get(settings.provider.key()));ui.label(&settings.model);if !settings.previous_response_id.is_empty(){ui.label(&settings.previous_response_id);}if let Ok(budget)=settings.preview_budget(input){ui.small(budget);}ui.label(catalog.get("backend_review"));egui::ScrollArea::vertical().id_salt("backend_preview").max_height(240.).show(ui,|ui|{ui.label(input);});
                                 ui.horizontal(|ui|{if ui.add_enabled(!snapshot.handoff_busy,egui::Button::new(catalog.get("backend_send"))).clicked(){send=true;}if ui.button(catalog.get("cancel")).clicked(){discard=true;}});
                             });
                         }
