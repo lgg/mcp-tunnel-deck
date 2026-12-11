@@ -54,14 +54,12 @@ pub(crate) fn prepare_openai(profile:&Profile,settings:&ClientSettings,portable:
     p.executable=settings.binary(portable)?.to_string_lossy().to_string();
     p.args=vec!["run".into()];
     if let Some(path)=&t.profile_file{
-        if !path.is_file(){bail!("Imported tunnel profile not found");}
+        if !crate::sessions::plain_file(path){bail!("Imported tunnel profile not found or redirected");}
         p.args.extend(["--profile-file".into(),path.to_string_lossy().to_string(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
         let raw=std::fs::read(path)?;
         if raw.len()>1024*1024{bail!("Imported profile too large");}
-        let config:Value=serde_yaml::from_slice(&raw)?;
-        if config.get("health").and_then(|v|v.get("unix_socket")).and_then(Value::as_str).map(|s|!s.is_empty()).unwrap_or(false){bail!("Imported profile uses a Unix health socket");}
-        let endpoint=config.get("mcp").and_then(|v|v.get("server_urls")).and_then(Value::as_sequence).and_then(|items|items.iter().find(|item|item.get("channel").and_then(Value::as_str)==Some("main"))).and_then(|item|item.get("url")).and_then(Value::as_str).or_else(||config.get("mcp").and_then(|v|v.get("server_url")).and_then(Value::as_str));
-        if endpoint!=Some(p.endpoint.as_str()){bail!("Imported profile MCP endpoint does not match the configured endpoint");}
+        let target=OpenAiYamlParser.parse(&raw)?;
+        if target.endpoint.as_deref()!=Some(p.endpoint.as_str()){bail!("Imported profile MCP endpoint does not match the configured endpoint");}
     }else{
         crate::discovery::validate_endpoint(&p.endpoint)?;
         p.args.extend(["--mcp.server-url".into(),p.endpoint.clone(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
@@ -73,6 +71,26 @@ pub(crate) fn prepare_openai(profile:&Profile,settings:&ClientSettings,portable:
     p.hide_console=true;Ok(p)
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ImportedTarget{pub health_address:Option<String>,pub endpoint:Option<String>}
+pub trait TunnelProfileParserV1:Send+Sync{fn schema_version(&self)->u32{1}fn parse(&self,raw:&[u8])->Result<ImportedTarget>;}
+pub struct OpenAiYamlParser;
+impl TunnelProfileParserV1 for OpenAiYamlParser{
+ fn parse(&self,raw:&[u8])->Result<ImportedTarget>{
+  if raw.len()>1024*1024{bail!("Imported profile too large");}
+  let v:Value=serde_yaml::from_slice(raw)?;
+  if !v.is_mapping(){bail!("Imported profile must be a mapping");}
+  if v.get("health").and_then(|x|x.get("unix_socket")).and_then(Value::as_str).is_some_and(|s|!s.is_empty()){bail!("Imported profile uses a Unix health socket");}
+  let health_address=v.get("health").and_then(|x|x.get("listen_addr")).and_then(Value::as_str).map(str::to_owned);
+  let mut main=v.get("mcp").and_then(|x|x.get("server_urls")).and_then(Value::as_sequence).into_iter().flatten().filter(|item|item.get("channel").and_then(Value::as_str)==Some("main"));
+  let multi=main.next().map(|item|item.get("url").and_then(Value::as_str).context("Main channel URL missing")).transpose()?;
+  if main.next().is_some(){bail!("Ambiguous main channel");}
+  let single=v.get("mcp").and_then(|x|x.get("server_url")).and_then(Value::as_str);
+  if multi.is_some()&&single.is_some()&&multi!=single{bail!("Conflicting main channel URLs");}
+  let endpoint=multi.or(single).filter(|u|crate::discovery::validate_endpoint(u).is_ok()).map(str::to_owned);
+  Ok(ImportedTarget{health_address,endpoint})
+ }
+}
+#[derive(Debug,Clone,PartialEq,Eq)]
 pub struct ImportedProfile{pub name:String,pub path:PathBuf,pub health_address:Option<String>,pub endpoint:Option<String>}
 pub fn inventory(directory:&Path)->Result<Vec<ImportedProfile>>{
     let mut out=Vec::new();if !directory.exists(){return Ok(out);}
@@ -82,10 +100,8 @@ pub fn inventory(directory:&Path)->Result<Vec<ImportedProfile>>{
         let Some(name)=path.file_stem().and_then(|s|s.to_str()).map(str::to_owned)else{continue;};
         if !valid_profile_name(&name){continue;}
         let raw=std::fs::read(&path)?;
-        let value:Value=match serde_yaml::from_slice(&raw){Ok(v)=>v,Err(_)=>continue};
-        let health_address=value.get("health").and_then(|v|v.get("listen_addr")).and_then(Value::as_str).map(str::to_owned);
-        let endpoint=value.get("mcp").and_then(|v|v.get("server_urls")).and_then(Value::as_sequence).and_then(|items|items.iter().find(|item|item.get("channel").and_then(Value::as_str)==Some("main"))).and_then(|item|item.get("url")).and_then(Value::as_str).or_else(||value.get("mcp").and_then(|v|v.get("server_url")).and_then(Value::as_str)).filter(|u|crate::discovery::validate_endpoint(u).map(|p|p.query().is_none()).unwrap_or(false)).map(str::to_owned);
-        out.push(ImportedProfile{name,path,health_address,endpoint});
+        let target=match OpenAiYamlParser.parse(&raw){Ok(v)=>v,Err(_)=>continue};
+        out.push(ImportedProfile{name,path,health_address:target.health_address,endpoint:target.endpoint});
     }
     out.sort_by(|a,b|a.name.cmp(&b.name));Ok(out)
 }
@@ -220,3 +236,5 @@ pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
   let mut slow=child("tunnel::bounded_output_tests::diagnostic_child_timeout_fixture");slow.env("TUNNELDECK_TEST_DIAGNOSTIC_SLEEP","1");assert!(bounded_output(slow,4096,Duration::from_millis(250)).await.is_err());
  }
 }
+
+#[cfg(test)]#[test]fn imported_parser_rejects_ambiguous_routes(){let parser:&dyn TunnelProfileParserV1=&OpenAiYamlParser;assert_eq!(parser.schema_version(),1);assert!(parser.parse(b"mcp:\n  server_url: http://127.0.0.1:9010/mcp\n  server_urls:\n  - channel: main\n    url: http://127.0.0.1:9020/mcp\n").is_err());assert!(parser.parse(b"mcp:\n  server_url: https://example.com/mcp\n").unwrap().endpoint.is_none());}

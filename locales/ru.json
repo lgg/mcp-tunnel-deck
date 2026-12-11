@@ -257,7 +257,7 @@
   "appearance_save_hint": "Внешний вид и поведение Windows можно сохранить без остановки MCP.",
   "session_unsaved": "Сохраните или отмените правки сессии и runner перед переключением.",
   "session_save_checkpoint_first": "Сначала сохраните контрольную точку.",
-  "probe_auth_required": "Требуется авторизация",
+  "probe_auth_required": "Требуется авторизация или доступ запрещён",
   "probe_unsupported": "Неподдерживаемый HTTP-транспорт",
   "probe_unknown": "MCP не подтверждён",
   "probe_timeout": "Тайм-аут проверки",

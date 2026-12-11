@@ -36,6 +36,7 @@ impl Gate {
     pub fn permits_start(&self) -> bool { matches!(self, Self::Disabled | Self::Allowed(_)) }
 }
 pub trait IpProvider {
+    fn schema_version(&self)->u32{1}
     fn observed_ip(&self) -> impl std::future::Future<Output = Result<IpAddr>> + Send;
 }
 pub struct HttpsIpProvider { url: String }

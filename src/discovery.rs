@@ -94,8 +94,21 @@ pub async fn diagnose(input:&str)->ProbeStatus{
   Err(_)=>ProbeStatus::Unknown
  }
 }
-pub async fn probe_outcome(input:&str,metadata:bool)->(ProbeStatus,Option<ServerInfo>){
- let result=if metadata{inspect(input).await}else{probe(input).await};
+/// Versioned, typed local protocol inspection contract. No tool execution.
+pub trait McpProbeV1:Send+Sync{
+ fn schema_version(&self)->u32{1}
+ fn verify(&self,input:&str,metadata:bool,token:Option<&str>)->impl std::future::Future<Output=(ProbeStatus,Option<ServerInfo>)>+Send;
+}
+#[derive(Clone,Copy,Default)]
+pub struct LocalProbe;
+impl McpProbeV1 for LocalProbe{
+ async fn verify(&self,input:&str,metadata:bool,token:Option<&str>)->(ProbeStatus,Option<ServerInfo>){
+  probe_outcome_auth(input,metadata,token).await
+ }
+}
+pub async fn probe_outcome(input:&str,metadata:bool)->(ProbeStatus,Option<ServerInfo>){LocalProbe.verify(input,metadata,None).await}
+pub async fn probe_outcome_auth(input:&str,metadata:bool,token:Option<&str>)->(ProbeStatus,Option<ServerInfo>){
+ let result=if let Some(token)=token{with_token(input,metadata,token).await}else if metadata{inspect(input).await}else{probe(input).await};
  match result{Ok(info)=>(ProbeStatus::Reachable,Some(info)),Err(e)=>{
   let status=diagnose(input).await;
   (if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status},None)
@@ -136,7 +149,7 @@ pub async fn scan(explicit:Vec<String>)->Result<Vec<Found>>{
     let limit=std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks=tokio::task::JoinSet::new();
     for(endpoint,(pid,process))in candidates{
-        let limit=limit.clone();tasks.spawn(async move{let _permit=limit.acquire_owned().await.ok()?;let (status,info)=probe_outcome(&endpoint,false).await;Some(Found{endpoint,pid,process,info,status})});
+        let limit=limit.clone();tasks.spawn(async move{let _permit=limit.acquire_owned().await.ok()?;let (status,info)=LocalProbe.verify(&endpoint,false,None).await;Some(Found{endpoint,pid,process,info,status})});
     }
     let mut found=Vec::new();while let Some(result)=tasks.join_next().await{if let Ok(Some(item))=result{found.push(item);}}
     found.sort_by(|a,b|a.endpoint.cmp(&b.endpoint));Ok(found)

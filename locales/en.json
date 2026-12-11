@@ -257,7 +257,7 @@
   "appearance_save_hint": "Appearance and Windows behavior can be saved while MCP processes are running.",
   "session_unsaved": "Save or discard session and runner edits before switching.",
   "session_save_checkpoint_first": "Save the checkpoint before saving runner settings.",
-  "probe_auth_required": "Authentication required",
+  "probe_auth_required": "Authentication required or denied",
   "probe_unsupported": "Unsupported HTTP transport",
   "probe_unknown": "MCP not verified",
   "probe_timeout": "Probe timed out",

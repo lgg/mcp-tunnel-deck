@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
 use eframe::egui;
+use mcp_tunnel_deck::adapter::LaunchAdapterV1;
 use mcp_tunnel_deck::{adapter,config::{Config,LaunchMode,Profile},controller::{Action,Controller},gate::Gate,i18n::Catalog,supervisor::State,vault::{DpapiVault,SecretProvider}};
 use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint,handoff_backend,sessions,runner};
@@ -181,7 +182,7 @@ impl eframe::App for Deck {
                                 ui.label(egui::RichText::new(&entry.endpoint).size(12.).monospace());
                                 ui.horizontal_wrapped(|ui|{
                                     ui.label(catalog.get(state_key(entry.state)));
-                                    ui.label(format!("MCP: {}",catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"})));
+                                    ui.label(format!("MCP: {}",catalog.get(entry.mcp_status.map(|s|s.key()).unwrap_or("health_unknown"))));
                                     if let Some(ready)=entry.tunnel_ready{ui.label(catalog.get(if ready{"provider_ready"}else{"unreachable"}));}
                                 });
                                 if entry.mode!=LaunchMode::Observe{ui.horizontal_wrapped(|ui|{
@@ -271,7 +272,7 @@ impl eframe::App for Deck {
                         ui.separator();
                         if ui.button(catalog.get("refresh")).clicked(){match adapter::portable_adapters(&self.portable,&self.root){Ok(a)=>self.adapters=a,Err(e)=>self.message=e.to_string()}}
                         {
-                            for a in &self.adapters{if !self.config.profiles.iter().any(|p|p.id==a.id){ui.horizontal_wrapped(|ui|{if ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.profile(){self.config.profiles.push(p);}}if !a.setup_hint.is_empty(){ui.small(&a.setup_hint);}});}}
+                            for a in &self.adapters{if !self.config.profiles.iter().any(|p|p.id==a.id){ui.horizontal_wrapped(|ui|{if ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.build_profile(){self.config.profiles.push(p);}}if !a.setup_hint.is_empty(){ui.small(&a.setup_hint);}});}}
                         }
                         if ui.button(catalog.get("save")).clicked(){save=true;}
                     }
@@ -497,8 +498,8 @@ impl eframe::App for Deck {
                                         self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:rec.name.clone(),endpoint:endpoint.clone(),..Default::default()});self.page=Page::Profiles;
                                     }
                                 });
-                                if let Some(entry)=snapshot.entries.iter().find(|e|e.endpoint==*endpoint){ui.small(catalog.get(match entry.reachable{Some(true)=>"reachable",Some(false)=>"probe_unknown",None=>"health_unknown"}));if entry.provider.is_some(){ui.small(format!("{}: {}",catalog.get("tunnel_client"),catalog.get(match entry.tunnel_ready{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"})));}}
-                                else if let Some(found)=snapshot.found.iter().find(|f|f.endpoint==*endpoint){ui.small(catalog.get(found.status.key()));}else{ui.small(catalog.get("health_unknown"));}
+                                if let Some(entry)=snapshot.entries.iter().find(|e|e.endpoint==*endpoint){ui.small(catalog.get(entry.mcp_status.map(|s|s.key()).unwrap_or("health_unknown")));if entry.provider.is_some(){ui.small(format!("{}: {}",catalog.get("tunnel_client"),catalog.get(match entry.tunnel_ready{Some(true)=>"reachable",Some(false)=>"unreachable",None=>"health_unknown"})));}}
+                                else if snapshot.inspector_endpoint==*endpoint{ui.small(catalog.get(snapshot.inspector_status.map(|s|s.key()).unwrap_or("health_unknown")));}else if let Some(found)=snapshot.found.iter().find(|f|f.endpoint==*endpoint){ui.small(catalog.get(found.status.key()));}else{ui.small(catalog.get("health_unknown"));}
                             });
                         }
                     }
@@ -509,6 +510,7 @@ impl eframe::App for Deck {
                             if ui.button(catalog.get("inspect")).clicked(){let _=self.controller.tx.send(Action::Inspect(found.endpoint.clone()));}
                             if ui.add_enabled(matches!(found.status,mcp_tunnel_deck::discovery::ProbeStatus::Reachable|mcp_tunnel_deck::discovery::ProbeStatus::AuthRequired)&&!self.config.profiles.iter().any(|p|p.endpoint==found.endpoint&&p.tunnel.is_none()),egui::Button::new(catalog.get("add"))).clicked(){self.config.profiles.push(Profile{id:format!("mcp-{}",uuid::Uuid::new_v4().simple()),name:found.info.as_ref().map(|i|i.name.clone()).unwrap_or_else(||found.endpoint.clone()),endpoint:found.endpoint.clone(),..Default::default()});self.page=Page::Profiles;}
                         });}
+                        if let Some(status)=snapshot.inspector_status{ui.separator();ui.label(format!("{} · {}",snapshot.inspector_endpoint,catalog.get(status.key())));}
                         if let Some(info)=&snapshot.inspector{ui.separator();ui.heading(&info.name);ui.label(format!("{} · MCP {} · {:?}",info.version,info.protocol_version,info.transport));ui.collapsing("Capabilities",|ui|{ui.monospace(serde_json::to_string_pretty(&info.capabilities).unwrap_or_default());});if !info.metadata_complete{ui.small(catalog.get("metadata_partial"));}for (key,items) in [("tools",&info.tools),("resources",&info.resources),("prompts",&info.prompts)]{ui.collapsing(catalog.get(key),|ui|{for item in items{ui.label(item);}});}}
                     }
                     Page::Updates=>{

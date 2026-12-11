@@ -26,7 +26,7 @@ impl Adapter {
         if std::fs::metadata(path)?.len() > 65536 { bail!("Adapter too large"); }
         let raw=std::fs::read_to_string(path)?;let a:Self=if path.extension().and_then(|s|s.to_str())==Some("toml"){toml::from_str(&raw)?}else{serde_json::from_str(&raw)?};
         if a.schema!=1 { bail!("Unsupported adapter schema"); }
-        a.profile()?.validate()?;
+        a.build_profile()?;
         Ok(a)
     }
     pub fn profile(&self) -> Result<Profile> {
@@ -61,7 +61,7 @@ mod tests {
 
 pub fn portable_adapters(portable:&Path,data:&Path)->Result<Vec<Adapter>>{
  let mut rows:BTreeMap<String,Adapter>=BTreeMap::new();
- for raw in [include_str!("../adapters/browser-neo.json"),include_str!("../adapters/mobile-mcp.json")]{let a:Adapter=serde_json::from_str(raw)?;a.profile()?.validate()?;rows.insert(a.id.clone(),a);}
+ for raw in [include_str!("../adapters/browser-neo.json"),include_str!("../adapters/mobile-mcp.json")]{let a:Adapter=serde_json::from_str(raw)?;a.build_profile()?;rows.insert(a.id.clone(),a);}
  for a in load_directory(&portable.join("adapters"))?{rows.entry(a.id.clone()).or_insert(a);}
  for a in load_directory(&data.join("adapters"))?{rows.insert(a.id.clone(),a);}
  Ok(rows.into_values().collect())
