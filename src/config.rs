@@ -37,7 +37,7 @@ impl Profile {
     pub fn validate(&self) -> Result<()> {
         if self.id.is_empty() || self.id.len() > 80 || !self.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') { bail!("Invalid profile ID"); }
         if self.name.trim().is_empty()||self.name.len()>512||self.name.contains('\0') { bail!("Invalid profile name"); }
-        if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; if self.endpoint.is_empty(){bail!("Tunnel requires a local MCP endpoint");} if !tunnel.provider.is_default()&&self.mode==LaunchMode::Direct&&self.executable.trim().is_empty(){bail!("Provider executable is required");} }
+        if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; if !tunnel.remote_probe_secret.is_empty()&&tunnel.remote_probe_secret.eq_ignore_ascii_case(&self.probe_auth_secret){bail!("Use a separate remote MCP probe secret reference");} if self.endpoint.is_empty(){bail!("Tunnel requires a local MCP endpoint");} if !tunnel.provider.is_default()&&self.mode==LaunchMode::Direct&&self.executable.trim().is_empty(){bail!("Provider executable is required");} }
         if !self.endpoint.is_empty() { self.endpoint_url()?; }
         if self.origin == crate::discovery::Origin::Lan {
             if self.endpoint.is_empty() { bail!("LAN origin requires an explicit endpoint"); }

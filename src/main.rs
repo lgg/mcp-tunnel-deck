@@ -216,6 +216,7 @@ impl eframe::App for Deck {
                                 ui_design::section(ui,&heading,kind,|ui|{
                                 if !p.endpoint.is_empty(){ui.label(egui::RichText::new(&p.endpoint).size(12.).monospace());}
                                 ui.small(catalog.get(mode_key(&p.mode)));
+                                if snapshot.saved_config.as_ref().is_some_and(|c|c.profiles.iter().any(|saved|saved.id==p.id&&serde_json::to_value(saved).ok()==serde_json::to_value(&*p).ok()))&&!p.endpoint.is_empty(){show_web_confirmations(ui,catalog,&snapshot,&self.controller.tx,&p.id);}
                                 egui::CollapsingHeader::new(catalog.get("edit_profile")).id_salt("profile").show(ui,|ui|{
                                     field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);
                                     use mcp_tunnel_deck::discovery::Origin;
@@ -258,6 +259,11 @@ impl eframe::App for Deck {
                                             self.message=catalog.get("provider_switched").into();
                                         }
                                         ui.hyperlink_to(catalog.get("official_install"),t.provider.docs());
+                                        if p.mode==LaunchMode::Direct&&!t.provider.is_default(){ui.small(catalog.get(if Path::new(&p.executable).is_absolute()&&Path::new(&p.executable).is_file(){"provider_exe_found"}else{"provider_exe_missing"}));}
+                                        ui.collapsing(catalog.get("provider_setup"),|ui|{
+                                            let (key,cmd)=match t.provider{Kind::OpenAi=>("provider_setup_openai","tunnel-client --help"),Kind::Cloudflare=>("provider_setup_cf","cloudflared tunnel --help"),Kind::Ngrok=>("provider_setup_ngrok","ngrok config check"),Kind::Custom=>("provider_setup_custom","{endpoint} / {health_address}")};
+                                            ui.small(catalog.get(key));if ui.button(catalog.get("copy_command")).clicked(){ctx.copy_text(cmd.to_owned());}
+                                        });
                                         ui.collapsing(catalog.get("web_setup_title"),|ui|{
                                             use mcp_tunnel_deck::web_confirmation::Consumer;
                                             ui.small(catalog.get(if t.provider.is_default(){"web_openai_route_hint"}else{"web_https_route_hint"}));
@@ -289,7 +295,7 @@ impl eframe::App for Deck {
                                             field(ui,catalog.get("remote_url"),&mut t.remote_url);
                                             field(ui,catalog.get("remote_probe_secret"),&mut t.remote_probe_secret);
                                             if !t.remote_url.is_empty(){if let Err(e)=mcp_tunnel_deck::discovery::validate_remote(&t.remote_url){ui.small(e.to_string());}}
-                                            show_remote_check(ui,catalog,&snapshot,&self.controller.tx,t);
+                                            if !t.remote_probe_secret.is_empty()&&t.remote_probe_secret.eq_ignore_ascii_case(&p.probe_auth_secret){ui.small(catalog.get("remote_separate_secret"));}else{show_remote_check(ui,catalog,&snapshot,&self.controller.tx,t);}
                                         }else{ui.small(catalog.get("remote_openai_unavailable"));}
                                         ui.label(catalog.get("health_port"));if ui.add(egui::DragValue::new(&mut t.health_port).range(1024..=65535)).changed(){t.external_route_ack=false;}
                                         if t.provider==Kind::OpenAi||t.provider==Kind::Ngrok{

@@ -1,5 +1,5 @@
 //! Capability-scoped, loopback-only Streamable HTTP route to one authorized LAN MCP.
-use crate::{config::Profile,discovery::Origin,tunnel_provider::Kind,vault::SecretProvider};
+use crate::{config::Profile,gate::Authorization,discovery::Origin,tunnel_provider::Kind,vault::SecretProvider};
 use anyhow::{bail,Context,Result};
 use axum::{body::{Body,to_bytes},extract::{Request,State},http::{header,HeaderMap,Method,StatusCode},response::{IntoResponse,Response},Router};
 use futures_util::StreamExt;
@@ -16,9 +16,9 @@ pub fn route_url(port:u16,token:&str)->Result<String>{Ok(format!("http://127.0.0
 #[derive(Clone)]
 struct RelayState{
     target:reqwest::Url,http:reqwest::Client,route:String,host:String,forward_auth:bool,
-    activation:Arc<Mutex<Option<CancellationToken>>>,limit:Arc<Semaphore>,
+    activation:Arc<Mutex<Option<(CancellationToken,Authorization)>>>,limit:Arc<Semaphore>,
 }
-pub struct Forwarder{url:String,activation:Arc<Mutex<Option<CancellationToken>>>,task:Option<JoinHandle<()>>}
+pub struct Forwarder{url:String,activation:Arc<Mutex<Option<(CancellationToken,Authorization)>>>,task:Option<JoinHandle<()>>}
 impl Forwarder{
     pub async fn start(p:&Profile,vault:&dyn SecretProvider)->Result<Self>{
         if p.origin!=Origin::Lan{bail!("LAN relay requires explicit LAN origin");}
@@ -47,9 +47,12 @@ impl Forwarder{
     pub async fn close(mut self){self.set_enabled(false);if let Some(task)=self.task.take(){task.abort();let _=task.await;}}
     pub fn url(&self)->&str{&self.url}
     pub fn set_enabled(&self,enabled:bool){
+        self.set_authorization(if enabled{Authorization::Disabled}else{Authorization::Blocked});
+    }
+    pub(crate) fn set_authorization(&self,authorization:Authorization){
         if let Ok(mut active)=self.activation.lock(){
-            if enabled{if active.is_none(){*active=Some(CancellationToken::new());}}
-            else if let Some(token)=active.take(){token.cancel();}
+            if authorization.permits(){if let Some((_,lease))=active.as_mut(){*lease=authorization;}else{*active=Some((CancellationToken::new(),authorization));}}
+            else if let Some((token,_))=active.take(){token.cancel();}
         }
     }
 }
@@ -58,25 +61,35 @@ fn answer(status:StatusCode,message:&'static str)->Response{(status,message).int
 fn copy_headers(from:&HeaderMap,to:&mut HeaderMap,names:&[&str]){
     for &name in names{if let Ok(name)=header::HeaderName::from_bytes(name.as_bytes()){for value in from.get_all(&name).iter(){to.append(name.clone(),value.clone());}}}
 }
+fn permits(state:&RelayState,token:&CancellationToken)->bool{
+    !token.is_cancelled()&&state.activation.lock().ok().and_then(|v|v.as_ref().map(|(_,a)|a.permits())).unwrap_or(false)
+}
+async fn revoked(state:RelayState,token:CancellationToken){
+    loop{
+        if !permits(&state,&token){return;}
+        tokio::select!{_=token.cancelled()=>return,_=tokio::time::sleep(Duration::from_millis(250))=>{}}
+    }
+}
 async fn relay(State(state):State<RelayState>,request:Request)->Response{
     if request.uri().path()!=state.route||request.uri().query().is_some()||request.headers().get(header::HOST).and_then(|v|v.to_str().ok())!=Some(state.host.as_str()){
         return answer(StatusCode::NOT_FOUND,"Unknown route");
     }
     if !matches!(*request.method(),Method::GET|Method::POST|Method::DELETE){return answer(StatusCode::METHOD_NOT_ALLOWED,"Unsupported MCP method");}
-    let Some(active)=state.activation.lock().ok().and_then(|v|v.clone())else{return answer(StatusCode::SERVICE_UNAVAILABLE,"LAN route inactive");};
-    if active.is_cancelled(){return answer(StatusCode::SERVICE_UNAVAILABLE,"LAN route inactive");}
+    let Some((active,lease))=state.activation.lock().ok().and_then(|v|v.clone())else{return answer(StatusCode::SERVICE_UNAVAILABLE,"LAN route inactive");};
+    if active.is_cancelled()||!lease.permits(){return answer(StatusCode::SERVICE_UNAVAILABLE,"LAN route inactive");}
     let Ok(permit)=state.limit.clone().try_acquire_owned()else{return answer(StatusCode::TOO_MANY_REQUESTS,"LAN route busy");};
     let (parts,body)=request.into_parts();
     let bytes=tokio::select!{
-        _=active.cancelled()=>return answer(StatusCode::SERVICE_UNAVAILABLE,"LAN route inactive"),
+        _=revoked(state.clone(),active.clone())=>return answer(StatusCode::SERVICE_UNAVAILABLE,"LAN route inactive"),
         result=tokio::time::timeout(Duration::from_secs(10),to_bytes(body,MAX_REQUEST))=>match result{Ok(Ok(bytes))=>bytes,_=>return answer(StatusCode::PAYLOAD_TOO_LARGE,"Invalid or oversized request")}
     };
     let mut headers=HeaderMap::new();
     copy_headers(&parts.headers,&mut headers,&["accept","content-type","mcp-session-id","mcp-protocol-version","last-event-id"]);
     if state.forward_auth{copy_headers(&parts.headers,&mut headers,&["authorization"]);}
+    if !permits(&state,&active){return answer(StatusCode::SERVICE_UNAVAILABLE,"LAN route inactive");}
     let outgoing=state.http.request(parts.method,state.target.clone()).headers(headers).body(bytes);
     let response=tokio::select!{
-        _=active.cancelled()=>return answer(StatusCode::SERVICE_UNAVAILABLE,"LAN route inactive"),
+        _=revoked(state.clone(),active.clone())=>return answer(StatusCode::SERVICE_UNAVAILABLE,"LAN route inactive"),
         result=outgoing.send()=>match result{Ok(response)=>response,Err(_)=>return answer(StatusCode::BAD_GATEWAY,"LAN origin unavailable")}
     };
     if response.status().is_redirection(){return answer(StatusCode::BAD_GATEWAY,"LAN origin redirect blocked");}
@@ -86,7 +99,7 @@ async fn relay(State(state):State<RelayState>,request:Request)->Response{
     // No upstream Location, cookies or arbitrary OAuth discovery URLs escape this route.
     if status==StatusCode::UNAUTHORIZED{headers.insert(header::WWW_AUTHENTICATE,header::HeaderValue::from_static("Bearer"));}
     let mut total=0usize;
-    let stream=response.bytes_stream().take_until(active.cancelled_owned()).map(move|chunk|{
+    let stream=response.bytes_stream().take_until(revoked(state,active)).map(move|chunk|{
         let _keep_permit=&permit;
         let chunk=chunk.map_err(|_|std::io::Error::other("LAN response interrupted"))?;
         total=total.saturating_add(chunk.len());
@@ -114,6 +127,12 @@ mod tests{
         forward.set_enabled(false);
         assert_eq!(client.post(forward.url()).send().await.unwrap().status(),StatusCode::SERVICE_UNAVAILABLE);
         upstream.abort();
+    }
+    #[tokio::test]async fn expired_gate_cannot_authorize_forwarding(){
+        use crate::gate::ObservedAt;
+        let f=Forwarder::start_target(reqwest::Url::parse("http://127.0.0.1:1/mcp").unwrap(),0,&new_capability(),false).await.unwrap();
+        f.set_authorization(Authorization::Fresh(ObservedAt{monotonic:std::time::Instant::now(),wall:std::time::SystemTime::now()-Duration::from_secs(5)}));
+        assert_eq!(reqwest::Client::builder().no_proxy().build().unwrap().post(f.url()).send().await.unwrap().status(),StatusCode::SERVICE_UNAVAILABLE);
     }
     #[tokio::test]async fn redirect_is_blocked(){
         let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let origin=listener.local_addr().unwrap();

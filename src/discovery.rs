@@ -26,7 +26,8 @@ pub fn validate_origin(input:&str, origin:Origin, authorized:bool)->Result<reqwe
             if !authorized { bail!("Authorize this trusted LAN origin first"); }
             let private=match ip { IpAddr::V4(v)=>v.is_private()&&!matches!(v.octets()[3],0|255), IpAddr::V6(v)=>v.segments()[0]&0xfe00==0xfc00 };
             if !private { bail!("Use a private RFC1918 IPv4 or ULA IPv6 address"); }
-            if url.port_or_known_default().is_none_or(|p|p==0) || url.path()=="/" { bail!("Enter the LAN MCP port and path"); }
+            let explicit_port=input.split_once("://").and_then(|(_,rest)|rest.split('/').next()).and_then(|authority|authority.rsplit_once(':')).and_then(|(literal,port)|if literal.trim_matches(['[',']']).parse::<IpAddr>().ok()==Some(ip){port.parse::<u16>().ok()}else{None});
+            if explicit_port.is_none_or(|p|p==0)||url.path()=="/" { bail!("Enter the LAN MCP port and path"); }
         }
         _=>{}
     }

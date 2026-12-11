@@ -70,10 +70,10 @@ async fn make_supervisors(config:&Config,portable:&Path,vault:&dyn SecretProvide
     (all,forwards)
 }
 async fn drain_forwarders(forwards:&mut BTreeMap<String,crate::lan_forwarder::Forwarder>){for (_,forward) in std::mem::take(forwards){forward.close().await;}}
-fn sync_forwarders(forwards:&BTreeMap<String,crate::lan_forwarder::Forwarder>,all:&BTreeMap<String,Supervisor>,allowed:bool){
+fn sync_forwarders(forwards:&BTreeMap<String,crate::lan_forwarder::Forwarder>,all:&BTreeMap<String,Supervisor>,authorization:Authorization){
     for (id,forward) in forwards{
-        let active=allowed&&all.get(id).is_some_and(|s|s.desired&&s.pid().is_some()&&s.state==State::Running);
-        forward.set_enabled(active);
+        let active=all.get(id).is_some_and(|s|s.desired&&s.pid().is_some()&&s.state==State::Running);
+        forward.set_authorization(if active{authorization}else{Authorization::Blocked});
     }
 }
 fn request_with_dependencies(id:&str,all:&mut BTreeMap<String,Supervisor>){
@@ -150,13 +150,14 @@ fn enqueue_profiles(queue:&mut mcp_health::Queue,config:&Config,ids:Option<&BTre
     if !config.mcp_checks.enabled{return;}
     for p in &config.profiles{if ids.is_none_or(|ids|ids.contains(&p.id)){queue.enqueue(p,false,after_start);}}
 }
-fn config_checks(queue:&mut mcp_health::Queue,previous:&Config,next:&Config){
+fn config_checks(queue:&mut mcp_health::Queue,previous:&Config,next:&Config,draft_checks:&BTreeMap<String,ProbeKey>){
     if !next.mcp_checks.enabled{return;}
     for p in &next.profiles{
         let old=previous.profiles.iter().find(|v|v.id==p.id);
         let endpoint_changed=old.and_then(ProbeKey::of)!=ProbeKey::of(p);
         let relevant_changed=old.map(|v|{let mut old=v.clone();old.name=p.name.clone();serde_json::to_value(old).ok()!=serde_json::to_value(p).ok()}).unwrap_or(true);
-        if endpoint_changed||(next.mcp_checks.on_config&&relevant_changed){queue.enqueue(p,false,false);}
+        let already_checked=endpoint_changed&&ProbeKey::of(p).as_ref()==draft_checks.get(&p.id)&&draft_checks.contains_key(&p.id);
+        if !already_checked&&(endpoint_changed||(next.mcp_checks.on_config&&relevant_changed)){queue.enqueue(p,false,false);}
     }
 }
 fn persist_web(store:&Option<WebStore>,path:&Path,error:&mut String){if let Some(store)=store{*error=store.save(path).err().map(|e|e.to_string()).unwrap_or_default();}}
@@ -171,7 +172,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut relay:Option<RelayRuntime>=None;let mut relay_desired=config.relay_enabled&&!defer_start;let mut relay_error=String::new();
     let mut tick=tokio::time::interval(Duration::from_secs(1));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let(mut health,mut tunnel_health)=(BTreeMap::new(),BTreeMap::new());
-    let mut checks=mcp_health::Queue::default();let mut check_clock=mcp_health::Clock::default();let mut check_task:Option<tokio::task::JoinHandle<()>>=None;let mut check_epoch=0_u64;
+    let mut draft_checks=BTreeMap::new();let mut checks=mcp_health::Queue::default();let mut check_clock=mcp_health::Clock::default();let mut check_task:Option<tokio::task::JoinHandle<()>>=None;let mut check_epoch=0_u64;
     let mut remote_records:BTreeMap<(String,String),(discovery::ProbeStatus,std::time::SystemTime)>=BTreeMap::new();let mut remote_pending:Option<(String,String)>=None;let mut remote_epoch=0_u64;let mut remote_task:Option<tokio::task::JoinHandle<()>>=None;
     let mut network_hint=None;let mut network_at:Option<Instant>=None;
     let web_path=root.join("web-confirmations.json");
@@ -205,18 +206,18 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::Apply(next))=>{
                         if update.busy||startup_pending{message="Configuration is locked during update".into();}
                         else if display_only(&config,&next){match save_config(&config,&next,&root){Ok(())=>{
-                            if config.mcp_checks!=next.mcp_checks{check_clock.reset();network_hint=None;network_at=None;if !next.mcp_checks.enabled&&checks.disable_auto(){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}}
+                            if config.mcp_checks!=next.mcp_checks{check_clock.reset();network_hint=None;network_at=None;if !next.mcp_checks.enabled{draft_checks.clear();}if !next.mcp_checks.enabled&&checks.disable_auto(){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}}
                             config=next;config_revision=config_revision.wrapping_add(1);message="Display preferences saved without stopping workloads".into();},Err(e)=>message=format!("Configuration not saved: {e}")}}
                         else if !idle(&all,relay_desired,&relay)||docker_probe_busy||runner_active.is_some()||doctor_task.is_some()||handoff_busy{message="Stop managed profiles and Relay before changing configuration".into();}
                         else{match save_config(&config,&next,&root){
-                            Ok(())=>{config_checks(&mut checks,&config,&next);if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}if config.mcp_checks!=next.mcp_checks{check_clock.reset();network_hint=None;network_at=None;}if !next.mcp_checks.enabled&&checks.disable_auto(){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);drain_forwarders(&mut forwards).await;(all,forwards)=make_supervisors(&config,&portable,&vault).await;health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;running_gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
+                            Ok(())=>{config_checks(&mut checks,&config,&next,&draft_checks);draft_checks.clear();if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}if config.mcp_checks!=next.mcp_checks{check_clock.reset();network_hint=None;network_at=None;}if !next.mcp_checks.enabled&&checks.disable_auto(){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);drain_forwarders(&mut forwards).await;(all,forwards)=make_supervisors(&config,&portable,&vault).await;health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;running_gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
                             Err(e)=>message=format!("Configuration not saved: {e}"),
                         }}
                     }
-                    Some(Action::TestMcp(profile,manual))=>{if manual||config.mcp_checks.enabled{checks.enqueue(&profile,manual,false);}},
+                    Some(Action::TestMcp(profile,manual))=>{if manual||config.mcp_checks.enabled{if let Some(key)=ProbeKey::of(&profile){if draft_checks.len()<200||draft_checks.contains_key(&profile.id){draft_checks.insert(profile.id.clone(),key);}}checks.enqueue(&profile,manual,false);}},
                     Some(Action::TestRemote(url,secret))=>{if remote_pending.is_none()&&discovery::validate_remote(&url).is_ok()&&secret.len()<=100&&secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){let key=(url,secret);remote_pending=Some(key.clone());remote_epoch=remote_epoch.wrapping_add(1);let epoch=remote_epoch;let tx=results_tx.clone();let root=root.clone();remote_task=Some(tokio::spawn(async move{let vault=DpapiVault::new(root.join("secrets"));let status=if key.1.is_empty(){discovery::probe_remote(&key.0,None).await}else{match vault.get(&key.1){Ok(token)=>match std::str::from_utf8(&token){Ok(value)=>discovery::probe_remote(&key.0,Some(value)).await,Err(_)=>discovery::ProbeStatus::AuthRequired},Err(_)=>discovery::ProbeStatus::AuthRequired}};let _=tx.send(ResultEvent::RemoteCheck(epoch,key,status));}));}},
                     Some(Action::ConfirmWeb(id,consumer,confirmed))=>{if let Some(store)=&web{let mut next=store.clone();match next.set(&config,&id,consumer,confirmed).and_then(|_|next.save(&web_path)){Ok(())=>{web=Some(next);web_error.clear();},Err(e)=>web_error=e.to_string()}}},
-                    Some(Action::SecretChanged(id))=>{remote_records.retain(|key,_|key.1!=id);if remote_pending.as_ref().is_some_and(|key|key.1==id){if let Some(task)=remote_task.take(){task.abort();}remote_pending=None;remote_epoch=remote_epoch.wrapping_add(1);}let changed_routes=config.profiles.iter().filter(|p|p.tunnel.as_ref().is_some_and(|t|!t.lan_forward_secret.is_empty()&&t.lan_forward_secret==id)).map(|p|p.id.clone()).collect::<Vec<_>>();for key in changed_routes{if let Some(f)=forwards.remove(&key){f.set_enabled(false);}if let Some(s)=all.get_mut(&key){s.stop().await;*s=Supervisor::invalid(s.profile.clone(),"LAN route capability changed; restart TunnelDeck before starting this tunnel".into());}}let affected=web_confirmation::secret_affected(&config,&id);if web.as_mut().is_some_and(|s|s.mark(Some(&affected),StaleReason::SecretChanged)){persist_web(&web,&web_path,&mut web_error);}if checks.invalidate_secret(&id){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}if config.mcp_checks.enabled&&config.mcp_checks.on_config{for p in &config.profiles{if p.probe_auth_secret==id{checks.enqueue(p,false,false);}}}},
+                    Some(Action::SecretChanged(id))=>{draft_checks.retain(|_,key|key.secret_ref!=id);remote_records.retain(|key,_|key.1!=id);if remote_pending.as_ref().is_some_and(|key|key.1==id){if let Some(task)=remote_task.take(){task.abort();}remote_pending=None;remote_epoch=remote_epoch.wrapping_add(1);}let changed_routes=config.profiles.iter().filter(|p|p.tunnel.as_ref().is_some_and(|t|!t.lan_forward_secret.is_empty()&&t.lan_forward_secret==id)).map(|p|p.id.clone()).collect::<Vec<_>>();for key in changed_routes{if let Some(f)=forwards.remove(&key){f.set_enabled(false);}if let Some(s)=all.get_mut(&key){s.stop().await;*s=Supervisor::invalid(s.profile.clone(),"LAN route capability changed; restart TunnelDeck before starting this tunnel".into());}}let affected=web_confirmation::secret_affected(&config,&id);if web.as_mut().is_some_and(|s|s.mark(Some(&affected),StaleReason::SecretChanged)){persist_web(&web,&web_path,&mut web_error);}if checks.invalidate_secret(&id){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}if config.mcp_checks.enabled&&config.mcp_checks.on_config{for p in &config.profiles{if p.probe_auth_secret==id{checks.enqueue(p,false,false);}}}},
                     Some(Action::Scan)=>{if !scanning{scanning=true;let tx=results_tx.clone();let endpoints=config.profiles.iter().map(|p|p.endpoint.clone()).collect();tokio::spawn(async move{let _=tx.send(ResultEvent::Scan(discovery::scan(endpoints).await));});}}
                     Some(Action::Inspect(url))=>{inspector=None;inspector_status=None;inspector_endpoint=url.clone();inspect_epoch=inspect_epoch.wrapping_add(1);let epoch=inspect_epoch;message="Inspecting MCP endpoint…".into();let tx=results_tx.clone();tokio::spawn(async move{let (status,info)=discovery::probe_outcome(&url,true).await;let _=tx.send(ResultEvent::Inspect(epoch,url,status,info));});}
                     Some(Action::InspectProfile(id))=>{
@@ -396,7 +397,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     let reachable=if s.profile.tunnel.is_some(){reading(&tunnel_health,&id)}else{reading(&health,&id)};
                     let start_gate=if s.pid().is_none(){launch_gate(config.ip.enabled,&gate,gate_time)}else if config.ip.enabled&&!running_gate_time.is_some_and(|t|t.fresh(Duration::from_secs(8))){Gate::Unavailable}else{gate.clone()};
                     s.tick(&start_gate,ready,config.ip.stop_on_mismatch,reachable,&vault).await;
-                    if let Some(f)=forwards.get(&id){f.set_enabled(authorization.permits()&&s.desired&&s.pid().is_some()&&s.state==State::Running);}
+                    if let Some(f)=forwards.get(&id){f.set_authorization(if s.desired&&s.pid().is_some()&&s.state==State::Running{authorization}else{Authorization::Blocked});}
                 }
             }
         }
@@ -406,7 +407,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                 let _=tx.send(ResultEvent::McpCheck(epoch,key,status));
             }));}
         }
-        sync_forwarders(&forwards,&all,!startup_pending&&!update.exit_for_update&&Authorization::from_gate(config.ip.enabled,&gate,gate_time).permits());
+        sync_forwarders(&forwards,&all,if startup_pending||update.exit_for_update{Authorization::Blocked}else{Authorization::from_gate(config.ip.enabled,&gate,gate_time)});
         // Revoke or refresh Relay leases immediately on accepted gate results and manual start rechecks, not just on the next timer tick.
         if let Some(r)=&relay{r.set_authorization(Authorization::from_gate(config.ip.enabled,&gate,gate_time));}
         let entries:Vec<_>=config.profiles.iter().filter_map(|p|all.get(&p.id).map(|s|(p,s))).map(|(p,s)|Entry{id:s.profile.id.clone(),name:s.profile.name.clone(),endpoint:s.profile.endpoint.clone(),mode:s.profile.mode.clone(),state:s.state,desired:s.desired,pid:s.pid(),reachable:checks.record(p).filter(|r|r.fresh(config.mcp_checks.stale_after())).and_then(ProbeRecord::available),mcp_status:checks.record(p).map(|r|r.status),tunnel_ready:reading(&tunnel_health,&s.profile.id),provider:s.profile.tunnel.as_ref().map(|t|t.provider),detail:s.detail.clone(),failures:s.failures}).collect();

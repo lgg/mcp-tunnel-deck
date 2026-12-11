@@ -46,7 +46,7 @@ impl ProfileDraft {
 mod tests {
     use super::*;
     #[test]
-    fn endpoint_commit_ignores_unchanged_invalid_and_equivalent_edits(){let mut p=mcp_tunnel_deck::config::Config::default().profiles.remove(0);let mut d=ProfileDraft::default();d.init_endpoint(&p);assert!(!d.commit_endpoint(&p));p.endpoint="http://127.0.0.1:".into();assert!(!d.commit_endpoint(&p));p.endpoint="http://127.0.0.1:9876/mcp".into();assert!(d.commit_endpoint(&p));assert!(!d.commit_endpoint(&p));p.probe_auth_secret="new-secret".into();assert!(d.commit_endpoint(&p));assert!(!d.commit_endpoint(&p));}
+    fn endpoint_commit_ignores_unchanged_invalid_and_equivalent_edits(){let mut p=mcp_tunnel_deck::config::Config::default().profiles.remove(0);let mut d=ProfileDraft::default();d.init_endpoint(&p);assert!(!d.commit_endpoint(&p));p.endpoint="http://".into();assert!(!d.commit_endpoint(&p));p.endpoint="http://127.0.0.1:9876/mcp".into();assert!(d.commit_endpoint(&p));assert!(!d.commit_endpoint(&p));p.probe_auth_secret="new-secret".into();assert!(d.commit_endpoint(&p));assert!(!d.commit_endpoint(&p));}
     #[test]
     fn invalid_edit_survives_frames_and_does_not_replace_saved_value() {
         let mut d=JsonDraft::default();
