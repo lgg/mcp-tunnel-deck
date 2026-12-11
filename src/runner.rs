@@ -60,9 +60,10 @@ fn save(root:&Path,s:&RunState)->Result<()>{
  if !valid_status(&s.status){bail!("Invalid runner status");}
  let mut rows=history(root,&s.session_id)?;
  if rows.last().is_none_or(|last|last.attempt_id!=s.attempt_id||last.status!=s.status){
-  rows.push(s.clone());if rows.len()>HISTORY_LIMIT{let excess=rows.len()-HISTORY_LIMIT;rows.drain(..excess);}
+  rows.push(s.clone());let mut expired=Vec::new();if rows.len()>HISTORY_LIMIT{let excess=rows.len()-HISTORY_LIMIT;expired.extend(rows.drain(..excess).map(|row|row.attempt_id));}
   let history_path=path.parent().context("Missing runner directory")?.join("runner-history.json");
   crate::config::atomic_write(&history_path,&serde_json::to_vec_pretty(&rows)?)?;
+  for nonce in expired{if !rows.iter().any(|row|row.attempt_id==nonce){for kind in ["result","heartbeat"]{let file=path.parent().unwrap().join(format!("runner-{kind}-{nonce}.json"));if crate::sessions::plain_file(&file){let _=std::fs::remove_file(file);}}}}
  }
  Ok(())
 }

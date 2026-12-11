@@ -177,7 +177,7 @@ pub async fn resolve_windows_asset(id:&str)->Result<Option<String>>{
  #[test]fn architecture_and_origin_must_match(){
  let mut release:AssetRelease=serde_json::from_value(serde_json::json!({"draft":false,"prerelease":false,"tag_name":"v1","assets":[{"name":"app-windows-x64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-x64.exe","size":10},{"name":"app-windows-arm64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-arm64.exe","size":10}]})).unwrap();
  assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().unwrap().ends_with("x64.exe"));
- release.assets[0].browser_download_url="https://example.com/app-windows-x64.exe".into();assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().is_none());
+ release.assets[0].browser_download_url="https://github.com/github/github-mcp-server/releases/download/wrong/app-windows-x64.exe".into();assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().is_none());release.assets[0].browser_download_url="https://example.com/app-windows-x64.exe".into();assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().is_none());
  }
 }
 

@@ -112,12 +112,15 @@ pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(Path
     // Each attempt has its own directory. An interrupted or failed preflight never blocks a retry.
     let root=portable.join("data/staged").join(format!("{}-{}",release.tag_name,uuid::Uuid::new_v4().simple()));
     let archive=download(APP_REPO,release,Some(token),&portable.join("data/downloads")).await?;
-    extract_verified(&archive,&root)?;
+    verify_stage(&archive,&root,&release.tag_name).await
+}
+async fn verify_stage(archive:&Path,root:&Path,tag:&str)->Result<(PathBuf,String)>{
+    extract_verified(archive,root)?;
     let result=async{
         let binary=crate::tunnel::find_binary(&root,"TunnelDeck.exe")?;
         crate::replace_app::validate_binary(&binary)?;
         let digest=digest_file(&binary)?;
-        let mut cmd=tokio::process::Command::new(&binary);cmd.arg("--self-check").arg(&release.tag_name).kill_on_drop(true);
+        let mut cmd=tokio::process::Command::new(&binary);cmd.arg("--self-check").arg(tag).kill_on_drop(true);
         #[cfg(windows)]cmd.creation_flags(0x08000000);
         let status=tokio::time::timeout(Duration::from_secs(15),cmd.status()).await??;
         if !status.success()||digest_file(&binary)?!=digest{bail!("New binary failed verified preflight; current executable is unchanged");}
@@ -138,7 +141,7 @@ pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(Path
    if h.get("authorization").and_then(|v|v.to_str().ok())!=Some("Bearer local-fixture"){return (StatusCode::UNAUTHORIZED,"").into_response();}
    (StatusCode::OK,"{invalid").into_response()
   }))).await;
-  let client=http().unwrap();assert!(latest_at(&client,&api,APP_REPO,None).await.unwrap_err().to_string().contains("401"));
+  let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();assert!(latest_at(&client,&api,APP_REPO,None).await.unwrap_err().to_string().contains("401"));
   assert!(latest_at(&client,&api,APP_REPO,Some("local-fixture")).await.is_err());
   assert!(latest_at(&client,&api,CLIENT_REPO,Some("local-fixture")).await.is_err());t.abort();
  }
@@ -149,10 +152,10 @@ pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(Path
    if h.get("authorization").and_then(|v|v.to_str().ok())!=Some("Bearer local-fixture"){return StatusCode::UNAUTHORIZED.into_response();}
    (StatusCode::FOUND,[("location",location)]).into_response()
   }}))).await;
-  let dir=tempfile::tempdir().unwrap();let client=http().unwrap();
+  let dir=tempfile::tempdir().unwrap();let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
   let path=download_at(&client,&api,APP_REPO,&release(b"fixture"),Some("local-fixture"),dir.path(),|u|u.as_str()==dest).await.unwrap();
   assert_eq!(fs::read(&path).unwrap(),b"fixture");
-  assert!(download_at(&client,&api,APP_REPO,&release(b"wrong!!"),Some("local-fixture"),dir.path(),|u|u.as_str()==dest).await.is_err());
+  assert!(download_at(&client,&api,APP_REPO,&release(b"wrong!!"),Some("local-fixture"),dir.path(),|u|u.as_str()==dest).await.is_err());assert!(download_at(&client,&api,APP_REPO,&release(b"longer fixture"),Some("local-fixture"),dir.path(),|u|u.as_str()==dest).await.is_err());
   assert!(download_at(&client,&api,APP_REPO,&release(b"fixture"),Some("local-fixture"),dir.path(),approved_redirect).await.is_err());
   assert_eq!(fs::read(&path).unwrap(),b"fixture");assert_eq!(fs::read_dir(dir.path()).unwrap().count(),1);t.abort();ct.abort();
  }
@@ -168,4 +171,17 @@ pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(Path
   for u in ["http://github.com/x","https://github.com.evil.example/x","https://user@github.com/x","https://github.com:444/x"]{assert!(!approved_redirect(&u.parse().unwrap()));}
   let mut r=release(b"x");r.assets.push(r.assets[0].clone());assert!(r.asset(APP_REPO).is_err());
  }
+}
+
+#[cfg(test)]#[tokio::test]async fn oversized_metadata_and_old_versions_are_rejected_before_download(){
+ use axum::{Router,routing::get};
+ let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base=format!("http://{}",l.local_addr().unwrap());
+ let task=tokio::spawn(async move{let _=axum::serve(l,Router::new().route("/repos/lgg/mcp-tunnel-deck/releases/latest",get(||async{"x".repeat(2*1024*1024+1)}))).await;});
+ let client=reqwest::Client::builder().no_proxy().build().unwrap();assert!(latest_at(&client,&base,APP_REPO,None).await.unwrap_err().to_string().contains("too large"));task.abort();
+ let d=tempfile::tempdir().unwrap();for tag in ["v0.0.1",concat!("v",env!("CARGO_PKG_VERSION")),"v9.0.0-beta.1"]{let r=Release{tag_name:tag.into(),name:None,body:None,draft:false,prerelease:false,assets:vec![]};assert!(stage_app(d.path(),&r,"fixture").await.is_err());}assert!(!d.path().join("data").exists());
+}
+#[cfg(test)]#[tokio::test]async fn invalid_staged_executable_leaves_current_files_unchanged(){
+ use zip::{ZipWriter,write::SimpleFileOptions};
+ let d=tempfile::tempdir().unwrap();let current=d.path().join("TunnelDeck.exe");fs::write(&current,b"current").unwrap();let archive=d.path().join("bad.zip");let mut z=ZipWriter::new(fs::File::create(&archive).unwrap());z.start_file("TunnelDeck.exe",SimpleFileOptions::default()).unwrap();z.write_all(b"invalid").unwrap();z.finish().unwrap();
+ let staged=d.path().join("stage");assert!(verify_stage(&archive,&staged,"v9.0.0").await.is_err());assert!(!staged.exists());assert_eq!(fs::read(current).unwrap(),b"current");
 }

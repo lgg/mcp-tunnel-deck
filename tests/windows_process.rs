@@ -50,3 +50,21 @@ async fn marker(path:&Path)->String{let deadline=tokio::time::Instant::now()+Dur
  assert!(managed.binary(root).unwrap().ends_with("v9.0.0/tunnel-client.exe"));managed.managed_version="v8.0.0".into();assert!(managed.binary(root).unwrap().ends_with("v8.0.0/tunnel-client.exe"));
  assert!(root.join("bin/tunnel-client/v9.0.0/tunnel-client.exe").is_file());assert_eq!(settings.binary(root).unwrap(),external);
 }
+
+#[tokio::test]async fn dependency_loss_and_drop_clean_owned_descendants(){
+ let d=tempfile::tempdir().unwrap();
+ for mode in ["tree","tree-crash"]{
+  let f=d.path().join(format!("{mode}.pid"));let mut s=Supervisor::new(direct(vec![mode.into(),f.to_string_lossy().into_owned()],d.path()));
+  s.request_start();s.tick(&Gate::Disabled,false,false,None,&FixtureVault).await;assert_eq!(s.state,State::WaitingForDependency);assert!(s.pid().is_none());
+  s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;let child=ProcessHandle::open(marker(&f).await.parse().unwrap());
+  if mode=="tree-crash"{let deadline=tokio::time::Instant::now()+Duration::from_secs(5);while s.state!=State::Backoff{assert!(tokio::time::Instant::now()<deadline);tokio::time::sleep(Duration::from_millis(50)).await;s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;}}else{drop(s);}
+  assert_eq!(child.wait(5000),0);
+ }
+}
+#[tokio::test]async fn runner_report_is_durable_and_completed_work_cannot_replay(){
+ use mcp_tunnel_deck::{runner,sessions::SessionStore,checkpoint::Checkpoint,gate::IpPolicy};
+ let d=tempfile::tempdir().unwrap();let id=uuid::Uuid::new_v4().simple().to_string();let cp=Checkpoint{project:"fixture/repo".into(),goal:"test runner".into(),..Default::default()};SessionStore::new(d.path()).save(&id,&cp).unwrap();
+ let settings=runner::Settings{executable:exe(),args:vec!["runner-report".into()],cwd:d.path().into(),timeout_seconds:15,..Default::default()};
+ runner::dry_run(d.path(),&id,&settings).unwrap();let state=runner::run(d.path().to_owned(),id.clone(),settings.clone(),IpPolicy::default()).await.unwrap();assert_eq!(state.status,"completed");
+ assert!(runner::dry_run(d.path(),&id,&settings).is_err());assert_eq!(runner::state(d.path(),&id).unwrap().unwrap().status,"completed");assert_eq!(runner::history(d.path(),&id).unwrap().last().unwrap().status,"completed");
+}

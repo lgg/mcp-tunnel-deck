@@ -162,3 +162,9 @@ mod tests {
 
 #[cfg(test)]
 #[test]fn malformed_locale_and_release_reference_rejected(){let mut c=Config::default();c.locale="../ru".into();assert!(c.validate().is_err());c.locale="system".into();c.github_token_secret="../token".into();assert!(c.validate().is_err());}
+
+#[cfg(test)]#[test]fn duplicates_and_atomic_destination_failures_are_safe(){
+ let mut cfg=Config::default();cfg.profiles.push(cfg.profiles[0].clone());assert!(cfg.validate().is_err());
+ let d=tempfile::tempdir().unwrap();let bad=d.path().join("directory");fs::create_dir(&bad).unwrap();fs::write(bad.join("keep"),b"original").unwrap();
+ assert!(atomic_write(&bad,b"replacement").is_err());assert_eq!(fs::read(bad.join("keep")).unwrap(),b"original");
+}

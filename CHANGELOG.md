@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.4 — Windows reliability and session continuity
+
+- Versioned launch, protocol, health, profile and catalog contracts; preserve authenticated, unsupported, unknown, timed-out and unreachable MCP states.
+- Private Windows data/vault ACLs, reject shared writable parents, redirected paths and multiply linked files; preserve existing same-user DPAPI data.
+- Owned process-tree recovery and mock tunnel-client integration, redacted diagnostic export, verified release downloads and failed-stage cleanup.
+- Resolve architecture-specific assets from curated upstream releases; distinguish local configuration, executable and protocol evidence.
+- Durable runner history, heartbeat, interrupted-run reconciliation, explicit dry-run and pause/resume at safe dispatch boundaries.
+- Reviewed structured AI handoff drafts with explicit provider selection, token/cost ceilings, OpenAI Responses token count and continuation, and no automatic retry/fallback.
+- Expanded Windows automated fixtures; physical and live acceptance remains #26, other platforms remain #12.
+
 ## v0.3.3 — desktop interaction and configuration reliability
 
 - Native Mini View and tray: mouse capture, cancellation, keyboard focus, acknowledged root restoration and bounded message processing.

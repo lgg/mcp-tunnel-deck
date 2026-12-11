@@ -209,3 +209,10 @@ mod protocol_integration_tests{
   t.abort();
  }
 }
+
+#[cfg(test)]#[tokio::test]async fn timeout_is_not_reachable(){
+ use axum::{Router,routing::post};
+ let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let a=l.local_addr().unwrap();
+ let t=tokio::spawn(async move{let _=axum::serve(l,Router::new().route("/mcp",post(||async{tokio::time::sleep(std::time::Duration::from_secs(60)).await;"late"}))).await;});
+ assert_eq!(diagnose(&format!("http://{a}/mcp")).await,ProbeStatus::Timeout);t.abort();
+}

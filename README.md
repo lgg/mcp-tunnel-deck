@@ -29,16 +29,16 @@ The main dashboard, a compact always-on-top Mini View and a system tray panel gi
 | **Dashboard & tray** | Inspect status, start/stop/restart profiles, switch between the main window and native Mini View; use light or dark monochrome themes. |
 | **MCP discovery** | Inspect loopback HTTP/SSE endpoints, metadata and capabilities; add explicitly selected profiles. Optional authenticated probes and allowlisted STDIO-to-HTTP bridge. |
 | **Tunnel providers** | Use OpenAI tunnel-client, Cloudflare, ngrok or a custom adapter. Keep externally managed services separate from processes owned by TunnelDeck. |
-| **Recommended MCP** | Browse curated integrations, prerequisites, setup guides and local Docker MCP inventory. |
+| **Recommended MCP** | Browse curated integrations, architecture-specific release assets, setup guides, prerequisites and local Docker MCP inventory. |
 | **Process management** | Configure executable/arguments, shell commands, working directories, environment, dependencies and bounded recovery. |
 | **Network guard** | Optionally permit managed starts only when observed public IP matches an approved address. |
 | **Sessions & Relay** | Save checkpoints, export handoffs, explicitly configure bounded local runners and optional reviewed summaries; opt-in one-shot task scheduling. |
-| **Local vault & updates** | Protect local secret references with Windows DPAPI; check private releases, verify downloads, stage replacements and recover from failed startup. |
+| **Local vault & updates** | Protect local secret references with Windows DPAPI and private data ACLs; check private releases, verify downloads, stage replacements and recover from failed startup. |
 
 ## Getting started
 
 1. Download the latest **TunnelDeck-vX.Y.Z-windows-x64.zip** from [Releases](https://github.com/lgg/mcp-tunnel-deck/releases/latest).
-2. Extract into a writable directory and run **TunnelDeck.exe**. No installer or elevation is required.
+2. Extract into a private, user-owned writable local NTFS directory and run **TunnelDeck.exe**. No installer or elevation is required.
 3. Review the default BrowserOS Neo and Mobile MCP profiles in **Profiles**, or use **Discovery** to inspect your existing services.
 4. Save your profile configuration. Existing services start in observe-only mode; managed launch, tunnels, Relay and Windows autostart require explicit configuration.
 5. Use the tray icon or Mini View to monitor your services without keeping the main dashboard open.
@@ -73,8 +73,8 @@ Use **Updates** to check stable releases. Because this repository is private, au
 Built with Rust, Tokio, egui/eframe, SQLite and the official MCP Rust SDK. Windows native auxiliary windows are independent of the main renderer.
 
 ```sh
-cargo test --locked --release --all-targets
-cargo build --locked --release
+cargo test --locked --release --all-targets --features test-fixtures
+cargo build --locked --release --bin mcp-tunnel-deck
 ```
 
 Release automation verifies the exact source once, builds a portable ZIP and SHA-256, runs native GUI and updater smoke tests, and publishes only the verified artifact after merge. No ordinary push or post-merge duplicate CI.
