@@ -207,8 +207,23 @@ impl eframe::App for Deck {
                                 if !p.endpoint.is_empty(){ui.label(egui::RichText::new(&p.endpoint).size(12.).monospace());}
                                 ui.small(catalog.get(mode_key(&p.mode)));
                                 egui::CollapsingHeader::new(catalog.get("edit_profile")).id_salt("profile").show(ui,|ui|{
-                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);if field(ui,catalog.get("endpoint"),&mut p.endpoint){if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
-                                    ui.label(catalog.get("launch_mode"));egui::ComboBox::from_id_salt("mode").width(ui.available_width().min(340.)).selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
+                                    field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);
+                                    use mcp_tunnel_deck::discovery::Origin;
+                                    let previous_origin=p.origin;
+                                    egui::ComboBox::from_id_salt("mcp_origin").selected_text(catalog.get(if p.origin==Origin::Local{"origin_local"}else{"origin_lan"})).show_ui(ui,|ui|{
+                                        ui.selectable_value(&mut p.origin,Origin::Local,catalog.get("origin_local"));
+                                        ui.selectable_value(&mut p.origin,Origin::Lan,catalog.get("origin_lan"));
+                                    });
+                                    if p.origin!=previous_origin {p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}else if p.origin==Origin::Lan{p.mode=LaunchMode::Observe;p.auto_start=false;}}
+                                    if field(ui,catalog.get("endpoint"),&mut p.endpoint){p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
+                                    if field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret){p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
+                                    if p.origin==Origin::Lan {
+                                        ui.small(catalog.get("lan_origin_hint"));
+                                        ui.checkbox(&mut p.lan_authorized,catalog.get("lan_origin_ack"));
+                                        if p.tunnel.as_ref().is_some_and(|t|t.provider.is_default()){ui.small(catalog.get("lan_openai_unavailable"));}
+                                    }
+                                    if !p.endpoint.is_empty(){if let Err(e)=p.endpoint_url(){ui.small(e.to_string());}}if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
+                                    ui.label(catalog.get("launch_mode"));egui::ComboBox::from_id_salt("mode").width(ui.available_width().min(340.)).selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}if p.origin==Origin::Lan&&p.tunnel.is_none()&&mode!=LaunchMode::Observe{continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
                                         use mcp_tunnel_deck::tunnel_provider::Kind;
                                         let previous=t.provider;

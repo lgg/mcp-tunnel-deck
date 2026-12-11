@@ -131,11 +131,11 @@ pub fn new_binding(config:&crate::config::Config,local_id:Option<&str>)->Result<
  used.insert(config.relay.port);
  for p in &config.profiles{
   if let Some(t)=&p.tunnel{used.insert(t.health_port);}
-  if !p.endpoint.is_empty(){if let Ok(u)=crate::discovery::validate_endpoint(&p.endpoint){if let Some(port)=u.port_or_known_default(){used.insert(port);}}}
+  if !p.endpoint.is_empty(){if p.origin==crate::discovery::Origin::Local{if let Ok(u)=p.endpoint_url(){if let Some(port)=u.port_or_known_default(){used.insert(port);}}}}
  }
  let health_port=(8080..=65535).find(|port|!used.contains(port)).context("No unused configured health port")?;
  let local=local_id.map(|id|config.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&!p.endpoint.is_empty()).context("Choose a local MCP profile")).transpose()?;
- Ok(Profile{id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:local.map(|p|format!("{} tunnel",p.name)).unwrap_or_else(||"Tunnel".into()),endpoint:local.map(|p|p.endpoint.clone()).unwrap_or_else(||"http://127.0.0.1:9010/mcp".into()),probe_auth_secret:local.map(|p|p.probe_auth_secret.clone()).unwrap_or_default(),depends_on:local.map(|p|vec![p.id.clone()]).unwrap_or_default(),mode:LaunchMode::Observe,tunnel:Some(Binding{health_port,..Default::default()}),restart:true,..Default::default()})
+ Ok(Profile{origin:local.map(|p|p.origin).unwrap_or_default(),lan_authorized:local.is_some_and(|p|p.lan_authorized),id:format!("tunnel-{}",uuid::Uuid::new_v4().simple()),name:local.map(|p|format!("{} tunnel",p.name)).unwrap_or_else(||"Tunnel".into()),endpoint:local.map(|p|p.endpoint.clone()).unwrap_or_else(||"http://127.0.0.1:9010/mcp".into()),probe_auth_secret:local.map(|p|p.probe_auth_secret.clone()).unwrap_or_default(),depends_on:local.map(|p|vec![p.id.clone()]).unwrap_or_default(),mode:LaunchMode::Observe,tunnel:Some(Binding{health_port,provider:if local.is_some_and(|p|p.origin==crate::discovery::Origin::Lan){crate::tunnel_provider::Kind::Cloudflare}else{Default::default()},..Default::default()}),restart:true,..Default::default()})
 }
 pub fn valid_profile_name(s:&str)->bool{!s.is_empty()&&s.len()<=65&&s.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'||c==b'_')}
 pub fn default_inventory()->Result<Vec<ImportedProfile>>{let Some(root)=std::env::var_os("APPDATA")else{return Ok(vec![]);};inventory(&PathBuf::from(root).join("tunnel-client"))}

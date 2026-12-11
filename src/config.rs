@@ -10,6 +10,8 @@ pub enum LaunchMode { #[default] Observe, Direct, Cmd, PowerShell }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
+    pub origin: crate::discovery::Origin,
+    pub lan_authorized: bool,
     pub id: String,
     pub tunnel: Option<crate::tunnel::Binding>,
     pub name: String,
@@ -29,11 +31,20 @@ pub struct Profile {
 }
 
 impl Profile {
+    pub fn endpoint_url(&self) -> Result<reqwest::Url> {
+        crate::discovery::validate_origin(&self.endpoint, self.origin, self.lan_authorized)
+    }
     pub fn validate(&self) -> Result<()> {
         if self.id.is_empty() || self.id.len() > 80 || !self.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') { bail!("Invalid profile ID"); }
         if self.name.trim().is_empty()||self.name.len()>512||self.name.contains('\0') { bail!("Invalid profile name"); }
         if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; if self.endpoint.is_empty(){bail!("Tunnel requires a local MCP endpoint");} if !tunnel.provider.is_default()&&self.mode==LaunchMode::Direct&&self.executable.trim().is_empty(){bail!("Provider executable is required");} }
-        if !self.endpoint.is_empty() { crate::discovery::validate_endpoint(&self.endpoint)?; }
+        if !self.endpoint.is_empty() { self.endpoint_url()?; }
+        if self.origin == crate::discovery::Origin::Lan {
+            if self.endpoint.is_empty() { bail!("LAN origin requires an explicit endpoint"); }
+            if self.tunnel.is_none() && self.mode != LaunchMode::Observe { bail!("A LAN MCP origin can only be observed; TunnelDeck cannot manage a remote process"); }
+            if self.tunnel.as_ref().is_some_and(|t| t.provider.is_default()) { bail!("OpenAI LAN origins are not yet supported; use a reviewed authenticated external provider route or a loopback MCP"); }
+            if self.tunnel.is_some() && self.mode == LaunchMode::Direct && !self.tunnel.as_ref().is_some_and(|t|t.external_route_ack) { bail!("Review the authenticated provider route for this LAN origin before launch"); }
+        }
         if !self.probe_auth_secret.is_empty(){if self.endpoint.is_empty()||self.probe_auth_secret.len()>100||!self.probe_auth_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Invalid MCP probe secret reference");}}
         match self.mode {
             LaunchMode::Direct if self.tunnel.is_none() && self.executable.trim().is_empty() => bail!("Executable is required"),
@@ -90,7 +101,7 @@ impl Config {
         for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }
         for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
         let mut endpoint_ports=BTreeSet::new();let mut endpoints=BTreeSet::new();
-        for p in &self.profiles { if !p.endpoint.is_empty(){let url=crate::discovery::validate_endpoint(&p.endpoint)?;if p.tunnel.is_none()&&!endpoints.insert(url.to_string()){bail!("Duplicate local MCP endpoint");}endpoint_ports.insert(url.port_or_known_default().context("Endpoint port missing")?);}}
+        for p in &self.profiles { if !p.endpoint.is_empty(){let url=p.endpoint_url()?;if p.tunnel.is_none()&&!endpoints.insert(url.to_string()){bail!("Duplicate local MCP endpoint");}if p.origin==crate::discovery::Origin::Local{endpoint_ports.insert(url.port_or_known_default().context("Endpoint port missing")?);}}}
         let mut health_ports=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();let mut external_ids=BTreeSet::new();
         for p in &self.profiles { if let Some(t)=&p.tunnel {
             if !health_ports.insert(t.health_port)||endpoint_ports.contains(&t.health_port)||(self.relay_enabled&&t.health_port==self.relay.port) { bail!("Conflicting tunnel health port"); }
@@ -167,4 +178,32 @@ mod tests {
  let mut cfg=Config::default();cfg.profiles.push(cfg.profiles[0].clone());assert!(cfg.validate().is_err());
  let d=tempfile::tempdir().unwrap();let bad=d.path().join("directory");fs::create_dir(&bad).unwrap();fs::write(bad.join("keep"),b"original").unwrap();
  assert!(atomic_write(&bad,b"replacement").is_err());assert_eq!(fs::read(bad.join("keep")).unwrap(),b"original");
+}
+
+#[cfg(test)]
+mod lan_profile_tests {
+    use super::*;
+    use crate::discovery::Origin;
+    #[test] fn legacy_local_profile_defaults_to_loopback() {
+        let p: Profile = serde_json::from_str(r#"{"id":"old","name":"Old","endpoint":"http://127.0.0.1:9010/mcp"}"#).unwrap();
+        assert_eq!(p.origin, Origin::Local);
+        assert!(!p.lan_authorized);
+        p.validate().unwrap();
+    }
+    #[test] fn lan_origin_requires_explicit_consent_and_no_remote_process() {
+        let mut p = Profile{id:"lan".into(), name:"LAN".into(), endpoint:"http://192.168.1.25:9010/mcp".into(), origin:Origin::Lan, ..Default::default()};
+        assert!(p.validate().is_err());
+        p.lan_authorized=true;
+        p.validate().unwrap();
+        p.mode=LaunchMode::Direct; p.executable="remote.exe".into();
+        assert!(p.validate().is_err());
+        p.mode=LaunchMode::Observe;
+        p.tunnel=Some(crate::tunnel::Binding::default());
+        assert!(p.validate().is_err());
+    }
+    #[test] fn lan_origin_port_does_not_conflict_with_local_agent() {
+        let mut cfg=Config::default();
+        cfg.profiles.push(Profile{id:"lan".into(),name:"LAN".into(),endpoint:"http://192.168.1.25:8080/mcp".into(),origin:Origin::Lan,lan_authorized:true,tunnel:Some(crate::tunnel::Binding{provider:crate::tunnel_provider::Kind::Cloudflare,health_port:8080,..Default::default()}),..Default::default()});
+        cfg.validate().unwrap();
+    }
 }

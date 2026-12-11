@@ -57,9 +57,9 @@ fn http()->Result<reqwest::Client>{Ok(reqwest::Client::builder().no_proxy().redi
 async fn status(b:&Binding,path:&str)->Result<bool>{if !valid_path(path){bail!("Invalid loopback health path");}Ok(http()?.get(format!("{}{path}",b.health_url())).send().await?.status().is_success())}
 async fn diagnose_external(p:&Profile)->Result<String>{
  let b=p.tunnel.as_ref().context("Missing tunnel binding")?;
- let endpoint=if p.probe_auth_secret.is_empty(){Some(crate::discovery::probe(&p.endpoint).await.is_ok())}else{None};
+ let endpoint=if p.probe_auth_secret.is_empty(){Some(crate::discovery::probe_origin(&p.endpoint,p.origin,p.lan_authorized,false,None).await.0==crate::discovery::ProbeStatus::Reachable)}else{None};
  let ready=b.provider.adapter().health(b).await.unwrap_or(false);
- Ok(format!("Local MCP: {} · provider local readiness: {} · remote routing/authentication not verified",match endpoint{Some(true)=>"ready",Some(false)=>"unavailable",None=>"authenticated probe is shown in Inspector"},if ready{"ready"}else{"unavailable"}))
+ Ok(format!("MCP origin: {} · provider local readiness: {} · remote routing/authentication not verified",match endpoint{Some(true)=>"ready",Some(false)=>"unavailable",None=>"authenticated probe is shown in Inspector"},if ready{"ready"}else{"unavailable"}))
 }
 impl TunnelProvider for Cloudflare{
  fn validate(&self,b:&Binding,m:&LaunchMode)->Result<()>{

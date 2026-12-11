@@ -284,4 +284,10 @@
   "rec_not_configured": "No matching local profile",
   "rec_executable_found": "Configured executable found (not verified)",
   "rec_executable_missing": "Configured executable not detected"
+,
+  "origin_local": "This computer",
+  "origin_lan": "Another computer on the local network",
+  "lan_origin_hint": "Enter a literal private IP, MCP port and path. On the other PC bind MCP to its LAN interface, restrict the firewall to this computer, and configure authentication where needed. TunnelDeck never manages the remote process.",
+  "lan_origin_ack": "I authorize MCP checks to this specific trusted LAN origin",
+  "lan_openai_unavailable": "OpenAI LAN routing is not supported yet; use a reviewed authenticated external provider route."
 }

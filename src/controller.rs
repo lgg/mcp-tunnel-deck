@@ -90,12 +90,11 @@ fn save_config(previous:&Config,next:&Config,root:&Path)->anyhow::Result<()>{
     Ok(())
 }
 async fn inspect_profile(profile:&crate::config::Profile,root:&std::path::Path,metadata:bool)->(discovery::ProbeStatus,Option<discovery::ServerInfo>){
-    use discovery::McpProbeV1;
-    if profile.probe_auth_secret.is_empty(){return discovery::LocalProbe.verify(&profile.endpoint,metadata,None).await;}
+    if profile.probe_auth_secret.is_empty(){return discovery::probe_origin(&profile.endpoint,profile.origin,profile.lan_authorized,metadata,None).await;}
     let vault=DpapiVault::new(root.join("secrets"));
     let Ok(token)=vault.get(&profile.probe_auth_secret)else{return (discovery::ProbeStatus::AuthRequired,None);};
     let Ok(token)=std::str::from_utf8(&token)else{return (discovery::ProbeStatus::AuthRequired,None);};
-    discovery::LocalProbe.verify(&profile.endpoint,metadata,Some(token)).await
+    discovery::probe_origin(&profile.endpoint,profile.origin,profile.lan_authorized,metadata,Some(token)).await
 }
 async fn health_batch(config:Config,root:PathBuf)->(BTreeMap<String,Reading>,BTreeMap<String,Reading>){
     let limit=Arc::new(tokio::sync::Semaphore::new(8));
