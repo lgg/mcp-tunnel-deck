@@ -152,14 +152,18 @@ async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Dura
     use tokio::io::AsyncReadExt;
     use std::process::Stdio;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child=cmd.spawn().context("Diagnostic process failed to start")?;
+    use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
+    let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
+    #[cfg(windows)]wrapped.wrap(process_wrap::tokio::JobObject);
+    #[cfg(unix)]wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
+    let mut child=wrapped.spawn().context("Diagnostic process failed to start")?;
     let out=child.stdout.take().context("Missing stdout pipe")?;let err=child.stderr.take().context("Missing stderr pipe")?;
     async fn read_cap(reader:impl tokio::io::AsyncRead+Unpin,limit:usize)->Result<Vec<u8>>{
         let mut bytes=Vec::new();reader.take((limit+1) as u64).read_to_end(&mut bytes).await?;
         if bytes.len()>limit{bail!("Diagnostic output exceeds size limit");}Ok(bytes)
     }
     tokio::time::timeout(timeout,async{
-        let (stdout,stderr,status)=tokio::try_join!(read_cap(out,limit),read_cap(err,limit),async{Ok::<_,anyhow::Error>(child.wait().await?)})?;
+        let (stdout,stderr,status)=tokio::try_join!(read_cap(out,limit),read_cap(err,limit),async{Ok::<_,anyhow::Error>(Box::into_pin(child.wait()).await?)})?;
         Ok(std::process::Output{status,stdout,stderr})
     }).await?
 }
@@ -188,10 +192,11 @@ pub(crate) async fn doctor_openai(profile:&Profile,vault:&dyn SecretProvider)->R
     Ok(format!("Tunnel doctor failed: {} · {}",output.status,crate::supervisor::classify_output(&combined).unwrap_or("Check profile, credentials, permissions and endpoint")))
 }
 pub fn find_binary(root:&Path,name:&str)->Result<PathBuf>{
-    let mut found=Vec::new();let mut stack=vec![(root.to_path_buf(),0)];
+    if !crate::sessions::plain_directory(root){bail!("Invalid managed binary directory");}
+    let mut found=Vec::new();let mut stack=vec![(root.to_path_buf(),0)];let mut count=0usize;
     while let Some((dir,depth))=stack.pop(){
         if depth>4{continue;}
-        for entry in std::fs::read_dir(dir)?{let entry=entry?;let kind=entry.file_type()?;if kind.is_symlink(){continue;}if kind.is_dir(){stack.push((entry.path(),depth+1));}else if kind.is_file()&&entry.file_name()==name{found.push(entry.path());}}
+        for entry in std::fs::read_dir(dir)?{let entry=entry?;count+=1;if count>16000{bail!("Managed binary directory too large");}let path=entry.path();if crate::sessions::plain_directory(&path){stack.push((path,depth+1));}else if crate::sessions::plain_file(&path)&&entry.file_name()==name{found.push(path);}}
     }
     if found.len()!=1{bail!("Expected exactly one {name}");}Ok(found.remove(0))
 }

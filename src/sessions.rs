@@ -50,7 +50,10 @@ impl SessionStore{
   let path=self.directory(id)?.join("runner-status.json");
   if !plain_file(&path)||std::fs::metadata(&path)?.len()>4096{bail!("Runner report missing or invalid");}
   let report:RunnerReport=serde_json::from_slice(&std::fs::read(path)?).context("Invalid runner report")?;
-  report.validate(id,crate::relay::now())?;Ok(report)
+  report.validate(id,crate::relay::now())?;
+  let cursor=self.directory(id)?.join("runner-report-cursor.json");
+  if cursor.exists(){if !plain_file(&cursor)||std::fs::metadata(&cursor)?.len()>4096{bail!("Invalid runner report cursor");}let last:RunnerReport=serde_json::from_slice(&std::fs::read(&cursor)?)?;if last.schema!=1||last.session_id!=id||report.sequence<last.sequence||report.timestamp<last.timestamp||(report.sequence==last.sequence&&report!=last){bail!("Stale or conflicting runner report sequence");}if report==last{return Ok(report);}}
+  crate::config::atomic_write(&cursor,&serde_json::to_vec_pretty(&report)?)?;Ok(report)
  }
 }
 pub fn plain_file_for_ui(path:&Path)->bool{plain_file(path)}
@@ -58,7 +61,7 @@ pub(crate) fn plain_file(path:&Path)->bool{std::fs::symlink_metadata(path).map(|
 pub(crate) fn plain_directory(path:&Path)->bool{std::fs::symlink_metadata(path).map(|m|m.file_type().is_dir()&&!m.file_type().is_symlink()&&!reparse(&m)).unwrap_or(false)}
 #[cfg(windows)]fn reparse(m:&std::fs::Metadata)->bool{use std::os::windows::fs::MetadataExt;m.file_attributes()&0x400!=0}
 #[cfg(not(windows))]fn reparse(_:&std::fs::Metadata)->bool{false}
-#[derive(Clone,Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerReport{pub schema:u32,pub session_id:String,pub sequence:u64,pub timestamp:i64,pub outcome:Outcome,pub retry_count:u32}
 impl RunnerReport{
@@ -75,4 +78,12 @@ impl RunnerReport{
  use super::*;
  #[test]fn isolated_checkpoints(){let d=tempfile::tempdir().unwrap();let s=SessionStore::new(d.path());let id=uuid::Uuid::new_v4().simple().to_string();let cp=Checkpoint{project:"repo".into(),goal:"goal".into(),..Default::default()};s.save(&id,&cp).unwrap();assert_eq!(s.list().unwrap().len(),1);assert_eq!(s.load(&id).unwrap().project,"repo");assert!(s.load("../secret").is_err());assert!(s.handoff(&id,&cp).unwrap().is_file());}
  #[test]fn stale_and_quota(){let mut r=RunnerReport{schema:1,session_id:LEGACY.into(),sequence:1,timestamp:1000,outcome:Outcome::QuotaLimited,retry_count:0};assert!(r.validate(LEGACY,1001).is_ok());assert_eq!(r.proposed_decision(&Checkpoint::default()),Decision::WaitForCapacity);assert!(r.validate(LEGACY,1400).is_err());r.session_id="different".into();assert!(r.validate(LEGACY,1001).is_err());}
+}
+
+#[cfg(test)]#[test]fn external_report_sequence_cannot_regress_or_change(){
+ let d=tempfile::tempdir().unwrap();let s=SessionStore::new(d.path());let path=d.path().join("runner-status.json");
+ let mut report=RunnerReport{schema:1,session_id:LEGACY.into(),sequence:2,timestamp:crate::relay::now(),outcome:Outcome::Running,retry_count:0};
+ let write=|r:&RunnerReport|crate::config::atomic_write(&path,&serde_json::to_vec(r).unwrap()).unwrap();
+ write(&report);assert_eq!(s.report(LEGACY).unwrap(),report);assert!(s.report(LEGACY).is_ok());
+ report.outcome=Outcome::Completed;write(&report);assert!(s.report(LEGACY).is_err());report.sequence=1;write(&report);assert!(s.report(LEGACY).is_err());report.sequence=3;write(&report);assert!(s.report(LEGACY).is_ok());
 }

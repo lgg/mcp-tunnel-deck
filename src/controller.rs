@@ -258,7 +258,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::DiscardUpdateIntent)=>{if !update.busy&&!update.exit_for_update{message=match crate::replace_app::acknowledge_interrupted(&root){Ok(())=>{startup_pending=false;"Interrupted update intent cleared; start profiles manually".into()},Err(e)=>e.to_string()};}}
 
                     Some(Action::ExportDiagnostics)=>{
-                        let payload=serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"events":events.recent(),"profiles":all.values().map(|s|serde_json::json!({"id":s.profile.id,"state":format!("{:?}",s.state),"pid":s.pid(),"restart_count":s.failures})).collect::<Vec<_>>(),"relay_running":relay.is_some(),"ip_guard_enabled":config.ip.enabled});
+                        let profiles=all.values().map(|s|crate::event_log::SupportProfile{id:&s.profile.id,state:s.state,pid:s.pid(),restart_count:s.failures,mcp_status:health.get(&s.profile.id).copied().and_then(Reading::probe_status),tunnel_ready:reading(&tunnel_health,&s.profile.id)}).collect::<Vec<_>>();let payload=crate::event_log::support_bundle(&profiles,&events.recent(),relay.is_some(),config.ip.enabled);
                         let path=root.join("diagnostics.json");message=match serde_json::to_vec_pretty(&payload).map_err(anyhow::Error::from).and_then(|bytes|crate::config::atomic_write(&path,&bytes)){Ok(())=>format!("Redacted diagnostics saved: {}",path.display()),Err(e)=>e.to_string()};
                     }
                     Some(Action::Shutdown)|None=>{if let Some(r)=&relay{r.set_authorization(Authorization::Blocked);}if let Some(task)=doctor_task.take(){task.abort();let _=task.await;}if let Some(task)=runner_task.take(){task.abort();let _=task.await;}if let Some(id)=runner_active.take(){let _=crate::runner::mark_uncertain(&root,&id);}if let Some(task)=docker_probe_task.take(){task.abort();let _=task.await;}stop_relay(&mut relay).await;for id in config.start_order().unwrap_or_default().into_iter().rev(){if let Some(s)=all.get_mut(&id){s.stop().await;}}break;}
@@ -348,3 +348,5 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 }
 
 #[cfg(test)]#[test]fn authorization_is_not_a_restartable_offline_reading(){use discovery::ProbeStatus;for status in [ProbeStatus::AuthRequired,ProbeStatus::Unsupported,ProbeStatus::Unknown]{let r=Reading::mcp(status);assert_eq!(r.fresh(),None);assert_eq!(r.probe_status(),Some(status));}assert_eq!(Reading::mcp(ProbeStatus::Unreachable).fresh(),Some(false));assert_eq!(Reading::mcp(ProbeStatus::Reachable).fresh(),Some(true));}
+
+#[cfg(test)]#[tokio::test]async fn loopback_conflict_is_detected_without_touching_listener(){let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let endpoint=format!("http://{}/mcp",listener.local_addr().unwrap());assert!(occupied(&endpoint).await);assert!(occupied(&endpoint).await);}

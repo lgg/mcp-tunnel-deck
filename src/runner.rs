@@ -104,6 +104,7 @@ pub fn dry_run(root:&Path,id:&str,settings:&Settings)->Result<()> {
  settings.validate()?;let store=SessionStore::new(root);let cp=store.load(id)?;
  if matches!(cp.outcome,Outcome::QuotaLimited|Outcome::ApprovalRequired|Outcome::Uncertain|Outcome::Completed|Outcome::Stopped|Outcome::ContextFull|Outcome::Running){bail!("Checkpoint requires manual review before a new runner start");}
  if state(root,id)?.map(|s|s.uncertain()||matches!(s.status.as_str(),"quota_limited"|"approval_required"|"context_full"|"completed"|"stopped"|"transient_failure")).unwrap_or(false){bail!("Existing runner state requires review; do not blindly restart");}
+ if settings.retry_limit>cp.retry_limit.saturating_sub(cp.retry_count){bail!("Runner retries exceed the checkpoint retry budget");}
  let _=history(root,id)?;Ok(())
 }
 #[derive(Clone,Default)]
@@ -154,14 +155,14 @@ pub async fn run_controlled(root:PathBuf,id:String,settings:Settings,policy:IpPo
  loop{
   let nonce=uuid::Uuid::new_v4().simple().to_string();
   let mut current=RunState::new(&id,&nonce,attempt,"waiting_ip");save(&root,&current)?;
-  loop{
+  let authorized_at=loop{
    if !boundary(&control,deadline,&root,&mut current).await?{return Ok(current);}
    current.status="waiting_ip".into();current.at=crate::relay::now();save(&root,&current)?;
    let gate=match tokio::time::timeout_at(deadline,policy.check(&HttpsIpProvider::new(policy.lookup_url.clone()))).await{Ok(g)=>g,Err(_)=>{current.status="blocked_ip".into();save(&root,&current)?;return Ok(current);}};
-   if gate.permits_start()&&!control.paused(){break;}
+   if gate.permits_start()&&!control.paused(){break crate::gate::ObservedAt::now();}
    if tokio::time::Instant::now()>=deadline{current.status="blocked_ip".into();current.at=crate::relay::now();save(&root,&current)?;return Ok(current);}
    tokio::time::sleep_until((tokio::time::Instant::now()+Duration::from_secs(3)).min(deadline)).await;
-  }
+  };
   let remaining=deadline.saturating_duration_since(tokio::time::Instant::now());
   if remaining.is_zero(){current.status="budget_exhausted".into();save(&root,&current)?;return Ok(current);}
   let result_path=dir.join(format!("runner-result-{nonce}.json"));
@@ -174,12 +175,14 @@ pub async fn run_controlled(root:PathBuf,id:String,settings:Settings,policy:IpPo
   let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
   #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
   #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
+  if control.paused()||!authorized_at.fresh(Duration::from_secs(4)){continue;}
   current.status="running".into();current.at=crate::relay::now();save(&root,&current)?;
+  if control.paused()||!authorized_at.fresh(Duration::from_secs(4))||tokio::time::Instant::now()>=deadline{current.status="waiting_ip".into();save(&root,&current)?;continue;}
   let mut child=match wrapped.spawn(){Ok(c)=>c,Err(_)=>{current.status="launch_failed".into();save(&root,&current)?;return Ok(current);}};
   // A running task is subject to the same opt-in stop-on-mismatch policy.
   // Cancellation or route change may leave external side effects uncertain.
   let (exit,heartbeat_stale)=tokio::select!{
-   result=tokio::time::timeout(remaining,Box::into_pin(child.wait()))=>(Some(result),false),
+   result=tokio::time::timeout_at(deadline,Box::into_pin(child.wait()))=>(Some(result),false),
    _=watch_ip(&policy),if policy.enabled&&policy.stop_on_mismatch=>(None,false),
    _=watch_heartbeat(&heartbeat_path,&id,&nonce,settings.heartbeat_seconds),if settings.heartbeat_seconds>0=>(None,true),
   };
@@ -190,7 +193,7 @@ pub async fn run_controlled(root:PathBuf,id:String,settings:Settings,policy:IpPo
   if !retry||attempt>=settings.retry_limit{return Ok(current);}
   let delay=Duration::from_secs(30_u64.saturating_mul(1_u64<<attempt.min(5)));
   if tokio::time::Instant::now()+delay>=deadline{return Ok(current);}
-  current.status="retry_wait".into();save(&root,&current)?;tokio::time::sleep(delay).await;if !boundary(&control,deadline,&root,&mut current).await?{return Ok(current);}attempt+=1;
+  current.status="retry_wait".into();save(&root,&current)?;let retry_at=tokio::time::Instant::now()+delay;while tokio::time::Instant::now()<retry_at{if control.paused()&&!boundary(&control,deadline,&root,&mut current).await?{return Ok(current);}tokio::time::sleep_until((tokio::time::Instant::now()+Duration::from_millis(250)).min(retry_at)).await;}if !boundary(&control,deadline,&root,&mut current).await?{return Ok(current);}attempt+=1;
  }
 }
 #[cfg(test)]mod tests{

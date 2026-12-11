@@ -34,3 +34,13 @@ impl EventLog{
   assert_eq!(log.recent().len(),200);let out=serde_json::to_string(&log.recent()).unwrap();assert!(!out.contains("private-value"));assert!(out.contains("redacted"));assert!(!fs::read_to_string(d.path().join("events.jsonl")).unwrap().contains("private-value"));
  }
 }
+
+pub struct SupportProfile<'a>{pub id:&'a str,pub state:crate::supervisor::State,pub pid:Option<u32>,pub restart_count:u32,pub mcp_status:Option<crate::discovery::ProbeStatus>,pub tunnel_ready:Option<bool>}
+pub fn support_bundle(profiles:&[SupportProfile<'_>],events:&[Event],relay_running:bool,ip_guard_enabled:bool)->serde_json::Value{
+ let rows=profiles.iter().map(|p|serde_json::json!({"id":if !p.id.is_empty()&&p.id.len()<=80&&p.id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){p.id}else{"redacted"},"state":format!("{:?}",p.state),"pid":p.pid,"restart_count":p.restart_count,"mcp_status":p.mcp_status.map(|s|format!("{s:?}")),"tunnel_ready":p.tunnel_ready})).collect::<Vec<_>>();
+ serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"events":events,"profiles":rows,"relay_running":relay_running,"ip_guard_enabled":ip_guard_enabled})
+}
+#[cfg(test)]#[test]fn support_bundle_never_contains_arbitrary_profile_text(){
+ let p=SupportProfile{id:"secret=credential",state:crate::supervisor::State::Failed,pid:None,restart_count:1,mcp_status:Some(crate::discovery::ProbeStatus::AuthRequired),tunnel_ready:None};
+ let out=support_bundle(&[p],&[],false,true).to_string();assert!(!out.contains("credential"));assert!(out.contains("AuthRequired"));assert!(out.contains("redacted"));
+}

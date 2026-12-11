@@ -1,0 +1,52 @@
+#![cfg(all(windows,feature="test-fixtures"))]
+use mcp_tunnel_deck::{config::{LaunchMode,Profile},gate::Gate,supervisor::{Supervisor,State},tunnel::{self,Binding,ClientMode,ClientSettings},vault::SecretProvider};
+use anyhow::Result;
+use std::{path::{Path,PathBuf},time::Duration};
+struct FixtureVault;
+impl SecretProvider for FixtureVault{
+ fn get(&self,id:&str)->Result<zeroize::Zeroizing<Vec<u8>>>{if id=="fixture"{Ok(zeroize::Zeroizing::new(b"fixture-value".to_vec()))}else{anyhow::bail!("Missing fixture reference")}}
+ fn put(&self,_:&str,_:&[u8])->Result<()>{anyhow::bail!("Read-only fixture")}
+}
+fn exe()->PathBuf{PathBuf::from(env!("CARGO_BIN_EXE_tunneldeck-fixture"))}
+fn direct(args:Vec<String>,cwd:&Path)->Profile{Profile{id:"fixture".into(),name:"Fixture".into(),mode:LaunchMode::Direct,executable:exe().to_string_lossy().into_owned(),args,cwd:Some(cwd.to_owned()),hide_console:true,restart:true,..Default::default()}}
+struct ProcessHandle(windows_sys::Win32::Foundation::HANDLE);
+impl ProcessHandle{
+ fn open(pid:u32)->Self{let h=unsafe{windows_sys::Win32::System::Threading::OpenProcess(0x00100000,0,pid)};assert!(!h.is_null());Self(h)}
+ fn wait(&self,ms:u32)->u32{unsafe{windows_sys::Win32::System::Threading::WaitForSingleObject(self.0,ms)}}
+}
+impl Drop for ProcessHandle{fn drop(&mut self){unsafe{windows_sys::Win32::Foundation::CloseHandle(self.0);}}}
+async fn marker(path:&Path)->String{let deadline=tokio::time::Instant::now()+Duration::from_secs(8);loop{if let Ok(s)=std::fs::read_to_string(path){if !s.is_empty(){return s;}}assert!(tokio::time::Instant::now()<deadline,"fixture marker missing");tokio::time::sleep(Duration::from_millis(50)).await;}}
+#[tokio::test]async fn owned_tree_is_cleaned_and_external_process_is_preserved(){
+ let d=tempfile::tempdir().unwrap();let file=d.path().join("grandchild.pid");
+ let mut external=tokio::process::Command::new(exe()).arg("sleep").kill_on_drop(true).spawn().unwrap();
+ let mut s=Supervisor::new(direct(vec!["tree".into(),file.to_string_lossy().into_owned()],d.path()));
+ s.request_start();s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;
+ let parent=ProcessHandle::open(s.pid().unwrap());let child=ProcessHandle::open(marker(&file).await.parse().unwrap());
+ assert_eq!(parent.wait(0),258);assert_eq!(child.wait(0),258);
+ s.stop().await;assert_eq!(parent.wait(5000),0);assert_eq!(child.wait(5000),0);assert!(external.try_wait().unwrap().is_none());
+ external.kill().await.unwrap();
+}
+#[tokio::test]async fn direct_argv_cwd_and_transient_recovery(){
+ let d=tempfile::tempdir().unwrap();let f=d.path().join("argv.json");let args=vec!["space with \"quotes\" and trailing slash\\".to_owned(),"literal & symbols".into()];
+ let mut p=direct([vec!["argv".into(),f.to_string_lossy().into_owned()],args.clone()].concat(),d.path());p.restart=false;
+ let mut s=Supervisor::new(p);s.request_start();s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;
+ let value:(PathBuf,Vec<String>)=serde_json::from_str(&marker(&f).await).unwrap();assert_eq!(value.0.canonicalize().unwrap(),d.path().canonicalize().unwrap());assert_eq!(value.1,args);s.stop().await;
+ let mut s=Supervisor::new(direct(vec!["crash".into()],d.path()));s.request_start();s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;
+ let deadline=tokio::time::Instant::now()+Duration::from_secs(5);while s.state!=State::Backoff{assert!(tokio::time::Instant::now()<deadline);tokio::time::sleep(Duration::from_millis(50)).await;s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;}
+ assert_eq!(s.failures,1);s.stop().await;s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;assert_eq!(s.state,State::Stopped);assert!(s.pid().is_none());
+}
+#[tokio::test]async fn fake_tunnel_version_doctor_health_and_retained_managed_versions(){
+ let d=tempfile::tempdir().unwrap();let root=d.path();let external=exe();assert_eq!(tunnel::version(&external).await.unwrap(),"9.0.0");
+ let l=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let port=l.local_addr().unwrap().port();drop(l);
+ let profile=Profile{id:"tunnel-fixture".into(),name:"Fixture tunnel".into(),mode:LaunchMode::Direct,endpoint:"http://127.0.0.1:9010/mcp".into(),tunnel:Some(Binding{health_port:port,tunnel_id_secret:"fixture".into(),api_key_secret:"fixture".into(),..Default::default()}),restart:false,..Default::default()};
+ let settings=ClientSettings{mode:ClientMode::External,external_exe:external.clone(),managed_version:String::new()};
+ let prepared=tunnel::prepare(&profile,&settings,root).unwrap();assert_eq!(tunnel::doctor(&prepared,&FixtureVault).await.unwrap(),"Tunnel doctor passed");
+ let mut s=Supervisor::new(prepared);s.request_start();s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;
+ let deadline=tokio::time::Instant::now()+Duration::from_secs(8);
+ loop{if tunnel::health(profile.tunnel.as_ref().unwrap()).await.unwrap_or(false){break;}assert!(tokio::time::Instant::now()<deadline);tokio::time::sleep(Duration::from_millis(100)).await;}
+ s.stop().await;assert!(!tunnel::health(profile.tunnel.as_ref().unwrap()).await.unwrap_or(false));
+ for tag in ["v8.0.0","v9.0.0"]{let dir=root.join("bin/tunnel-client").join(tag);std::fs::create_dir_all(&dir).unwrap();std::fs::copy(&external,dir.join("tunnel-client.exe")).unwrap();}
+ let mut managed=ClientSettings{mode:ClientMode::Managed,external_exe:external.clone(),managed_version:"v9.0.0".into()};
+ assert!(managed.binary(root).unwrap().ends_with("v9.0.0/tunnel-client.exe"));managed.managed_version="v8.0.0".into();assert!(managed.binary(root).unwrap().ends_with("v8.0.0/tunnel-client.exe"));
+ assert!(root.join("bin/tunnel-client/v9.0.0/tunnel-client.exe").is_file());assert_eq!(settings.binary(root).unwrap(),external);
+}

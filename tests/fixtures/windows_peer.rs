@@ -1,0 +1,32 @@
+//! Test-only executable, excluded from production builds and archives.
+use std::{env,fs,io::{Read,Write},net::TcpListener,path::PathBuf,process::{Command,Stdio},time::{Duration,Instant}};
+fn main(){
+ let args=env::args().skip(1).collect::<Vec<_>>();
+ match args.first().map(String::as_str){
+  Some("--version")=>println!("tunnel-client 9.0.0"),
+  Some("doctor")=>{
+   if env::var("CONTROL_PLANE_API_KEY").as_deref()!=Ok("fixture-value"){eprintln!("invalid api key: fixture-not-a-secret");std::process::exit(2);}
+   println!("fixture doctor passed");
+  },
+  Some("run")=>{
+   if env::var("CONTROL_PLANE_API_KEY").as_deref()!=Ok("fixture-value"){eprintln!("unauthorized");std::process::exit(2);}
+   let addr=args.windows(2).find(|a|a[0]=="--health.listen-addr").map(|a|a[1].as_str()).expect("fixture health address");
+   let listener=TcpListener::bind(addr).unwrap();listener.set_nonblocking(true).unwrap();let deadline=Instant::now()+Duration::from_secs(30);
+   while Instant::now()<deadline{
+    if let Ok((mut stream,_))=listener.accept(){let _=stream.set_read_timeout(Some(Duration::from_secs(1)));let mut buf=[0u8;2048];let _=stream.read(&mut buf);let _=stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");}
+    else{std::thread::sleep(Duration::from_millis(10));}
+   }
+  },
+  Some("sleep")=>std::thread::sleep(Duration::from_secs(30)),
+  Some("tree")=>{
+   let marker=PathBuf::from(&args[1]);
+   let mut child=Command::new(env::current_exe().unwrap()).arg("sleep").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+   fs::write(marker,child.id().to_string()).unwrap();let _=child.wait();
+  },
+  Some("argv")=>{
+   let marker=PathBuf::from(&args[1]);fs::write(marker,serde_json::to_vec(&(env::current_dir().unwrap(),&args[2..])).unwrap()).unwrap();
+  },
+  Some("crash")=>{eprintln!("fixture transient exit");std::process::exit(42);},
+  _=>std::process::exit(1)
+ }
+}

@@ -42,7 +42,7 @@ impl Supervisor{
                     if self.started.take().map(|t|t.elapsed()>=Duration::from_secs(60)).unwrap_or(false){self.failures=0;}
                     let hint=self.hint.lock().ok().and_then(|h|*h);
                     self.detail=format!("Process exited: {status}{}",hint.map(|h|format!(" · {h}")).unwrap_or_default());
-                    self.unhealthy_since=None;self.schedule_retry();
+                    self.unhealthy_since=None;if hint.is_some_and(permanent_hint){self.desired=false;self.state=State::Failed;}else if status.success()&&!self.profile.restart{self.desired=false;self.state=State::Stopped;}else{self.schedule_retry();}
                 }
                 Ok(None)=>{
                     if stop_on_mismatch&&!gate.permits_start(){self.kill_owned().await;self.state=State::WaitingForIp;return;}
@@ -56,7 +56,7 @@ impl Supervisor{
                     }else{self.unhealthy_since=None;}
                     self.state=State::Running;return;
                 }
-                Err(_)=>{self.detail="Unable to query child process".into();self.state=State::Failed;return;}
+                Err(_)=>{self.kill_owned().await;self.desired=false;self.detail="Unable to query owned process; stopped for review".into();self.state=State::Failed;return;}
             }
         }
         if !self.desired{return;}
@@ -64,7 +64,8 @@ impl Supervisor{
         if !dependency_ready{self.state=State::WaitingForDependency;return;}
         if self.failures>=8{self.state=State::Failed;return;}
         if Instant::now()<self.retry_at{self.state=State::Backoff;return;}
-        match build_command(&self.profile,vault).and_then(|mut cmd|cmd.spawn().context("Process launch failed")){
+        let mut command=match build_command(&self.profile,vault){Ok(c)=>c,Err(_)=>{self.desired=false;self.state=State::Failed;self.detail="Invalid launch configuration, missing working directory or unavailable secret; review profile".into();return;}};
+        match command.spawn().context("Process launch failed"){
             Ok(mut child)=>{
                 let hint=Arc::new(Mutex::new(None));self.hint=hint.clone();
                 if let Some(out)=child.stdout().take(){tokio::spawn(scan_diagnostics(out,hint.clone()));}
@@ -72,8 +73,9 @@ impl Supervisor{
                 self.child=Some(child);self.started=Some(Instant::now());self.state=State::Running;self.detail.clear();
             }
             Err(err)=>{
-                self.detail=format!("Launch failed: {err:#}");
+                self.detail="Unable to launch owned process; inspect runtime and permissions".into();
                 if let Some(io)=err.downcast_ref::<std::io::Error>(){
+                    self.detail=match io.kind(){std::io::ErrorKind::NotFound=>"Command or runtime not found; verify PATH and prerequisites",std::io::ErrorKind::PermissionDenied=>"Permission denied",std::io::ErrorKind::InvalidInput=>"Invalid executable or arguments",_=>"Process launch failed; inspect runtime and permissions"}.into();
                     if matches!(io.kind(),std::io::ErrorKind::NotFound|std::io::ErrorKind::PermissionDenied|std::io::ErrorKind::InvalidInput){self.desired=false;self.state=State::Failed;return;}
                 }
                 self.schedule_retry();
@@ -89,7 +91,7 @@ fn build_command(profile:&Profile,vault:&dyn SecretProvider)->Result<TokioComman
         LaunchMode::Observe=>bail!("Observed processes cannot be started"),
         LaunchMode::Direct=>{
             if profile.executable.trim().is_empty(){bail!("Executable is not configured");}
-            if cfg!(windows)&&profile.executable.to_ascii_lowercase().ends_with(".cmd"){bail!("Use CMD mode for .cmd scripts such as npx.cmd");}
+            if cfg!(windows)&&(profile.executable.to_ascii_lowercase().ends_with(".cmd")||profile.executable.to_ascii_lowercase().ends_with(".bat")){bail!("Use CMD mode for .cmd scripts such as npx.cmd");}
             let mut c=Command::new(&profile.executable);c.args(&profile.args);c
         }
         LaunchMode::Cmd=>{
@@ -128,6 +130,7 @@ async fn scan_diagnostics(mut input:impl AsyncRead+Unpin,hint:Arc<Mutex<Option<&
         if carry.len()>512{let mut start=carry.len()-512;while !carry.is_char_boundary(start){start+=1;}carry.drain(..start);}
     }
 }
+fn permanent_hint(s:&str)->bool{matches!(s,"Port already in use"|"Command or runtime not found; verify PATH and prerequisites"|"Required package/module missing; check the configured command"|"Authentication or authorization failed"|"Permission denied")}
 pub fn classify_output(s:&str)->Option<&'static str>{
     if s.contains("eaddrinuse")||s.contains("address already in use"){Some("Port already in use")}
     else if s.contains("not recognized as an internal")||s.contains("command not found")||s.contains("enoent"){Some("Command or runtime not found; verify PATH and prerequisites")}
