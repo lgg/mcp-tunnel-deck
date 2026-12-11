@@ -244,7 +244,7 @@ impl eframe::App for Deck {
                                         if ui.add_enabled(key.is_some()&&!pending,egui::Button::new(catalog.get("test_mcp"))).clicked(){let _=self.controller.tx.send(Action::TestMcp(p.clone(),true));}
                                         if pending{ui.spinner();ui.small(catalog.get("checking_mcp"));}
                                         if let Some(record)=key.as_ref().and_then(|k|snapshot.mcp_records.get(k)){show_mcp_record(ui,catalog,record,&self.config.mcp_checks);}
-                                        else if !pending{ui.small(catalog.get("health_unknown"));}
+                                        else if !pending{ui.small(catalog.get("health_unknown"));if !self.config.mcp_checks.enabled{ui.small(catalog.get("checks_manual_only"));}}
                                     });if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
                                     ui.label(catalog.get("launch_mode"));egui::ComboBox::from_id_salt("mode").width(ui.available_width().min(340.)).selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}if p.origin==Origin::Lan&&p.tunnel.is_none()&&mode!=LaunchMode::Observe{continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
@@ -700,7 +700,7 @@ fn show_remote_check(ui:&mut egui::Ui,catalog:&Catalog,snapshot:&mcp_tunnel_deck
     ui.horizontal_wrapped(|ui|{
         if ui.add_enabled(valid&&snapshot.remote_pending.is_none(),egui::Button::new(catalog.get("remote_test"))).clicked(){let _=tx.send(Action::TestRemote(key.0.clone(),key.1.clone()));}
         if snapshot.remote_pending.as_ref()==Some(&key){ui.spinner();}
-        if let Some((checked,status,at))=&snapshot.remote_record{if checked==&key{let date:chrono::DateTime<chrono::Local>=(*at).into();ui.small(format!("{} · {}",catalog.get(status.key()),date.format("%Y-%m-%d %H:%M")));}}
+        if let Some((status,at))=snapshot.remote_records.get(&key){let date:chrono::DateTime<chrono::Local>=(*at).into();ui.small(format!("{} · {}",catalog.get(status.key()),date.format("%Y-%m-%d %H:%M")));}
     });
     ui.small(catalog.get("remote_test_hint"));
 }

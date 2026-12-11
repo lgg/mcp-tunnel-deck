@@ -72,9 +72,9 @@ impl Queue {
     pub fn enqueue(&mut self,p:&Profile,manual:bool,event_after_start:bool){
         let Some(k)=Key::of(p)else{return;};
         if let Some((running,is_manual))=&mut self.running {
-            if *running==k {if manual{*is_manual=true;}return;}
+            if *running==k {if manual{*is_manual=true;}if !event_after_start{return;}}
         }
-        if let Some(q)=self.waiting.get_mut(&k){if manual{q.manual=true;q.due=Instant::now();}return;}
+        if let Some(q)=self.waiting.get_mut(&k){if manual{q.manual=true;q.due=Instant::now();}else if event_after_start&&!q.manual{q.due=Instant::now()+Duration::from_secs(10);}return;}
         if self.waiting.len()>=200{return;}
         let now=Instant::now();
         let recently=self.records.get(&k).is_some_and(|r|r.fresh(Duration::from_secs(10)));
@@ -131,7 +131,7 @@ pub fn route_hint(profiles:&[Profile])->Vec<Option<std::net::IpAddr>>{
         if ip.is_loopback(){return None;}
         Some(SocketAddr::new(ip,u.port_or_known_default()?))
     });
-    let defaults=["192.0.2.1:9".parse().unwrap(),"[2001:db8::1]:9".parse().unwrap()];
+    let defaults:[SocketAddr;2]=["192.0.2.1:9".parse().unwrap(),"[2001:db8::1]:9".parse().unwrap()];
     defaults.into_iter().chain(targets).map(|target|{
         let bind=if target.is_ipv4(){"0.0.0.0:0"}else{"[::]:0"};
         let socket=UdpSocket::bind(bind).ok()?;

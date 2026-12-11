@@ -44,7 +44,7 @@ pub fn section(ui:&mut egui::Ui,title:&str,hint:&str,body:impl FnOnce(&mut egui:
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct Counts{pub local:usize,pub tunnels:usize,pub waiting:usize,pub offline:usize,pub total:usize}
 pub fn counts(s:&Snapshot)->Counts{
- let mut c=Counts::default();for e in &s.entries{c.total+=1;if e.provider.is_some(){if e.tunnel_ready==Some(true){c.tunnels+=1;}else if e.desired&&matches!(e.state,State::WaitingForIp|State::WaitingForDependency|State::Backoff|State::Running){c.waiting+=1;}else{c.offline+=1;}}else if e.reachable==Some(true){c.local+=1;}else if e.desired&&matches!(e.state,State::WaitingForIp|State::WaitingForDependency|State::Backoff|State::Running){c.waiting+=1;}else{c.offline+=1;}}
+ let mut c=Counts::default();for e in &s.entries{c.total+=1;if e.provider.is_some(){if e.tunnel_ready==Some(true){c.tunnels+=1;}else if e.desired&&matches!(e.state,State::WaitingForIp|State::WaitingForDependency|State::Backoff|State::Running){c.waiting+=1;}else{c.offline+=1;}}else if e.reachable==Some(true){c.local+=1;}else if e.reachable.is_none(){c.waiting+=1;}else if e.desired&&matches!(e.state,State::WaitingForIp|State::WaitingForDependency|State::Backoff|State::Running){c.waiting+=1;}else{c.offline+=1;}}
  c
 }
 pub fn state(s:&Snapshot)->u8{if s.entries.iter().any(|e|e.state==State::Failed)||matches!(s.gate,Gate::Mismatch(_)|Gate::Unavailable){2}else if counts(s).local+counts(s).tunnels>0{1}else{0}}
