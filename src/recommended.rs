@@ -142,3 +142,39 @@ pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
 }
 
 #[cfg(test)]mod extension_tests{use super::*;#[test]fn extensions_are_data_only_and_reject_duplicates(){let dir=tempfile::tempdir().unwrap();let value:serde_json::Value=serde_json::from_str(include_str!("../catalog/recommended.json")).unwrap();let mut item=value.as_array().unwrap().iter().find(|r|r.get("id").and_then(|v|v.as_str())==Some("playwright")).unwrap().clone();item["id"]=serde_json::json!("custom-example");item["windows_download"]=serde_json::json!("");let path=dir.path().join("custom.json");std::fs::write(&path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).unwrap().iter().any(|r|r.id=="custom-example"));item["id"]=serde_json::json!("playwright");std::fs::write(path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).is_err());}}
+
+/// Resolve only a curated repository, not a user-provided URL or executable.
+pub fn asset_repo(id:&str)->Option<&'static str>{match id{"browser-neo"=>Some("browseros-ai/BrowserOS"),"github"=>Some("github/github-mcp-server"),"docker-gateway"=>Some("docker/mcp-gateway"),_=>None}}
+#[derive(Deserialize)]struct AssetRelease{draft:bool,prerelease:bool,tag_name:String,assets:Vec<ReleaseAsset>}
+#[derive(Deserialize)]struct ReleaseAsset{name:String,browser_download_url:String,size:u64}
+fn select_asset(repo:&str,release:&AssetRelease,arch:&str)->Result<Option<String>>{
+ if release.draft||release.prerelease||release.tag_name.is_empty(){bail!("Not a stable release");}
+ let markers:&[&str]=match arch{"x86_64"=>&["x64","amd64","x86_64"],"aarch64"=>&["arm64","aarch64"],_=>return Ok(None)};
+ let other:&[&str]=if arch=="x86_64"{&["arm64","aarch64","i686","x86-32"]}else{&["x64","amd64","x86_64","i686"]};
+ let mut candidates=Vec::new();
+ for a in &release.assets{
+  let n=a.name.to_ascii_lowercase();
+  if a.size==0||a.size>1024*1024*1024||!n.ends_with(".exe")||!n.contains("win")||!markers.iter().any(|m|n.contains(m))||other.iter().any(|m|n.contains(m))||n.contains("debug"){continue;}
+  let url=reqwest::Url::parse(&a.browser_download_url)?;
+  let expected=format!("/{repo}/releases/download/");
+  if url.scheme()!="https"||url.host_str()!=Some("github.com")||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||!url.path().starts_with(&expected)||url.path_segments().and_then(|mut p|p.next_back())!=Some(a.name.as_str()){continue;}
+  candidates.push(url.to_string());
+ }
+ if candidates.len()>1{bail!("Multiple matching Windows assets; choose from the official release page");}
+ Ok(candidates.pop())
+}
+pub async fn resolve_windows_asset(id:&str)->Result<Option<String>>{
+ let repo=asset_repo(id).ok_or_else(||anyhow::anyhow!("No curated native release repository"))?;
+ let client=reqwest::Client::builder().user_agent("TunnelDeck").redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(12)).build()?;
+ let mut res=client.get(format!("https://api.github.com/repos/{repo}/releases/latest")).send().await.map_err(|_|anyhow::anyhow!("Release lookup failed"))?.error_for_status().map_err(|e|anyhow::anyhow!("Release lookup HTTP {}",e.status().map(|s|s.as_u16()).unwrap_or(0)))?;
+ let mut bytes=Vec::new();while let Some(chunk)=res.chunk().await?{if bytes.len()+chunk.len()>2*1024*1024{bail!("Release metadata too large");}bytes.extend_from_slice(&chunk);}
+ select_asset(repo,&serde_json::from_slice(&bytes)?,std::env::consts::ARCH)
+}
+#[cfg(test)]mod asset_tests{
+ use super::*;
+ #[test]fn architecture_and_origin_must_match(){
+ let mut release:AssetRelease=serde_json::from_value(serde_json::json!({"draft":false,"prerelease":false,"tag_name":"v1","assets":[{"name":"app-windows-x64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-x64.exe","size":10},{"name":"app-windows-arm64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-arm64.exe","size":10}]})).unwrap();
+ assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().unwrap().ends_with("x64.exe"));
+ release.assets[0].browser_download_url="https://example.com/app-windows-x64.exe".into();assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().is_none());
+ }
+}

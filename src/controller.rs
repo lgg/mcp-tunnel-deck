@@ -257,7 +257,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                 match result{
                     Some(ResultEvent::Gate(value,at,g,e)) if g==generation&&e==gate_epoch=>{gate=value;gate_time=Some(at);running_gate_time=Some(at);gate_pending=false;},
                     Some(ResultEvent::Health(h,t,g)) if g==generation=>{health=h;tunnel_health=t;health_time=Some(Instant::now());health_pending=false;},
-                    Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("Found {} MCP endpoints",found.len());},Err(e)=>message=e.to_string(),}},
+                    Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("{} verified MCP endpoints; {} candidates checked",found.iter().filter(|f|f.info.is_some()).count(),found.len());},Err(e)=>message=e.to_string(),}},
                     Some(ResultEvent::Inspect(epoch,r)) if epoch==inspect_epoch=>match r{Ok(v)=>{message=if v.metadata_complete{"MCP handshake and metadata succeeded; tool execution not tested"}else{"MCP handshake succeeded; metadata incomplete or paginated"}.into();inspector=Some(v);},Err(e)=>{inspector=None;message=e.to_string();}},
                     Some(ResultEvent::DockerInventory(r))=>{docker_pending=false;match r{Ok(v)=>{docker_status=format!("{} configured profile(s); runtime not verified",v.profiles.len());docker_inventory=Some(v);},Err(e)=>{docker_status=e.to_string();docker_inventory=None;}}},
                     Some(ResultEvent::DockerProbe(epoch,r)) if epoch==docker_probe_epoch=>{docker_probe_busy=false;docker_probe_task=None;match r{Ok(v)=>docker_probe=Some(v),Err(e)=>docker_probe_error=e.to_string()}},
