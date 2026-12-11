@@ -3,7 +3,7 @@ use anyhow::{bail,Context,Result};
 use serde::{Deserialize,Serialize};
 use std::{path::{Path,PathBuf},time::Duration,process::Stdio};
 use crate::{checkpoint::Outcome,gate::{IpPolicy,HttpsIpProvider},sessions::SessionStore};
-use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
+use crate::owned_process::OwnedChild;
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
 pub struct Settings{pub executable:PathBuf,pub args:Vec<String>,pub cwd:PathBuf,pub timeout_seconds:u64,pub retry_limit:u32,pub heartbeat_seconds:u64}
@@ -173,21 +173,20 @@ pub async fn run_controlled(root:PathBuf,id:String,settings:Settings,policy:IpPo
   cmd.args(&settings.args).current_dir(&settings.cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
    .env("TUNNELDECK_SESSION_ID",&id).env("TUNNELDECK_ATTEMPT_ID",&nonce)
    .env("TUNNELDECK_CHECKPOINT",dir.join("checkpoint.json")).env("TUNNELDECK_RESULT",&result_path).env("TUNNELDECK_HEARTBEAT",&heartbeat_path).kill_on_drop(true);
-  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
-  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
-  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
+  let mut wrapped=crate::owned_process::command(cmd,true);
   if control.paused()||!authorized_at.fresh(Duration::from_secs(4)){continue;}
   current.status="running".into();current.at=crate::relay::now();save(&root,&current)?;
   if control.paused()||!authorized_at.fresh(Duration::from_secs(4))||tokio::time::Instant::now()>=deadline{current.status="waiting_ip".into();save(&root,&current)?;continue;}
-  let mut child=match wrapped.spawn(){Ok(c)=>c,Err(_)=>{current.status="launch_failed".into();save(&root,&current)?;return Ok(current);}};
+  let mut child=match OwnedChild::spawn(&mut wrapped){Ok(c)=>c,Err(_)=>{current.status="launch_failed".into();save(&root,&current)?;return Ok(current);}};
   // A running task is subject to the same opt-in stop-on-mismatch policy.
   // Cancellation or route change may leave external side effects uncertain.
   let (exit,heartbeat_stale)=tokio::select!{
-   result=tokio::time::timeout_at(deadline,Box::into_pin(child.wait()))=>(Some(result),false),
+   result=tokio::time::timeout_at(deadline,child.wait_root())=>(Some(result),false),
    _=watch_ip(&policy),if policy.enabled&&policy.stop_on_mismatch=>(None,false),
    _=watch_heartbeat(&heartbeat_path,&id,&nonce,settings.heartbeat_seconds),if settings.heartbeat_seconds>0=>(None,true),
   };
-  let success=match exit{Some(Ok(Ok(s)))=>s.success(),_=>{let _=child.start_kill();let _=tokio::time::timeout(Duration::from_secs(5),Box::into_pin(child.wait())).await;current.status=if heartbeat_stale{"stale_heartbeat"}else{"uncertain"}.into();current.at=crate::relay::now();save(&root,&current)?;return Ok(current);}};
+  let success=match exit{Some(Ok(Ok(s)))=>s.success(),_=>{let _=child.start_kill();let _=tokio::time::timeout(Duration::from_secs(5),child.wait_root()).await;current.status=if heartbeat_stale{"stale_heartbeat"}else{"uncertain"}.into();current.at=crate::relay::now();save(&root,&current)?;return Ok(current);}};
+  // Terminate any descendants before accepting the primary child's final report.
   drop(child);
   let report=std::fs::metadata(&result_path).ok().filter(|m|crate::sessions::plain_file(&result_path)&&m.len()<=4096).and_then(|_|std::fs::read(&result_path).ok()).and_then(|bytes|serde_json::from_slice::<ResultReport>(&bytes).ok());
   let (status,retry)=disposition(report,&id,&nonce,success);current.status=status.into();current.at=crate::relay::now();save(&root,&current)?;

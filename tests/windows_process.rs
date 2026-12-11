@@ -51,15 +51,29 @@ async fn marker(path:&Path)->String{let deadline=tokio::time::Instant::now()+Dur
  assert!(root.join("bin/tunnel-client/v9.0.0/tunnel-client.exe").is_file());assert_eq!(settings.binary(root).unwrap(),external);
 }
 
-#[tokio::test]async fn dependency_loss_and_drop_clean_owned_descendants(){
- let d=tempfile::tempdir().unwrap();
- for mode in ["tree","tree-crash"]{
-  let f=d.path().join(format!("{mode}.pid"));let mut s=Supervisor::new(direct(vec![mode.into(),f.to_string_lossy().into_owned()],d.path()));
-  s.request_start();s.tick(&Gate::Disabled,false,false,None,&FixtureVault).await;assert_eq!(s.state,State::WaitingForDependency);assert!(s.pid().is_none());
-  s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;let child=ProcessHandle::open(marker(&f).await.parse().unwrap());
-  if mode=="tree-crash"{let deadline=tokio::time::Instant::now()+Duration::from_secs(5);while s.state!=State::Backoff{assert!(tokio::time::Instant::now()<deadline);tokio::time::sleep(Duration::from_millis(50)).await;s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;}}else{drop(s);}
-  assert_eq!(child.wait(5000),0);
- }
+async fn start_tree(mode:&str,dir:&Path)->(Supervisor,ProcessHandle,ProcessHandle){
+ let f=dir.join(format!("{mode}.pid"));let mut s=Supervisor::new(direct(vec![mode.into(),f.to_string_lossy().into_owned()],dir));
+ s.request_start();s.tick(&Gate::Disabled,false,false,None,&FixtureVault).await;
+ assert_eq!(s.state,State::WaitingForDependency);assert!(s.pid().is_none());
+ s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;
+ let parent=ProcessHandle::open(s.pid().unwrap());let child=ProcessHandle::open(marker(&f).await.parse().unwrap());
+ (s,parent,child)
+}
+#[tokio::test]async fn supervisor_drop_terminates_the_entire_owned_tree(){
+ let d=tempfile::tempdir().unwrap();let (s,parent,child)=start_tree("tree",d.path()).await;
+ drop(s);assert_eq!(parent.wait(5000),0,"root must exit on drop");assert_eq!(child.wait(5000),0,"descendant must exit on drop");
+}
+#[tokio::test]async fn root_crash_cleans_descendants_before_retry(){
+ let d=tempfile::tempdir().unwrap();let (mut s,parent,child)=start_tree("tree-crash",d.path()).await;
+ assert_eq!(parent.wait(5000),0,"fixture root must crash");
+ let deadline=tokio::time::Instant::now()+Duration::from_secs(5);
+ while s.state!=State::Backoff{assert!(tokio::time::Instant::now()<deadline,"root crash must be observed promptly");tokio::time::sleep(Duration::from_millis(50)).await;s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;}
+ assert_eq!(child.wait(5000),0,"descendant must exit before retry");s.stop().await;
+}
+#[tokio::test]async fn dependency_loss_stops_the_entire_owned_tree(){
+ let d=tempfile::tempdir().unwrap();let (mut s,parent,child)=start_tree("tree",d.path()).await;
+ s.tick(&Gate::Disabled,false,false,None,&FixtureVault).await;assert_eq!(s.state,State::WaitingForDependency);assert!(s.pid().is_none());
+ assert_eq!(parent.wait(5000),0);assert_eq!(child.wait(5000),0);s.stop().await;
 }
 #[tokio::test]async fn runner_report_is_durable_and_completed_work_cannot_replay(){
  use mcp_tunnel_deck::{runner,sessions::SessionStore,checkpoint::Checkpoint,gate::IpPolicy};
@@ -72,4 +86,14 @@ async fn marker(path:&Path)->String{let deadline=tokio::time::Instant::now()+Dur
 #[test]fn ordinary_app_binary_is_built_by_integration_gate(){
  let path=Path::new(env!("CARGO_BIN_EXE_mcp-tunnel-deck"));
  assert!(path.is_file(),"Cargo integration gate must build the normal release executable");
+}
+
+#[tokio::test]async fn aborted_runner_cleans_owned_descendants(){
+ use mcp_tunnel_deck::{runner,sessions::SessionStore,checkpoint::Checkpoint,gate::IpPolicy};
+ let d=tempfile::tempdir().unwrap();let id=uuid::Uuid::new_v4().simple().to_string();
+ SessionStore::new(d.path()).save(&id,&Checkpoint{project:"fixture/repo".into(),goal:"cancel runner fixture".into(),..Default::default()}).unwrap();
+ let f=d.path().join("child.pid");let settings=runner::Settings{executable:exe(),args:vec!["tree".into(),f.to_string_lossy().into_owned()],cwd:d.path().into(),timeout_seconds:60,..Default::default()};
+ let task=tokio::spawn(runner::run(d.path().to_owned(),id.clone(),settings,IpPolicy::default()));
+ let child=ProcessHandle::open(marker(&f).await.parse().unwrap());task.abort();assert!(task.await.unwrap_err().is_cancelled());assert_eq!(child.wait(5000),0,"runner cancellation must terminate owned descendants");
+ runner::mark_uncertain(d.path(),&id).unwrap();assert!(runner::state(d.path(),&id).unwrap().unwrap().uncertain());
 }

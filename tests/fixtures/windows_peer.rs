@@ -21,7 +21,7 @@ fn main(){
   Some("tree")|Some("tree-crash")=>{
    let marker=PathBuf::from(&args[1]);
    let mut child=Command::new(env::current_exe().unwrap()).arg("sleep").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-   atomic_marker(&marker,child.id().to_string().as_bytes());if args[0]=="tree-crash"{std::thread::sleep(Duration::from_millis(800));std::process::exit(42);}let _=child.wait();
+   atomic_marker(&marker,child.id().to_string().as_bytes());if args[0]=="tree-crash"{std::thread::sleep(Duration::from_millis(1500));std::process::exit(42);}let _=child.wait();
   },
   Some("argv")=>{
    let marker=PathBuf::from(&args[1]);atomic_marker(&marker,&serde_json::to_vec(&(env::current_dir().unwrap(),&args[2..])).unwrap());

@@ -70,11 +70,11 @@ pub async fn run(exe:&Path,mode:&str)->Result<()>{
  cmd.arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
  // Never pass writable result paths or session-control variables to the agent.
  for k in ["TUNNELDECK_SESSION_ID","TUNNELDECK_ATTEMPT_ID","TUNNELDECK_CHECKPOINT","TUNNELDECK_RESULT","TUNNELDECK_HEARTBEAT"]{cmd.env_remove(k);}
- #[cfg(windows)]cmd.creation_flags(0x08000000);
- let mut child=cmd.spawn().context("Codex CLI launch failed")?;
- let mut stdin=child.stdin.take().context("Codex stdin unavailable")?;
+ let mut wrapped=crate::owned_process::command(cmd,true);
+ let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Codex CLI launch failed")?;
+ let mut stdin=child.stdin().take().context("Codex stdin unavailable")?;
  let input=tokio::spawn(async move{stdin.write_all(prompt.as_bytes()).await?;stdin.shutdown().await});
- let mut output=child.stdout.take().context("Codex stdout unavailable")?;
+ let mut output=child.stdout().take().context("Codex stdout unavailable")?;
  let mut events=Events::default();let mut buf=[0u8;8192];let mut line=Vec::new();let mut too_long=false;let mut recorded=false;
  loop{
   let n=output.read(&mut buf).await?;if n==0{break;}
@@ -89,7 +89,7 @@ pub async fn run(exe:&Path,mode:&str)->Result<()>{
   }
  }
  if too_long{events.invalid=true;}else if !line.is_empty(){events.line(&line);}
- let success=child.wait().await?.success()&&matches!(input.await,Ok(Ok(())));
+ let success=child.wait_root().await?.success()&&matches!(input.await,Ok(Ok(())));drop(child);
  // Report only a completed CLI turn, not completion of the repository objective.
  // No automatic retries: errors can follow tool side effects or usage exhaustion.
  let outcome=events.outcome(success,expected.as_deref());

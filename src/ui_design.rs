@@ -28,7 +28,7 @@ pub fn metrics(ui:&mut egui::Ui,s:&Snapshot,catalog:&Catalog){
  let c=counts(s);let values=[(c.local,"widget_local"),(c.tunnels,"widget_tunnels"),(c.waiting,"widget_waiting"),(c.offline,"widget_offline")];
  let cols=if ui.available_width()>=540.{4}else{2};
  for row in values.chunks(cols){ui.columns(row.len(),|uis|{for (ui,(n,key)) in uis.iter_mut().zip(row.iter()){
-  let dark=ui.visuals().dark_mode;egui::Frame::new().fill(Color32::from_gray(if dark{26}else{255})).stroke(Stroke::new(1.,Color32::from_gray(if dark{34}else{220}))).corner_radius(10).inner_margin(Margin::same(12)).show(ui,|ui|{
+  let dark=ui.visuals().dark_mode;egui::Frame::new().fill(Color32::from_gray(if dark{26}else{255})).stroke(Stroke::new(1_f32,Color32::from_gray(if dark{34}else{220}))).corner_radius(10).inner_margin(Margin::same(12)).show(ui,|ui|{
    ui.set_min_width(ui.available_width());ui.label(RichText::new(n.to_string()).size(24.).strong());ui.small(catalog.get(key));
   });
  }});ui.add_space(4.);}

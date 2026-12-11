@@ -25,3 +25,5 @@ pub mod codex_adapter;
 pub mod tunnel_provider;
 
 pub mod update_resume;
+
+pub(crate) mod owned_process;

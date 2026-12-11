@@ -97,10 +97,11 @@ pub async fn docker_inventory()->Result<DockerInventory>{
  let mut cmd=tokio::process::Command::new(exe);
  cmd.args(["mcp","profile","list","--format","json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
  #[cfg(windows)]cmd.creation_flags(0x08000000);
- let mut child=cmd.spawn().context("Cannot start Docker CLI")?;
- let mut out=child.stdout.take().context("Docker output unavailable")?.take(256*1024+1);
+ let mut wrapped=crate::owned_process::command(cmd,true);
+ let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Cannot start Docker CLI")?;
+ let mut out=child.stdout().take().context("Docker output unavailable")?.take(256*1024+1);
  let (status,bytes)=tokio::time::timeout(std::time::Duration::from_secs(8),async{
-  let mut bytes=Vec::new();out.read_to_end(&mut bytes).await?;if bytes.len()>256*1024{bail!("Docker profile inventory too large");}let status=child.wait().await?;Ok::<_,anyhow::Error>((status,bytes))
+  let mut bytes=Vec::new();out.read_to_end(&mut bytes).await?;if bytes.len()>256*1024{bail!("Docker profile inventory too large");}let status=child.wait_root().await?;Ok::<_,anyhow::Error>((status,bytes))
  }).await??;
  if !status.success(){bail!("Docker MCP Toolkit unavailable or profile list failed");}
  // Retain only validated IDs, server names and kinds. Do not retain config, secrets, URLs or policy payload.

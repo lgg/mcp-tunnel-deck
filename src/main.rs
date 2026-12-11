@@ -150,7 +150,7 @@ impl eframe::App for Deck {
         });
         let session_dirty=self.checkpoint!=self.saved_checkpoint||self.runner_settings!=self.saved_runner_settings||self.backend!=self.saved_backend||self.runner_args_draft.invalid();
         let mut discard_draft=false;
-        egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::from_gray(18)}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::symmetric(20,10)).stroke(egui::Stroke::new(1.,if self.config.dark{egui::Color32::from_gray(32)}else{egui::Color32::from_gray(218)}))).show(ctx,|ui|{
+        egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(if self.config.dark{egui::Color32::from_gray(18)}else{egui::Color32::from_gray(250)}).inner_margin(egui::Margin::symmetric(20,10)).stroke(egui::Stroke::new(1_f32,if self.config.dark{egui::Color32::from_gray(32)}else{egui::Color32::from_gray(218)}))).show(ctx,|ui|{
             ui.add_space(5.);
             ui.horizontal(|ui|{
                 ui.label(egui::RichText::new("TunnelDeck").size(21.).strong());

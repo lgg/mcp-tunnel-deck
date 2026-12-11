@@ -84,6 +84,8 @@ switch ($Phase) {
         Export-Env CI_FIXTURE_ROOT $private
         Ensure-PrivateDirectory $target $acl
         Export-Env CARGO_TARGET_DIR $target
+        Export-Env CI_ORIGINAL_TEMP $env:TEMP
+        Export-Env CI_ORIGINAL_TMP $env:TMP
         Export-Env TEMP $private
         Export-Env TMP $private
         Export-Env NO_PROXY '127.0.0.1,localhost,::1'
@@ -149,6 +151,8 @@ switch ($Phase) {
             if (Test-Path -LiteralPath $root) {
                 $item=Get-Item -LiteralPath $root -Force
                 if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing redirected fixture cleanup' }
+                if ($env:CI_ORIGINAL_TEMP) { $env:TEMP=$env:CI_ORIGINAL_TEMP; Export-Env TEMP $env:TEMP }
+                if ($env:CI_ORIGINAL_TMP) { $env:TMP=$env:CI_ORIGINAL_TMP; Export-Env TMP $env:TMP }
                 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
             }
         }

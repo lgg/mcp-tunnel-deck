@@ -153,18 +153,15 @@ async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Dura
     use tokio::io::AsyncReadExt;
     use std::process::Stdio;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
-    let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
-    #[cfg(windows)]wrapped.wrap(process_wrap::tokio::JobObject);
-    #[cfg(unix)]wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
-    let mut child=wrapped.spawn().context("Diagnostic process failed to start")?;
+    let mut wrapped=crate::owned_process::command(cmd,true);
+    let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Diagnostic process failed to start")?;
     let out=child.stdout().take().context("Missing stdout pipe")?;let err=child.stderr().take().context("Missing stderr pipe")?;
     async fn read_cap(reader:impl tokio::io::AsyncRead+Unpin,limit:usize)->Result<Vec<u8>>{
         let mut bytes=Vec::new();reader.take((limit+1) as u64).read_to_end(&mut bytes).await?;
         if bytes.len()>limit{bail!("Diagnostic output exceeds size limit");}Ok(bytes)
     }
     tokio::time::timeout(timeout,async{
-        let (stdout,stderr,status)=tokio::try_join!(read_cap(out,limit),read_cap(err,limit),async{Ok::<_,anyhow::Error>(Box::into_pin(child.wait()).await?)})?;
+        let (stdout,stderr,status)=tokio::try_join!(read_cap(out,limit),read_cap(err,limit),async{Ok::<_,anyhow::Error>(child.wait_root().await?)})?;
         Ok(std::process::Output{status,stdout,stderr})
     }).await?
 }
