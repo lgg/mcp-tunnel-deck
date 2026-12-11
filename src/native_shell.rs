@@ -40,8 +40,9 @@ fn locale(c:&Config)->String{if c.locale=="system"{mcp_tunnel_deck::platform::sy
 fn labels(c:&Catalog)->[String;6]{["open_window","toggle_widget","hide_view","start_all","stop_all","exit"].map(|k|c.get(k).to_owned())}
 fn model(s:&Snapshot,c:&Config,cat:&Catalog)->Model{
  let count=crate::ui_design::counts(s);let rows=s.entries.iter().take(100).map(|e|{
-  let ok=e.tunnel_ready.or(e.reachable)==Some(true);
-  let key=if ok{"reachable"}else{match e.state{State::Observed=>"health_unknown",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}};
+  let health=if e.provider.is_some(){e.tunnel_ready}else{e.reachable};
+  let ok=health==Some(true);
+  let key=if ok{"reachable"}else if health==Some(false)&&matches!(e.state,State::Observed|State::Running){"unreachable"}else{match e.state{State::Observed=>"health_unknown",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}};
   (e.name.chars().take(90).collect(),cat.get(key).to_owned(),ok)
  }).collect();
  let status=match &s.gate{Gate::Disabled=>cat.get("disabled"),Gate::Allowed(_)=>cat.get("ip_allowed"),Gate::Mismatch(_)=>cat.get("ip_mismatch"),Gate::Unavailable=>cat.get("ip_unavailable")};
@@ -69,9 +70,11 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
   WM_NCHITTEST if kind==MINI=>{let (sx,sy)=xy(l);let r=rect(hwnd);let d=dpi(hwnd);let (x,y)=(logical(sx-r.left,d),logical(sy-r.top,d));if (0..43).contains(&y)&&hit(kind,x,y).is_none(){HTCAPTION as LRESULT}else{HTCLIENT as LRESULT}},
   WM_LBUTTONDOWN=>{let(x,y)=xy(l);let d=dpi(hwnd);DOWN.with(|a|a.set(hit(kind,logical(x,d),logical(y,d)).map(|r|(kind,r))));0},
   WM_LBUTTONUP=>{let(x,y)=xy(l);let d=dpi(hwnd);let up=hit(kind,logical(x,d),logical(y,d));let down=DOWN.with(|a|a.replace(None));if let Some(action)=up{if down==Some((kind,action)){event(action);}}0},
-  WM_MOUSEMOVE=>{InvalidateRect(hwnd,null(),0);0},
+  WM_CANCELMODE|WM_CAPTURECHANGED=>{DOWN.with(|a|a.set(None));DefWindowProcW(hwnd,msg,w,l)},
+  WM_SHOWWINDOW if w==0=>{DOWN.with(|a|a.set(None));DefWindowProcW(hwnd,msg,w,l)},
+  WM_MOUSEMOVE=>{let(x,y)=xy(l);let d=dpi(hwnd);if w&1==0{DOWN.with(|a|a.set(None));}else if DOWN.with(|a|a.get().is_some_and(|(k,r)|k==kind&&hit(kind,logical(x,d),logical(y,d))!=Some(r))){DOWN.with(|a|a.set(None));}InvalidateRect(hwnd,null(),0);0},
   WM_MOUSEWHEEL if kind==PANEL=>{let delta=((w>>16) as u16 as i16) as i32;let max=MODEL.with(|m|m.try_borrow().map(|m|m.rows.len().saturating_sub(4)).unwrap_or(0));SCROLL.with(|s|s.set(if delta>0{s.get().saturating_sub(1)}else{(s.get()+1).min(max)}));InvalidateRect(hwnd,null(),0);0},
-  WM_ACTIVATE if kind==PANEL=>{if w as u16==WA_INACTIVE as u16{event(Request::PanelBlur);}0},
+  WM_ACTIVATE=>{if w as u16==WA_INACTIVE as u16{DOWN.with(|a|a.set(None));if kind==PANEL{event(Request::PanelBlur);}}DefWindowProcW(hwnd,msg,w,l)},
   WM_KEYDOWN if w==27=>{event(if kind==MINI{Request::MiniClose}else{Request::PanelClose});0},
   WM_CLOSE=>{event(if kind==MINI{Request::MiniClose}else{Request::PanelClose});0},
   WM_EXITSIZEMOVE if kind==MINI=>{event(Request::SavePosition);0},
@@ -175,7 +178,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
  let instance=GetModuleHandleW(null());let class=wide("TunnelDeckNativeAuxV1");let mut wc:WNDCLASSW=std::mem::zeroed();wc.lpfnWndProc=Some(wndproc);wc.hInstance=instance;wc.hCursor=LoadCursorW(null_mut(),IDC_ARROW);wc.lpszClassName=class.as_ptr();
  if RegisterClassW(&wc)==0{let _=ready.send(Err(anyhow::anyhow!("Cannot register native auxiliary class")));return Ok(());}
  let mini=create(&class,instance,MINI)?;let panel=match create(&class,instance,PANEL){Ok(v)=>v,Err(e)=>{DestroyWindow(mini);return Err(e);}};
- let mut current_locale=locale(&config);let mut cat=Catalog::load_portable(&current_locale,&portable,&root).or_else(|_|Catalog::builtin("en"))?;
+ let requested_locale=locale(&config);let(mut current_locale,mut cat)=match Catalog::load_portable(&requested_locale,&portable,&root){Ok(c)=>(requested_locale,c),Err(_)=>(String::new(),Catalog::builtin("en")?)};
  let menu=Menu::new();let actions=labels(&cat);let items:Vec<_>=actions.iter().map(|label|MenuItem::new(label,true,None)).collect();
  for item in &items{menu.append(item)?;}
  let tray=TrayIconBuilder::new().with_menu(Box::new(menu)).with_menu_on_left_click(false).with_tooltip("TunnelDeck").with_icon(Icon::from_rgba(crate::ui_design::icon_rgba(0),32,32)?).build()?;
@@ -184,11 +187,15 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
  alive.store(true,Ordering::Release);if ready.send(Ok(())).is_err(){DestroyWindow(panel);DestroyWindow(mini);return Ok(());}
  let mut running=true;
  while running&&IsWindow(main)!=0{
-  let mut msg:MSG=std::mem::zeroed();while PeekMessageW(&mut msg,null_mut(),0,0,PM_REMOVE)!=0{if msg.message==WM_QUIT{running=false;break;}TranslateMessage(&msg);DispatchMessageW(&msg);}
-  let mut requests=EVENTS.with(|q|std::mem::take(&mut *q.borrow_mut()));requests.extend(rx.try_iter());
+  // Bound each batch so sustained mouse/paint messages cannot starve lifecycle requests.
+  let mut msg:MSG=std::mem::zeroed();for _ in 0..128{if PeekMessageW(&mut msg,null_mut(),0,0,PM_REMOVE)==0{break;}if msg.message==WM_QUIT{running=false;break;}TranslateMessage(&msg);DispatchMessageW(&msg);}
+  if !running{break;}
+  let mut requests=EVENTS.with(|q|std::mem::take(&mut *q.borrow_mut()));
+  for _ in 0..128{match rx.try_recv(){Ok(r)=>requests.push(r),Err(mpsc::TryRecvError::Empty)=>break,Err(mpsc::TryRecvError::Disconnected)=>{running=false;break;}}}
+  if !running{break;}
   // Native menu and icon events are polled on the owning message thread, never via an egui callback.
-  for e in MenuEvent::receiver().try_iter(){if let Some(i)=items.iter().position(|item|item.id()==&e.id){requests.push([Request::Main,Request::ToggleMini,Request::Hide,Request::Start,Request::Stop,Request::Quit][i]);}}
-  for e in TrayIconEvent::receiver().try_iter(){if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=e{
+  for e in MenuEvent::receiver().try_iter().take(128){if let Some(i)=items.iter().position(|item|item.id()==&e.id){requests.push([Request::Main,Request::ToggleMini,Request::Hide,Request::Start,Request::Stop,Request::Quit][i]);}}
+  for e in TrayIconEvent::receiver().try_iter().take(128){if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=e{
    let x=(rect.position.x+rect.size.width as f64/2.) as i32;let y=rect.position.y as i32;let bottom=y+rect.size.height as i32;
    if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);}else if !blur_at.is_some_and(|t:Instant|t.elapsed()<Duration::from_millis(180)){toggle_panel(panel,x,y,bottom);}
   }}
@@ -203,10 +210,11 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
    Request::SavePosition=>{saved=save_position(&root,mini);},
    Request::DisplayChange=>{if IsWindowVisible(mini)!=0{let r=rect(mini);place_mini(mini,Some([r.left,r.top]),config.widget_always_on_top);saved=save_position(&root,mini);}ShowWindow(panel,SW_HIDE);},
    Request::Quit=>{if smoke.load(Ordering::Acquire)==1{let _=mcp_tunnel_deck::config::atomic_write(&root.join("gui-smoke-quit"),b"native tray panel quit action");}exit.store(true,Ordering::SeqCst);ShowWindow(panel,SW_HIDE);ShowWindow(mini,SW_HIDE);ShowWindowAsync(main,SW_RESTORE);PostMessageW(main,WM_CLOSE,0,0);ctx.request_repaint_of(egui::ViewportId::ROOT);},
-   Request::Shutdown=>{running=false;},
+   Request::Shutdown=>{running=false;break;},
    Request::Smoke=>{if smoke_phase==0{smoke_phase=1;smoke_at=Instant::now();toggle_mini(main,mini,panel,&ctx,&view,saved,config.widget_always_on_top);}},
    Request::SmokeQuit=>{if smoke_phase==9&&smoke.load(Ordering::Acquire)==1{let r=rect(main);toggle_panel(panel,r.left+100,r.bottom,r.bottom);if IsWindowVisible(panel)!=0{click(panel,100,340);}}}
   }}
+  if !running{break;}
   if view.load(Ordering::Acquire)==View::Main as u8&&main_visible(main)&&IsWindowVisible(mini)!=0{ShowWindow(mini,SW_HIDE);ctx.request_repaint_of(egui::ViewportId::ROOT);}
   if refresh.elapsed()>=Duration::from_millis(500){
    refresh=Instant::now();if let Ok(s)=snapshot.try_lock(){if let Some(c)=&s.saved_config{latest_config=c.clone();}}
@@ -214,8 +222,8 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
     if config.widget_always_on_top!=latest_config.widget_always_on_top{SetWindowPos(mini,if latest_config.widget_always_on_top{HWND_TOPMOST}else{HWND_NOTOPMOST},0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}
     config=latest_config.clone();let model_data=snapshot.try_lock().ok().map(|s|(model(&s,&config,&cat),crate::ui_design::state(&s),crate::ui_design::counts(&s)));
    if let Some((m,state,count))=model_data{MODEL.with(|x|*x.borrow_mut()=m);
-    if state!=last_state{if let Ok(icon)=Icon::from_rgba(crate::ui_design::icon_rgba(state),32,32){let _=tray.set_icon(Some(icon));}last_state=state;}
-    if last_count!=Some(count){let _=tray.set_tooltip(Some(format!("TunnelDeck · {} MCP · {} {} · {} {}",count.local,count.tunnels,cat.get("widget_tunnels"),count.offline,cat.get("widget_offline"))));last_count=Some(count);}
+    if state!=last_state{if let Ok(icon)=Icon::from_rgba(crate::ui_design::icon_rgba(state),32,32){if tray.set_icon(Some(icon)).is_ok(){last_state=state;}}}
+    if last_count!=Some(count){if tray.set_tooltip(Some(format!("TunnelDeck · {} MCP · {} {} · {} {}",count.local,count.tunnels,cat.get("widget_tunnels"),count.offline,cat.get("widget_offline")))).is_ok(){last_count=Some(count);}}
    }
    if IsWindowVisible(mini)!=0{InvalidateRect(mini,null(),0);}if IsWindowVisible(panel)!=0{InvalidateRect(panel,null(),0);}
   }
