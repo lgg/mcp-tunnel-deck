@@ -8,10 +8,9 @@ pub struct Recommendation{
  pub id:String,pub name:String,pub category:String,pub source:String,pub install:String,pub releases:String,
  pub windows:String,#[serde(default)]pub windows_download:String,pub macos:String,pub linux:String,pub prerequisites:Vec<String>,pub endpoint:String,pub transport:String,pub command:String,pub hint:String,
 }
-pub fn bundled()->Result<Vec<Recommendation>>{
- let rows:Vec<Recommendation>=serde_json::from_str(include_str!("../catalog/recommended.json"))?;
- validate_rows(&rows)?;Ok(rows)
-}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct CatalogManifest{schema:u32,entries:Vec<Recommendation>}
+fn parse_manifest(raw:&str)->Result<Vec<Recommendation>>{let manifest:CatalogManifest=serde_json::from_str(raw)?;if manifest.schema!=1||manifest.entries.len()>200{bail!("Unsupported catalog schema or size");}validate_rows(&manifest.entries)?;Ok(manifest.entries)}
+pub fn bundled()->Result<Vec<Recommendation>>{parse_manifest(include_str!("../catalog/recommended.json"))}
 fn validate_rows(rows:&[Recommendation])->Result<()>{
  let mut ids=BTreeSet::new();
  for r in rows{
@@ -36,7 +35,9 @@ pub fn load_extensions(directory:&std::path::Path)->Result<Vec<Recommendation>>{
   let path=entry.path();
   if path.extension().and_then(|s|s.to_str())!=Some("json"){continue;}
   if !crate::sessions::plain_file(&path)||std::fs::metadata(&path)?.len()>65536{bail!("Invalid catalog extension file");}
-  let row:Recommendation=serde_json::from_slice(&std::fs::read(path)?)?;
+  let value:serde_json::Value=serde_json::from_slice(&std::fs::read(path)?)?;
+  #[derive(Deserialize)]#[serde(deny_unknown_fields)]struct Extension{schema:u32,entry:Recommendation}
+  let row:Recommendation=if value.get("schema").is_some(){let ext:Extension=serde_json::from_value(value)?;if ext.schema!=1{bail!("Unsupported catalog extension schema");}ext.entry}else{serde_json::from_value(value)?};
   // Custom recommendations can link to instructions, never advertise a verified direct installer.
   if !row.windows_download.is_empty(){bail!("Direct installer links are reserved for bundled entries");}
   rows.push(row);
@@ -141,7 +142,7 @@ pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
  }).await.map_err(|_|anyhow::anyhow!("Docker Gateway did not respond within 30 seconds; inspect Docker Desktop and authentication"))?
 }
 
-#[cfg(test)]mod extension_tests{use super::*;#[test]fn extensions_are_data_only_and_reject_duplicates(){let dir=tempfile::tempdir().unwrap();let value:serde_json::Value=serde_json::from_str(include_str!("../catalog/recommended.json")).unwrap();let mut item=value.as_array().unwrap().iter().find(|r|r.get("id").and_then(|v|v.as_str())==Some("playwright")).unwrap().clone();item["id"]=serde_json::json!("custom-example");item["windows_download"]=serde_json::json!("");let path=dir.path().join("custom.json");std::fs::write(&path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).unwrap().iter().any(|r|r.id=="custom-example"));item["id"]=serde_json::json!("playwright");std::fs::write(path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).is_err());}}
+#[cfg(test)]mod extension_tests{use super::*;#[test]fn extensions_are_data_only_and_reject_duplicates(){let dir=tempfile::tempdir().unwrap();let value:serde_json::Value=serde_json::from_str(include_str!("../catalog/recommended.json")).unwrap();let mut item=value["entries"].as_array().unwrap().iter().find(|r|r.get("id").and_then(|v|v.as_str())==Some("playwright")).unwrap().clone();item["id"]=serde_json::json!("custom-example");item["windows_download"]=serde_json::json!("");let path=dir.path().join("custom.json");std::fs::write(&path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).unwrap().iter().any(|r|r.id=="custom-example"));item["id"]=serde_json::json!("playwright");std::fs::write(path,serde_json::to_vec(&item).unwrap()).unwrap();assert!(load_extensions(dir.path()).is_err());}}
 
 /// Resolve only a curated repository, not a user-provided URL or executable.
 pub fn asset_repo(id:&str)->Option<&'static str>{match id{"browser-neo"=>Some("browseros-ai/BrowserOS"),"github"=>Some("github/github-mcp-server"),"docker-gateway"=>Some("docker/mcp-gateway"),_=>None}}
@@ -156,8 +157,9 @@ fn select_asset(repo:&str,release:&AssetRelease,arch:&str)->Result<Option<String
   let n=a.name.to_ascii_lowercase();
   if a.size==0||a.size>1024*1024*1024||!n.ends_with(".exe")||!n.contains("win")||!markers.iter().any(|m|n.contains(m))||other.iter().any(|m|n.contains(m))||n.contains("debug"){continue;}
   let url=reqwest::Url::parse(&a.browser_download_url)?;
-  let expected=format!("/{repo}/releases/download/");
-  if url.scheme()!="https"||url.host_str()!=Some("github.com")||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||!url.path().starts_with(&expected)||url.path_segments().and_then(|mut p|p.next_back())!=Some(a.name.as_str()){continue;}
+  if !safe_identifier(&release.tag_name)||!safe_identifier(&a.name){continue;}
+  let expected=format!("/{repo}/releases/download/{}/{}",release.tag_name,a.name);
+  if url.scheme()!="https"||url.host_str()!=Some("github.com")||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||url.port_or_known_default()!=Some(443)||url.path()!=expected{continue;}
   candidates.push(url.to_string());
  }
  if candidates.len()>1{bail!("Multiple matching Windows assets; choose from the official release page");}
@@ -178,3 +180,6 @@ pub async fn resolve_windows_asset(id:&str)->Result<Option<String>>{
  release.assets[0].browser_download_url="https://example.com/app-windows-x64.exe".into();assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().is_none());
  }
 }
+
+pub fn executable_evidence(value:&str)->bool{let path=std::path::Path::new(value);if path.is_absolute(){return crate::sessions::plain_file(path);}if path.components().count()!=1{return false;}let name=path.file_stem().and_then(|s|s.to_str()).unwrap_or("");prerequisite_on_path(name)}
+#[cfg(test)]#[test]fn versioned_manifest_rejects_unknown_schema(){assert!(parse_manifest(r#"{"schema":2,"entries":[]}"#).is_err());assert!(parse_manifest(r#"{"schema":1,"entries":[]}"#).is_ok());}

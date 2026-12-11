@@ -40,8 +40,9 @@ fn local_directory(path:&Path)->Result<()>{
     use std::path::{Component,Prefix};
     let mut parts=path.components();
     if !matches!(parts.next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))||!path.is_absolute(){bail!("Use a private local Windows directory");}
+    if parts.any(|c|matches!(c,Component::ParentDir|Component::CurDir)){bail!("Invalid app data path");}
     for ancestor in path.ancestors().skip(1){if !ancestor.as_os_str().is_empty()&&!crate::sessions::plain_directory(ancestor){bail!("Portable directory has an invalid or redirected ancestor");}}
-    if path.exists()&&!crate::sessions::plain_directory(path){bail!("App data must be a plain directory");}
+    if std::fs::symlink_metadata(path).is_ok()&&!crate::sessions::plain_directory(path){bail!("App data must be a plain directory");}
     Ok(())
 }
 #[cfg(windows)]
@@ -71,8 +72,8 @@ $p=$env:TUNNELDECK_ACL_PATH
 $mode=$env:TUNNELDECK_ACL_MODE
 $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent()
 $user=$identity.User
-$system=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
-$admins=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+$system=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$admins=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $trusted=@($user.Value,$system.Value,$admins.Value)
 function AssertOwner($acl) {
   if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'Untrusted directory owner' }
@@ -93,7 +94,7 @@ function PrivateAcl([bool]$dir) {
   $acl.SetAccessRuleProtection($true,$false)
   $acl.SetOwner($user)
   foreach ($sid in @($user,$system)) {
-    $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,[System.Security.AccessControl.FileSystemRights]::FullControl,$inherit,[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow)
+    $rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,[System.Security.AccessControl.FileSystemRights]::FullControl,$inherit,[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow)
     $acl.AddAccessRule($rule)
   }
   return $acl
@@ -154,6 +155,15 @@ pub fn secure_private_tree(path:&Path)->Result<()>{secure_private_directory(path
 #[cfg(all(test,windows))]
 mod acl_tests{
  use super::*;
+ #[test]fn rejects_shared_parent_without_touching_sibling(){
+    use std::{os::windows::process::CommandExt,process::Command};
+    let d=tempfile::tempdir().unwrap();let shared=d.path().join("shared");std::fs::create_dir(&shared).unwrap();
+    let sibling=d.path().join("sibling");std::fs::write(&sibling,b"unchanged").unwrap();
+    let ps=std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let script=r#"$ErrorActionPreference='Stop';$p=$env:TUNNELDECK_TEST_DIR;$acl=Get-Acl -LiteralPath $p;$sid=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-11');$rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,'Modify','ContainerInherit,ObjectInherit','None','Allow');$acl.AddAccessRule($rule);Set-Acl -LiteralPath $p -AclObject $acl"#;
+    assert!(Command::new(ps).args(["-NoProfile","-NonInteractive","-Command",script]).env("TUNNELDECK_TEST_DIR",&shared).creation_flags(0x08000000).status().unwrap().success());
+    let data=shared.join("data");assert!(secure_private_directory(&data).is_err());assert!(!data.exists());assert_eq!(std::fs::read(sibling).unwrap(),b"unchanged");
+ }
  #[test]fn private_data_roundtrip_and_hardlink_rejected(){
     let temp=tempfile::tempdir().unwrap();let root=temp.path().join("data");
     secure_private_directory(&root).unwrap();let file=root.join("example");std::fs::write(&file,b"fixture").unwrap();

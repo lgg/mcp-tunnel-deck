@@ -105,7 +105,7 @@ static LOCAL:Chat=Chat{local:true};
 static DEEPSEEK:Chat=Chat{local:false};
 fn schema()->Value{json!({"type":"object","additionalProperties":false,"required":["summary","completed","remaining","verification","next_action","uncertainties"],"properties":{"summary":{"type":"string"},"completed":{"type":"string"},"remaining":{"type":"string"},"verification":{"type":"string"},"next_action":{"type":"string"},"uncertainties":{"type":"string"}}})}
 fn responses_input(s:&Settings,input:&str)->Value{
- let mut body=json!({"model":s.model,"instructions":SYSTEM,"input":input,"text":{"format":{"type":"json_schema","name":"checkpoint_draft","strict":true,"schema":schema()}}});
+ let mut body=json!({"model":s.model,"instructions":SYSTEM,"input":input,"tools":[],"text":{"format":{"type":"json_schema","name":"checkpoint_draft","strict":true,"schema":schema()}}});
  if !s.previous_response_id.is_empty(){body["previous_response_id"]=json!(s.previous_response_id);}body
 }
 fn number(v:&Value,p:&str)->Result<u64>{v.pointer(p).and_then(Value::as_u64).context("Provider token usage unavailable")}
@@ -164,13 +164,16 @@ pub async fn summarize(settings:&Settings,input:&str,key:Option<&str>)->Result<S
  if key.is_some_and(|k|input.contains(k)){bail!("Checkpoint contains the provider credential");}
  let adapter:&dyn ProviderAdapterV1=match settings.provider{Provider::OpenAi=>&OPENAI,Provider::DeepSeek=>&DEEPSEEK,Provider::Local=>&LOCAL,Provider::Script=>unreachable!()};
  let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(60)).build()?;
+ execute(&client,adapter,adapter.count_endpoint(),adapter.endpoint(),settings,input,key).await
+}
+async fn execute(client:&reqwest::Client,adapter:&dyn ProviderAdapterV1,count_url:Option<&str>,generation_url:&str,settings:&Settings,input:&str,key:Option<&str>)->Result<String>{
  tokio::time::timeout(Duration::from_secs(60),async{
-  if let Some(url)=adapter.count_endpoint(){
-   let count=request_json(&client,url,&adapter.count_payload(settings,input),key).await?;
+  if let Some(url)=count_url{
+   let count=request_json(client,url,&adapter.count_payload(settings,input),key).await?;
    let tokens=number(&count,"/input_tokens")?;
    if tokens>settings.input_limit||settings.cost(tokens,settings.output_limit)?>settings.max_cost_microusd{bail!("Provider input token count exceeds configured budget; generation not sent");}
   }
-  let response=request_json(&client,adapter.endpoint(),&adapter.payload(settings,input),key).await?;
+  let response=request_json(client,generation_url,&adapter.payload(settings,input),key).await?;
   let decoded=adapter.decode(&response)?;
   let cost=settings.check_usage(decoded.input,decoded.output)?;
   let mut draft=Draft::parse(&decoded.draft,key)?.render();
@@ -212,4 +215,15 @@ pub async fn summarize(settings:&Settings,input:&str,key:Option<&str>)->Result<S
   assert!(request_json(&c,&format!("http://{a}/quota"),&json!({}),None).await.unwrap_err().to_string().contains("limit"));
   assert!(request_json(&c,&format!("http://{a}/bad"),&json!({}),None).await.is_err());t.abort();
  }
+}
+
+#[cfg(test)]#[tokio::test]async fn exact_count_blocks_generation_and_mock_success_is_reviewed(){
+ use axum::{Router,routing::post,Json};use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+ let calls=Arc::new(AtomicUsize::new(0));let called=calls.clone();
+ let draft=r#"{"summary":"fixture","completed":"","remaining":"","verification":"","next_action":"","uncertainties":""}"#;
+ let app=Router::new().route("/over",post(||async{Json(json!({"input_tokens":99999}))})).route("/count",post(||async{Json(json!({"input_tokens":20}))})).route("/generate",post(move||{let called=called.clone();async move{called.fetch_add(1,Ordering::SeqCst);Json(json!({"status":"completed","id":"resp_fixture","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":draft}]}],"usage":{"input_tokens":20,"output_tokens":30}}))}}));
+ let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base=format!("http://{}",listener.local_addr().unwrap());let task=tokio::spawn(async move{let _=axum::serve(listener,app).await;});
+ let client=reqwest::Client::builder().no_proxy().build().unwrap();let settings=Settings{provider:Provider::OpenAi,model:"fixture".into(),secret_ref:"fixture".into(),input_limit:2048,output_limit:512,max_cost_microusd:100000,input_price_microusd_per_million:1000000,output_price_microusd_per_million:2000000,..Default::default()};
+ assert!(execute(&client,&OPENAI,Some(&format!("{base}/over")),&format!("{base}/generate"),&settings,"checkpoint",Some("test-key")).await.is_err());assert_eq!(calls.load(Ordering::SeqCst),0);
+ let result=execute(&client,&OPENAI,Some(&format!("{base}/count")),&format!("{base}/generate"),&settings,"checkpoint",Some("test-key")).await.unwrap();assert!(result.contains("review required"));assert!(result.contains("20 input / 30 output"));assert_eq!(calls.load(Ordering::SeqCst),1);task.abort();
 }

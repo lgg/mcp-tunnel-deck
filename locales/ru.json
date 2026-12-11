@@ -279,5 +279,9 @@
   "backend_previous_response": "ID ответа OpenAI (необязательно)",
   "backend_store_response": "Сохранить ответ для явного продолжения",
   "backend_response_hint": "OpenAI Responses считает предыдущий контекст до генерации. Без инструментов, автопродолжения и fallback.",
-  "backend_save": "Сохранить настройки бэкенда"
+  "backend_save": "Сохранить настройки бэкенда",
+  "rec_configured": "Профиль настроен (не доказательство установки)",
+  "rec_not_configured": "Нет подходящего локального профиля",
+  "rec_executable_found": "Исполняемый файл найден (не проверен)",
+  "rec_executable_missing": "Исполняемый файл не найден"
 }

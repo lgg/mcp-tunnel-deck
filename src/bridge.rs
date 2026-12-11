@@ -77,7 +77,7 @@ fn begin_dispatch(marker:&Path)->Result<()>{
  f.sync_all()?;Ok(())
 }
 pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
- #[cfg(windows)]crate::platform::secure_private_directory(vault_root.parent().context("Missing portable data directory")?)?;
+ #[cfg(windows)]{crate::platform::secure_private_directory(vault_root.parent().context("Missing portable data directory")?)?;if vault_root.exists(){crate::platform::secure_private_tree(vault_root)?;}}
  settings.validate()?;
  if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks bridge startup");}
  let token_hash=if settings.allow_unauthenticated_local{None}else{

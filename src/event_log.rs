@@ -38,6 +38,7 @@ impl EventLog{
 pub struct SupportProfile<'a>{pub id:&'a str,pub state:crate::supervisor::State,pub pid:Option<u32>,pub restart_count:u32,pub mcp_status:Option<crate::discovery::ProbeStatus>,pub tunnel_ready:Option<bool>}
 pub fn support_bundle(profiles:&[SupportProfile<'_>],events:&[Event],relay_running:bool,ip_guard_enabled:bool)->serde_json::Value{
  let rows=profiles.iter().map(|p|serde_json::json!({"id":if !p.id.is_empty()&&p.id.len()<=80&&p.id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){p.id}else{"redacted"},"state":format!("{:?}",p.state),"pid":p.pid,"restart_count":p.restart_count,"mcp_status":p.mcp_status.map(|s|format!("{s:?}")),"tunnel_ready":p.tunnel_ready})).collect::<Vec<_>>();
+ let events=events.iter().rev().take(200).rev().map(|e|Event{at:e.at,profile:if !e.profile.is_empty()&&e.profile.len()<=80&&e.profile.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){e.profile.clone()}else{"redacted".into()},state:if matches!(e.state.as_str(),"Observed"|"Stopped"|"WaitingForIp"|"WaitingForDependency"|"Running"|"Backoff"|"Failed"){e.state.clone()}else{"Unknown".into()},pid:e.pid}).collect::<Vec<_>>();
  serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"events":events,"profiles":rows,"relay_running":relay_running,"ip_guard_enabled":ip_guard_enabled})
 }
 #[cfg(test)]#[test]fn support_bundle_never_contains_arbitrary_profile_text(){

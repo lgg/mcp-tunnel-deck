@@ -56,6 +56,7 @@ pub(crate) fn prepare_openai(profile:&Profile,settings:&ClientSettings,portable:
     if let Some(path)=&t.profile_file{
         if !crate::sessions::plain_file(path){bail!("Imported tunnel profile not found or redirected");}
         p.args.extend(["--profile-file".into(),path.to_string_lossy().to_string(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
+        if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>1024*1024{bail!("Invalid tunnel profile file");}
         let raw=std::fs::read(path)?;
         if raw.len()>1024*1024{bail!("Imported profile too large");}
         let target=OpenAiYamlParser.parse(&raw)?;

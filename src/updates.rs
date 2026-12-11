@@ -152,7 +152,7 @@ pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(Path
   let dir=tempfile::tempdir().unwrap();let client=http().unwrap();
   let path=download_at(&client,&api,APP_REPO,&release(b"fixture"),Some("local-fixture"),dir.path(),|u|u.as_str()==dest).await.unwrap();
   assert_eq!(fs::read(&path).unwrap(),b"fixture");
-  assert!(download_at(&client,&api,APP_REPO,&release(b"incorrect"),Some("local-fixture"),dir.path(),|u|u.as_str()==dest).await.is_err());
+  assert!(download_at(&client,&api,APP_REPO,&release(b"wrong!!"),Some("local-fixture"),dir.path(),|u|u.as_str()==dest).await.is_err());
   assert!(download_at(&client,&api,APP_REPO,&release(b"fixture"),Some("local-fixture"),dir.path(),approved_redirect).await.is_err());
   assert_eq!(fs::read(&path).unwrap(),b"fixture");assert_eq!(fs::read_dir(dir.path()).unwrap().count(),1);t.abort();ct.abort();
  }

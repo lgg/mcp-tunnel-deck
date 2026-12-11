@@ -1,157 +1,160 @@
-[
-  {
-    "id": "browser-neo",
-    "name": "BrowserOS neo",
-    "category": "Browser",
-    "source": "https://github.com/browseros-ai/BrowserOS",
-    "install": "https://browseros.com/download/",
-    "releases": "https://github.com/browseros-ai/BrowserOS/releases",
-    "windows": "Download the official Windows x64 installer. Enable MCP in neo, copy its actual endpoint.",
-    "macos": "Download macOS Universal or use brew install --cask browseros-neo.",
-    "linux": "Download the official AppImage or DEB for your architecture.",
-    "prerequisites": [],
-    "endpoint": "http://127.0.0.1:9010/mcp",
-    "transport": "http",
-    "command": "",
-    "hint": "Use the actual URL shown by neo; 9010 is a TunnelDeck example, not an upstream default.",
-    "windows_download": "https://cdn.browseros.com/download/BrowserOS_neo_installer.exe"
-  },
-  {
-    "id": "mobile-mcp",
-    "name": "Mobile Next MCP",
-    "category": "Mobile",
-    "source": "https://github.com/mobile-next/mobile-mcp",
-    "install": "https://github.com/mobile-next/mobile-mcp#installation-and-configuration",
-    "releases": "https://github.com/mobile-next/mobile-mcp/releases",
-    "windows": "Node.js and Android SDK platform-tools; authorize your Android device.",
-    "macos": "Node.js; Xcode for iOS, Android SDK for Android.",
-    "linux": "Node.js and Android SDK platform-tools.",
-    "prerequisites": [
-      "node",
-      "npx",
-      "adb"
-    ],
-    "endpoint": "http://127.0.0.1:9020/mcp",
-    "transport": "http",
-    "command": "npx -y @mobilenext/mobile-mcp@latest --listen 9020",
-    "hint": "Review bind address and authentication before launch; never expose device control to the LAN.",
-    "windows_download": ""
-  },
-  {
-    "id": "playwright",
-    "name": "Microsoft Playwright MCP",
-    "category": "Browser",
-    "source": "https://github.com/microsoft/playwright-mcp",
-    "install": "https://playwright.dev/docs/getting-started-mcp",
-    "releases": "https://github.com/microsoft/playwright-mcp/releases",
-    "windows": "Install Node.js, then review the command below.",
-    "macos": "Install Node.js, then review the command below.",
-    "linux": "Install Node.js and required browser system dependencies.",
-    "prerequisites": [
-      "node",
-      "npx"
-    ],
-    "endpoint": "http://127.0.0.1:8931/mcp",
-    "transport": "http",
-    "command": "npx -y @playwright/mcp@latest --host 127.0.0.1 --port 8931",
-    "hint": "Browser installation or download may be required.",
-    "windows_download": ""
-  },
-  {
-    "id": "chrome-devtools",
-    "name": "Chrome DevTools MCP",
-    "category": "Browser",
-    "source": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
-    "install": "https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/client-configurations.md",
-    "releases": "https://github.com/ChromeDevTools/chrome-devtools-mcp/releases",
-    "windows": "Install supported Node.js and Chrome.",
-    "macos": "Install supported Node.js and Chrome.",
-    "linux": "Install supported Node.js and Chrome.",
-    "prerequisites": [
-      "node",
-      "npx"
-    ],
-    "endpoint": "",
-    "transport": "stdio",
-    "command": "npx -y chrome-devtools-mcp@latest",
-    "hint": "STDIO requires a compatible client or explicitly configured local gateway. No HTTP port inferred.",
-    "windows_download": ""
-  },
-  {
-    "id": "docker-gateway",
-    "name": "Docker MCP Toolkit / Gateway",
-    "category": "Containers",
-    "source": "https://github.com/docker/mcp-registry",
-    "install": "https://docs.docker.com/ai/mcp-catalog-and-toolkit/get-started/",
-    "releases": "https://github.com/docker/mcp-gateway/releases",
-    "windows": "Install Docker Desktop, enable MCP Toolkit, review the selected profile.",
-    "macos": "Install Docker Desktop and enable MCP Toolkit.",
-    "linux": "Docker Desktop or official standalone MCP Gateway.",
-    "prerequisites": [
-      "docker"
-    ],
-    "endpoint": "",
-    "transport": "gateway",
-    "command": "docker mcp gateway run --profile <profile-id>",
-    "hint": "Use an explicitly selected profile. For HTTP see gateway docs; do not expose every enabled server automatically.",
-    "windows_download": ""
-  },
-  {
-    "id": "docker-hub",
-    "name": "Docker Hub MCP",
-    "category": "Containers",
-    "source": "https://github.com/docker/hub-mcp",
-    "install": "https://docs.docker.com/docker-hub/mcp-server/",
-    "releases": "https://github.com/docker/hub-mcp/releases",
-    "windows": "Use Docker MCP Toolkit catalog or official Node.js instructions.",
-    "macos": "Use Docker MCP Toolkit catalog or official Node.js instructions.",
-    "linux": "Use official Docker or Node.js instructions.",
-    "prerequisites": [
-      "docker"
-    ],
-    "endpoint": "",
-    "transport": "gateway",
-    "command": "",
-    "hint": "Docker CLI presence is not proof Docker Hub MCP is enabled. Check the actual selected gateway/profile.",
-    "windows_download": ""
-  },
-  {
-    "id": "github",
-    "name": "GitHub MCP Server",
-    "category": "Development",
-    "source": "https://github.com/github/github-mcp-server",
-    "install": "https://github.com/github/github-mcp-server#local-github-mcp-server",
-    "releases": "https://github.com/github/github-mcp-server/releases",
-    "windows": "Download the official native binary or use Docker; configure authentication locally.",
-    "macos": "Use official binary or Docker; configure authentication locally.",
-    "linux": "Use official binary or Docker; configure authentication locally.",
-    "prerequisites": [
-      "docker"
-    ],
-    "endpoint": "",
-    "transport": "stdio",
-    "command": "",
-    "hint": "Choose least-privilege GitHub authentication. No credentials in launch command.",
-    "windows_download": ""
-  },
-  {
-    "id": "filesystem",
-    "name": "Filesystem MCP",
-    "category": "Development",
-    "source": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
-    "install": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
-    "releases": "https://github.com/modelcontextprotocol/servers/releases",
-    "windows": "Install Node.js; explicitly select allowed directories.",
-    "macos": "Install Node.js; explicitly select allowed directories.",
-    "linux": "Install Node.js; explicitly select allowed directories.",
-    "prerequisites": [
-      "node",
-      "npx"
-    ],
-    "endpoint": "",
-    "transport": "stdio",
-    "command": "npx -y @modelcontextprotocol/server-filesystem <allowed-directory>",
-    "hint": "Do not grant access to entire disk or secret folders. Configure allowed directories explicitly.",
-    "windows_download": ""
-  }
-]
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "browser-neo",
+      "name": "BrowserOS neo",
+      "category": "Browser",
+      "source": "https://github.com/browseros-ai/BrowserOS",
+      "install": "https://browseros.com/download/",
+      "releases": "https://github.com/browseros-ai/BrowserOS/releases",
+      "windows": "Download the official Windows x64 installer. Enable MCP in neo, copy its actual endpoint.",
+      "macos": "Download macOS Universal or use brew install --cask browseros-neo.",
+      "linux": "Download the official AppImage or DEB for your architecture.",
+      "prerequisites": [],
+      "endpoint": "http://127.0.0.1:9010/mcp",
+      "transport": "http",
+      "command": "",
+      "hint": "Use the actual URL shown by neo; 9010 is a TunnelDeck example, not an upstream default.",
+      "windows_download": ""
+    },
+    {
+      "id": "mobile-mcp",
+      "name": "Mobile Next MCP",
+      "category": "Mobile",
+      "source": "https://github.com/mobile-next/mobile-mcp",
+      "install": "https://github.com/mobile-next/mobile-mcp#installation-and-configuration",
+      "releases": "https://github.com/mobile-next/mobile-mcp/releases",
+      "windows": "Node.js and Android SDK platform-tools; authorize your Android device.",
+      "macos": "Node.js; Xcode for iOS, Android SDK for Android.",
+      "linux": "Node.js and Android SDK platform-tools.",
+      "prerequisites": [
+        "node",
+        "npx",
+        "adb"
+      ],
+      "endpoint": "http://127.0.0.1:9020/mcp",
+      "transport": "http",
+      "command": "npx -y @mobilenext/mobile-mcp@latest --listen 9020",
+      "hint": "Review bind address and authentication before launch; never expose device control to the LAN.",
+      "windows_download": ""
+    },
+    {
+      "id": "playwright",
+      "name": "Microsoft Playwright MCP",
+      "category": "Browser",
+      "source": "https://github.com/microsoft/playwright-mcp",
+      "install": "https://playwright.dev/docs/getting-started-mcp",
+      "releases": "https://github.com/microsoft/playwright-mcp/releases",
+      "windows": "Install Node.js, then review the command below.",
+      "macos": "Install Node.js, then review the command below.",
+      "linux": "Install Node.js and required browser system dependencies.",
+      "prerequisites": [
+        "node",
+        "npx"
+      ],
+      "endpoint": "http://127.0.0.1:8931/mcp",
+      "transport": "http",
+      "command": "npx -y @playwright/mcp@latest --host 127.0.0.1 --port 8931",
+      "hint": "Browser installation or download may be required.",
+      "windows_download": ""
+    },
+    {
+      "id": "chrome-devtools",
+      "name": "Chrome DevTools MCP",
+      "category": "Browser",
+      "source": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "install": "https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/client-configurations.md",
+      "releases": "https://github.com/ChromeDevTools/chrome-devtools-mcp/releases",
+      "windows": "Install supported Node.js and Chrome.",
+      "macos": "Install supported Node.js and Chrome.",
+      "linux": "Install supported Node.js and Chrome.",
+      "prerequisites": [
+        "node",
+        "npx"
+      ],
+      "endpoint": "",
+      "transport": "stdio",
+      "command": "npx -y chrome-devtools-mcp@latest",
+      "hint": "STDIO requires a compatible client or explicitly configured local gateway. No HTTP port inferred.",
+      "windows_download": ""
+    },
+    {
+      "id": "docker-gateway",
+      "name": "Docker MCP Toolkit / Gateway",
+      "category": "Containers",
+      "source": "https://github.com/docker/mcp-registry",
+      "install": "https://docs.docker.com/ai/mcp-catalog-and-toolkit/get-started/",
+      "releases": "https://github.com/docker/mcp-gateway/releases",
+      "windows": "Install Docker Desktop, enable MCP Toolkit, review the selected profile.",
+      "macos": "Install Docker Desktop and enable MCP Toolkit.",
+      "linux": "Docker Desktop or official standalone MCP Gateway.",
+      "prerequisites": [
+        "docker"
+      ],
+      "endpoint": "",
+      "transport": "gateway",
+      "command": "docker mcp gateway run --profile <profile-id>",
+      "hint": "Use an explicitly selected profile. For HTTP see gateway docs; do not expose every enabled server automatically.",
+      "windows_download": ""
+    },
+    {
+      "id": "docker-hub",
+      "name": "Docker Hub MCP",
+      "category": "Containers",
+      "source": "https://github.com/docker/hub-mcp",
+      "install": "https://docs.docker.com/docker-hub/mcp-server/",
+      "releases": "https://github.com/docker/hub-mcp/releases",
+      "windows": "Use Docker MCP Toolkit catalog or official Node.js instructions.",
+      "macos": "Use Docker MCP Toolkit catalog or official Node.js instructions.",
+      "linux": "Use official Docker or Node.js instructions.",
+      "prerequisites": [
+        "docker"
+      ],
+      "endpoint": "",
+      "transport": "gateway",
+      "command": "",
+      "hint": "Docker CLI presence is not proof Docker Hub MCP is enabled. Check the actual selected gateway/profile.",
+      "windows_download": ""
+    },
+    {
+      "id": "github",
+      "name": "GitHub MCP Server",
+      "category": "Development",
+      "source": "https://github.com/github/github-mcp-server",
+      "install": "https://github.com/github/github-mcp-server#local-github-mcp-server",
+      "releases": "https://github.com/github/github-mcp-server/releases",
+      "windows": "Download the official native binary or use Docker; configure authentication locally.",
+      "macos": "Use official binary or Docker; configure authentication locally.",
+      "linux": "Use official binary or Docker; configure authentication locally.",
+      "prerequisites": [
+        "docker"
+      ],
+      "endpoint": "",
+      "transport": "stdio",
+      "command": "",
+      "hint": "Choose least-privilege GitHub authentication. No credentials in launch command.",
+      "windows_download": ""
+    },
+    {
+      "id": "filesystem",
+      "name": "Filesystem MCP",
+      "category": "Development",
+      "source": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+      "install": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+      "releases": "https://github.com/modelcontextprotocol/servers/releases",
+      "windows": "Install Node.js; explicitly select allowed directories.",
+      "macos": "Install Node.js; explicitly select allowed directories.",
+      "linux": "Install Node.js; explicitly select allowed directories.",
+      "prerequisites": [
+        "node",
+        "npx"
+      ],
+      "endpoint": "",
+      "transport": "stdio",
+      "command": "npx -y @modelcontextprotocol/server-filesystem <allowed-directory>",
+      "hint": "Do not grant access to entire disk or secret folders. Configure allowed directories explicitly.",
+      "windows_download": ""
+    }
+  ]
+}

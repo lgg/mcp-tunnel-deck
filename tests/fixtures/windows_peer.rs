@@ -5,11 +5,11 @@ fn main(){
  match args.first().map(String::as_str){
   Some("--version")=>println!("tunnel-client 9.0.0"),
   Some("doctor")=>{
-   if env::var("CONTROL_PLANE_API_KEY").as_deref()!=Ok("fixture-value"){eprintln!("invalid api key: fixture-not-a-secret");std::process::exit(2);}
+   if env::var("CONTROL_PLANE_API_KEY").ok().as_deref()!=Some("fixture-value"){eprintln!("invalid api key: fixture-not-a-secret");std::process::exit(2);}
    println!("fixture doctor passed");
   },
   Some("run")=>{
-   if env::var("CONTROL_PLANE_API_KEY").as_deref()!=Ok("fixture-value"){eprintln!("unauthorized");std::process::exit(2);}
+   if env::var("CONTROL_PLANE_API_KEY").ok().as_deref()!=Some("fixture-value"){eprintln!("unauthorized");std::process::exit(2);}
    let addr=args.windows(2).find(|a|a[0]=="--health.listen-addr").map(|a|a[1].as_str()).expect("fixture health address");
    let listener=TcpListener::bind(addr).unwrap();listener.set_nonblocking(true).unwrap();let deadline=Instant::now()+Duration::from_secs(30);
    while Instant::now()<deadline{
@@ -21,12 +21,14 @@ fn main(){
   Some("tree")=>{
    let marker=PathBuf::from(&args[1]);
    let mut child=Command::new(env::current_exe().unwrap()).arg("sleep").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-   fs::write(marker,child.id().to_string()).unwrap();let _=child.wait();
+   atomic_marker(&marker,child.id().to_string().as_bytes());let _=child.wait();
   },
   Some("argv")=>{
-   let marker=PathBuf::from(&args[1]);fs::write(marker,serde_json::to_vec(&(env::current_dir().unwrap(),&args[2..])).unwrap()).unwrap();
+   let marker=PathBuf::from(&args[1]);atomic_marker(&marker,&serde_json::to_vec(&(env::current_dir().unwrap(),&args[2..])).unwrap());
   },
   Some("crash")=>{eprintln!("fixture transient exit");std::process::exit(42);},
   _=>std::process::exit(1)
  }
 }
+
+fn atomic_marker(path:&std::path::Path,bytes:&[u8]){let temp=path.with_extension("tmp");fs::write(&temp,bytes).unwrap();fs::rename(temp,path).unwrap();}

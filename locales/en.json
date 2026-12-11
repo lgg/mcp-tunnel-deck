@@ -279,5 +279,9 @@
   "backend_previous_response": "Explicit OpenAI response ID (optional)",
   "backend_store_response": "Store response for explicit continuation",
   "backend_response_hint": "OpenAI Responses counts previous context before generation. No tools, no auto-resume, no fallback.",
-  "backend_save": "Save backend settings"
+  "backend_save": "Save backend settings",
+  "rec_configured": "Profile configured (not proof of installation)",
+  "rec_not_configured": "No matching local profile",
+  "rec_executable_found": "Configured executable found (not verified)",
+  "rec_executable_missing": "Configured executable not detected"
 }
