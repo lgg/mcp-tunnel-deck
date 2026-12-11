@@ -70,6 +70,8 @@ fn check_owned_tree(root:&Path)->Result<()>{
 const ACL_SCRIPT:&str=r#"
 $ErrorActionPreference='Stop'
 $p=$env:TUNNELDECK_ACL_PATH
+# .NET Framework ACL APIs do not need the PowerShell Security module.
+if ($p.StartsWith('\\?\') -and $p.Length -lt 264) { $p=$p.Substring(4) }
 $mode=$env:TUNNELDECK_ACL_MODE
 $identity=[System.Security.Principal.WindowsIdentity]::GetCurrent()
 $user=$identity.User
@@ -82,7 +84,7 @@ function AssertOwner($acl) {
 function AssertParent($path) {
   $parent=[System.IO.Path]::GetDirectoryName($path)
   if (!$parent) { throw 'Missing app directory parent' }
-  $acl=Get-Acl -LiteralPath $parent
+  $acl=[System.IO.Directory]::GetAccessControl($parent)
   AssertOwner $acl
   $danger=[System.Security.AccessControl.FileSystemRights]::WriteData -bor [System.Security.AccessControl.FileSystemRights]::AppendData -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership
   foreach ($ace in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])) {
@@ -101,8 +103,15 @@ function PrivateAcl([bool]$dir) {
   return $acl
 }
 function ProtectItem($path,[bool]$dir) {
-  AssertOwner (Get-Acl -LiteralPath $path)
-  Set-Acl -LiteralPath $path -AclObject (PrivateAcl $dir)
+  if ($dir) {
+    $old=[System.IO.Directory]::GetAccessControl($path)
+    AssertOwner $old
+    [System.IO.Directory]::SetAccessControl($path,(PrivateAcl $true))
+  } else {
+    $old=[System.IO.File]::GetAccessControl($path)
+    AssertOwner $old
+    [System.IO.File]::SetAccessControl($path,(PrivateAcl $false))
+  }
 }
 AssertParent $p
 if (!(Test-Path -LiteralPath $p)) { [System.IO.Directory]::CreateDirectory($p,(PrivateAcl $true)) | Out-Null }
@@ -128,7 +137,7 @@ fn apply_private_acl(path:&Path,mode:&str)->Result<()>{
     let system=std::env::var_os("SystemRoot").ok_or_else(||anyhow::anyhow!("SystemRoot missing"))?;
     let ps=std::path::PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let mut child=Command::new(ps).args(["-NoLogo","-NoProfile","-NonInteractive","-Command",ACL_SCRIPT])
-        .env("TUNNELDECK_ACL_PATH",path).env("TUNNELDECK_ACL_MODE",mode)
+        .env_remove("PSModulePath").env("TUNNELDECK_ACL_PATH",path).env("TUNNELDECK_ACL_MODE",mode)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x08000000).spawn()?;
     let deadline=Instant::now()+Duration::from_secs(60);
     loop{
@@ -161,8 +170,8 @@ mod acl_tests{
     let d=tempfile::tempdir().unwrap();let shared=d.path().join("shared");std::fs::create_dir(&shared).unwrap();
     let sibling=d.path().join("sibling");std::fs::write(&sibling,b"unchanged").unwrap();
     let ps=std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let script=r#"$ErrorActionPreference='Stop';$p=$env:TUNNELDECK_TEST_DIR;$acl=Get-Acl -LiteralPath $p;$sid=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-11');$rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,'Modify','ContainerInherit,ObjectInherit','None','Allow');$acl.AddAccessRule($rule);Set-Acl -LiteralPath $p -AclObject $acl"#;
-    assert!(Command::new(ps).args(["-NoProfile","-NonInteractive","-Command",script]).env("TUNNELDECK_TEST_DIR",&shared).creation_flags(0x08000000).status().unwrap().success());
+    let script=r#"$ErrorActionPreference='Stop';$p=$env:TUNNELDECK_TEST_DIR;$acl=[System.IO.Directory]::GetAccessControl($p);$sid=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-11');$rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,[System.Security.AccessControl.FileSystemRights]::Modify,[System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow);$acl.AddAccessRule($rule);[System.IO.Directory]::SetAccessControl($p,$acl)"#;
+    assert!(Command::new(ps).args(["-NoProfile","-NonInteractive","-Command",script]).env_remove("PSModulePath").env("TUNNELDECK_TEST_DIR",&shared).creation_flags(0x08000000).status().unwrap().success());
     let data=shared.join("data");assert!(secure_private_directory(&data).is_err());assert!(!data.exists());assert_eq!(std::fs::read(sibling).unwrap(),b"unchanged");
  }
  #[test]fn private_data_roundtrip_and_hardlink_rejected(){

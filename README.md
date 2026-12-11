@@ -74,10 +74,10 @@ Built with Rust, Tokio, egui/eframe, SQLite and the official MCP Rust SDK. Windo
 
 ```sh
 cargo test --locked --release --all-targets --features test-fixtures
-cargo build --locked --release --bin mcp-tunnel-deck
+cargo build --locked --release --bin mcp-tunnel-deck # standalone development build only
 ```
 
-Release automation verifies the exact source once, builds a portable ZIP and SHA-256, runs native GUI and updater smoke tests, and publishes only the verified artifact after merge. No ordinary push or post-merge duplicate CI.
+Release automation runs only on the dedicated Windows x64 self-hosted runner (`mcp-tunnel-deck-runner-ci`). One release-profile Cargo test invocation builds the integration-test executable and application; the exact resulting application is packaged once and subjected to native GUI and updater smoke tests. The publication job consumes the verified ZIP and checksum without recompiling or retesting. No ordinary push, merge, or tag triggers another build. Linux/macOS jobs are deferred.
 
 ## Documentation
 
