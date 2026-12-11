@@ -131,6 +131,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let parent = path.parent().context("No parent directory")?;
     fs::create_dir_all(parent)?;
+    if !crate::sessions::plain_directory(parent)||path.exists()&&!crate::sessions::plain_file(path){bail!("Unsafe atomic write destination");}
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(bytes)?; tmp.as_file().sync_all()?;
     tmp.persist(path).map_err(|e| e.error)?;

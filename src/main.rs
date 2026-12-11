@@ -62,10 +62,13 @@ fn run()->anyhow::Result<()> {
     let renderer=args.windows(2).find(|a|a[0]=="--renderer").and_then(|a|a[1].to_str()).unwrap_or("wgpu").parse::<eframe::Renderer>().map_err(anyhow::Error::msg)?;
     let portable=std::env::current_exe()?.parent().ok_or_else(||anyhow::anyhow!("No executable directory"))?.to_path_buf();
     let root=portable.join("data");
-    fs::create_dir_all(&root)?;
-    let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(root.join("instance.lock"))?;
+    platform::secure_private_directory(&root)?;
+    let lock_path=root.join("instance.lock");
+    anyhow::ensure!(!lock_path.exists()||sessions::plain_file_for_ui(&lock_path),"Invalid instance lock path");
+    let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(&lock_path)?;
     if fs2::FileExt::try_lock_exclusive(&lock).is_err(){anyhow::bail!("TunnelDeck is already running");}
     if post_update.is_none()&&replace_app::helper_active(&root){anyhow::bail!("An update helper is still active; do not start a second instance");}
+    platform::secure_private_tree(&root)?;platform::secure_private_tree(&portable.join("logs"))?;
     replace_app::cleanup_helpers(&root);
     let config=Config::load(&root.join("config.json"))?;
     if require_intent{let nonce=post_update.as_deref().ok_or_else(||anyhow::anyhow!("Missing update nonce"))?;anyhow::ensure!(replace_app::helper_active(&root)&&mcp_tunnel_deck::update_resume::Plan::read(&root,&config,nonce)?.is_some(),"Approved update transaction is not active");}

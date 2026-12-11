@@ -32,3 +32,132 @@ pub fn startup_registered(exe:&Path)->bool{
 }
 #[cfg(not(windows))]
 pub fn startup_registered(_:&Path)->bool{false}
+
+/// Protect only the app-owned directory. Never change ACLs on the portable parent,
+/// never follow junctions/symlinks, and never modify a multiply-linked file.
+#[cfg(windows)]
+fn local_directory(path:&Path)->Result<()>{
+    use std::path::{Component,Prefix};
+    let mut parts=path.components();
+    if !matches!(parts.next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))||!path.is_absolute(){bail!("Use a private local Windows directory");}
+    for ancestor in path.ancestors().skip(1){if !ancestor.as_os_str().is_empty()&&!crate::sessions::plain_directory(ancestor){bail!("Portable directory has an invalid or redirected ancestor");}}
+    if path.exists()&&!crate::sessions::plain_directory(path){bail!("App data must be a plain directory");}
+    Ok(())
+}
+#[cfg(windows)]
+fn check_owned_tree(root:&Path)->Result<()>{
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION,GetFileInformationByHandle};
+    let mut pending=vec![root.to_path_buf()];let mut count=0usize;
+    while let Some(dir)=pending.pop(){
+        if !crate::sessions::plain_directory(&dir){bail!("Redirected app data directory");}
+        for entry in std::fs::read_dir(dir)?{
+            let path=entry?.path();count+=1;if count>16000{bail!("App data has too many entries for safe ACL migration");}
+            if crate::sessions::plain_directory(&path){pending.push(path);}
+            else if crate::sessions::plain_file(&path){
+                let file=std::fs::File::open(&path)?;
+                let mut info:BY_HANDLE_FILE_INFORMATION=unsafe{std::mem::zeroed()};
+                let ok=unsafe{GetFileInformationByHandle(file.as_raw_handle().cast(),&mut info)};
+                if ok==0||info.nNumberOfLinks!=1{bail!("App data contains an invalid or multiply-linked file");}
+            }else{bail!("App data contains a redirected or unsupported entry");}
+        }
+    }
+    Ok(())
+}
+#[cfg(windows)]
+const ACL_SCRIPT:&str=r#"
+$ErrorActionPreference='Stop'
+$p=$env:TUNNELDECK_ACL_PATH
+$mode=$env:TUNNELDECK_ACL_MODE
+$identity=[System.Security.Principal.WindowsIdentity]::GetCurrent()
+$user=$identity.User
+$system=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+$admins=New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+$trusted=@($user.Value,$system.Value,$admins.Value)
+function AssertOwner($acl) {
+  if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'Untrusted directory owner' }
+}
+function AssertParent($path) {
+  $parent=[System.IO.Path]::GetDirectoryName($path)
+  if (!$parent) { throw 'Missing app directory parent' }
+  $acl=Get-Acl -LiteralPath $parent
+  AssertOwner $acl
+  $danger=[System.Security.AccessControl.FileSystemRights]::WriteData -bor [System.Security.AccessControl.FileSystemRights]::AppendData -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership
+  foreach ($ace in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])) {
+    if ($ace.AccessControlType -eq 'Allow' -and $ace.IdentityReference.Value -notin $trusted -and ($ace.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 -and ($ace.FileSystemRights -band $danger) -ne 0) { throw 'Shared writable parent; use a private folder' }
+  }
+}
+function PrivateAcl([bool]$dir) {
+  if ($dir) { $acl=New-Object System.Security.AccessControl.DirectorySecurity; $inherit=[System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
+  else { $acl=New-Object System.Security.AccessControl.FileSecurity; $inherit=[System.Security.AccessControl.InheritanceFlags]::None }
+  $acl.SetAccessRuleProtection($true,$false)
+  $acl.SetOwner($user)
+  foreach ($sid in @($user,$system)) {
+    $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,[System.Security.AccessControl.FileSystemRights]::FullControl,$inherit,[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow)
+    $acl.AddAccessRule($rule)
+  }
+  return $acl
+}
+function ProtectItem($path,[bool]$dir) {
+  AssertOwner (Get-Acl -LiteralPath $path)
+  Set-Acl -LiteralPath $path -AclObject (PrivateAcl $dir)
+}
+AssertParent $p
+if (!(Test-Path -LiteralPath $p)) { [System.IO.Directory]::CreateDirectory($p,(PrivateAcl $true)) | Out-Null }
+ProtectItem $p $true
+if ($mode -eq 'tree') {
+  $pending=New-Object 'System.Collections.Generic.Stack[string]'
+  $pending.Push($p)
+  $count=0
+  while ($pending.Count -gt 0) {
+    $dir=$pending.Pop()
+    foreach ($item in (Get-ChildItem -LiteralPath $dir -Force)) {
+      $count++
+      if ($count -gt 16000 -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe app data tree' }
+      ProtectItem $item.FullName $item.PSIsContainer
+      if ($item.PSIsContainer) { $pending.Push($item.FullName) }
+    }
+  }
+}
+"#;
+#[cfg(windows)]
+fn apply_private_acl(path:&Path,mode:&str)->Result<()>{
+    use std::{os::windows::process::CommandExt,process::{Command,Stdio},time::{Duration,Instant}};
+    let system=std::env::var_os("SystemRoot").ok_or_else(||anyhow::anyhow!("SystemRoot missing"))?;
+    let ps=std::path::PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let mut child=Command::new(ps).args(["-NoLogo","-NoProfile","-NonInteractive","-Command",ACL_SCRIPT])
+        .env("TUNNELDECK_ACL_PATH",path).env("TUNNELDECK_ACL_MODE",mode)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x08000000).spawn()?;
+    let deadline=Instant::now()+Duration::from_secs(60);
+    loop{
+        if let Some(status)=child.try_wait()?{if status.success(){return Ok(());}bail!("Cannot secure app data: use a private local NTFS directory owned by your Windows user");}
+        if Instant::now()>=deadline{let _=child.kill();let _=child.wait();bail!("App data ACL operation timed out");}
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+/// Secure creation before opening the instance lock.
+#[cfg(windows)]
+pub fn secure_private_directory(path:&Path)->Result<()>{
+    local_directory(path)?;apply_private_acl(path,"root")
+}
+#[cfg(not(windows))]
+pub fn secure_private_directory(path:&Path)->Result<()>{std::fs::create_dir_all(path)?;Ok(())}
+/// Invoke only after acquiring exclusive ownership of the app data.
+#[cfg(windows)]
+pub fn secure_private_tree(path:&Path)->Result<()>{
+    local_directory(path)?;
+    if !path.exists(){return secure_private_directory(path);}
+    check_owned_tree(path)?;apply_private_acl(path,"tree")
+}
+#[cfg(not(windows))]
+pub fn secure_private_tree(path:&Path)->Result<()>{secure_private_directory(path)}
+#[cfg(all(test,windows))]
+mod acl_tests{
+ use super::*;
+ #[test]fn private_data_roundtrip_and_hardlink_rejected(){
+    let temp=tempfile::tempdir().unwrap();let root=temp.path().join("data");
+    secure_private_directory(&root).unwrap();let file=root.join("example");std::fs::write(&file,b"fixture").unwrap();
+    secure_private_tree(&root).unwrap();assert_eq!(std::fs::read(&file).unwrap(),b"fixture");
+    let other=temp.path().join("unrelated");std::fs::hard_link(&file,&other).unwrap();assert!(secure_private_tree(&root).is_err());assert_eq!(std::fs::read(other).unwrap(),b"fixture");
+ }
+}
