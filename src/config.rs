@@ -43,6 +43,8 @@ impl Profile {
         if self.env.keys().any(|k| { let key=k.to_ascii_uppercase(); key.ends_with("_TOKEN")||key.ends_with("_API_KEY")||key.ends_with("_SECRET")||key.ends_with("_PASSWORD")||matches!(key.as_str(),"TOKEN"|"PASSWORD"|"SECRET"|"API_KEY"|"AUTHORIZATION"|"CONTROL_PLANE_TUNNEL_ID") }) { bail!("Sensitive environment variables must use secret references"); }
         let mut names=BTreeSet::new();
         if self.env.keys().chain(self.secret_env.keys()).any(|k|!names.insert(k.to_ascii_uppercase())) { bail!("Duplicate environment key (case insensitive)"); }
+        if self.secret_env.values().any(|id|id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))){bail!("Invalid environment secret reference");}
+        if self.args.len()>256||self.args.iter().any(|a|a.len()>32768||a.contains('\0'))||self.executable.contains('\0')||self.shell_command.contains('\0')||self.env.values().any(|v|v.contains('\0')){bail!("Invalid process arguments or environment");}
         for k in self.env.keys().chain(self.secret_env.keys()) {
             if k.is_empty() || k.contains('=') || k.contains('\0') { bail!("Invalid environment key"); }
         }

@@ -35,3 +35,5 @@ pub fn available_portable(portable:&Path,data:&Path)->Vec<String>{available(&por
 
 #[cfg(test)]
 #[test]fn locale_directory_is_rejected(){let d=tempfile::tempdir().unwrap();std::fs::create_dir(d.path().join("ru.json")).unwrap();assert!(Catalog::load("ru",d.path()).is_err());}
+
+#[cfg(test)]#[test]fn locale_fallback_covers_all_builtin_keys(){let en=Catalog::builtin("en").unwrap();let ru=Catalog::builtin("ru").unwrap();for key in en.fallback.keys(){assert!(!en.get(key).trim().is_empty());assert!(!ru.get(key).trim().is_empty());}assert_eq!(en.fallback.keys().collect::<Vec<_>>(),ru.selected.keys().collect::<Vec<_>>());}

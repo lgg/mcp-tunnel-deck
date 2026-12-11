@@ -17,8 +17,11 @@ pub fn parse_tag(tag:&str)->Result<semver::Version>{
 fn allowed_repo(repo:&str)->Result<()>{if !matches!(repo,CLIENT_REPO|APP_REPO){bail!("Untrusted release repository");}Ok(())}
 fn http()->Result<reqwest::Client>{Ok(reqwest::Client::builder().user_agent("MCP-TunnelDeck").timeout(Duration::from_secs(90)).redirect(reqwest::redirect::Policy::none()).build()?)}
 pub async fn latest(repo:&str,token:Option<&str>)->Result<Release>{
+    latest_at(&http()?,API,repo,token).await
+}
+async fn latest_at(client:&reqwest::Client,api:&str,repo:&str,token:Option<&str>)->Result<Release>{
     allowed_repo(repo)?;if repo==CLIENT_REPO&&token.is_some(){bail!("Do not send private credentials to the public client repository");}
-    let client=http()?;let mut req=client.get(format!("{API}/repos/{repo}/releases/latest")).header("Accept","application/vnd.github+json");
+    let mut req=client.get(format!("{api}/repos/{repo}/releases/latest")).header("Accept","application/vnd.github+json");
     if let Some(token)=token{req=req.bearer_auth(token);}
     let mut res=req.send().await.map_err(|_|anyhow::anyhow!("Release metadata request failed"))?.error_for_status().map_err(|e|anyhow::anyhow!("Release metadata HTTP status: {}",e.status().map(|s|s.as_u16()).unwrap_or(0)))?;let mut bytes=Vec::new();
     while let Some(chunk)=res.chunk().await?{if bytes.len()+chunk.len()>2*1024*1024{bail!("Release metadata too large");}bytes.extend_from_slice(&chunk);}
@@ -29,25 +32,30 @@ impl Release{
     pub fn asset(&self,repo:&str)->Result<&Asset>{
         allowed_repo(repo)?;
         let expected=if repo==CLIENT_REPO{format!("tunnel-client-{}-windows-amd64.zip",self.tag_name)}else{format!("TunnelDeck-{}-windows-x64.zip",self.tag_name)};
-        self.assets.iter().find(|a|a.name==expected).context("Windows x64 release asset not found")
+        let mut matches=self.assets.iter().filter(|a|a.name==expected);let first=matches.next().context("Windows x64 release asset not found")?;if matches.next().is_some(){bail!("Ambiguous Windows x64 release asset");}Ok(first)
     }
 }
 pub async fn download(repo:&str,release:&Release,token:Option<&str>,directory:&Path)->Result<PathBuf>{
+    download_at(&http()?,API,repo,release,token,directory,approved_redirect).await
+}
+fn approved_redirect(url:&reqwest::Url)->bool{
+    url.scheme()=="https"&&url.username().is_empty()&&url.password().is_none()&&url.fragment().is_none()&&url.port_or_known_default()==Some(443)&&matches!(url.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))
+}
+async fn download_at(client:&reqwest::Client,api:&str,repo:&str,release:&Release,token:Option<&str>,directory:&Path,redirect_ok:impl Fn(&reqwest::Url)->bool)->Result<PathBuf>{
     allowed_repo(repo)?;parse_tag(&release.tag_name)?;if release.draft||release.prerelease{bail!("Release is not stable");}if repo==CLIENT_REPO&&token.is_some(){bail!("Unexpected token for public release");}
     let asset=release.asset(repo)?;let expected=asset.digest.as_deref().and_then(|s|s.strip_prefix("sha256:")).context("Release has no SHA-256 asset digest; use manual download")?;
     if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||asset.size==0||asset.size>200*1024*1024{bail!("Invalid release asset metadata");}
     fs::create_dir_all(directory)?;
-    let client=http()?;
-    let mut request=client.get(format!("{API}/repos/{repo}/releases/assets/{}",asset.id)).header("Accept","application/octet-stream");
+    let mut request=client.get(format!("{api}/repos/{repo}/releases/assets/{}",asset.id)).header("Accept","application/octet-stream");
     if let Some(token)=token{request=request.bearer_auth(token);}
-    let mut response=request.send().await?;
+    let mut response=request.send().await.map_err(|_|anyhow::anyhow!("Release asset request failed"))?;
     if response.status().is_redirection(){
         let url=reqwest::Url::parse(response.headers().get("location").context("Missing release redirect")?.to_str()?)?;
-        let host=url.host_str().unwrap_or("");
-        if url.scheme()!="https"||!url.username().is_empty()||url.password().is_some()||!matches!(host,"release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"){bail!("Unexpected release download redirect");}
+        if !redirect_ok(&url){bail!("Unexpected release download redirect");}
         // Never forward the authorization header to the CDN.
         response=client.get(url).send().await.map_err(|_|anyhow::anyhow!("Release asset CDN request failed"))?;
     }
+    if response.status().is_redirection(){bail!("Unexpected additional release redirect");}
     let mut response=response.error_for_status().map_err(|e|anyhow::anyhow!("Release asset HTTP status: {}",e.status().map(|s|s.as_u16()).unwrap_or(0)))?;
     let mut tmp=tempfile::NamedTempFile::new_in(directory)?;let mut hash=Sha256::new();let mut count=0_u64;
     while let Some(chunk)=response.chunk().await.map_err(|_|anyhow::anyhow!("Release asset stream interrupted"))?{count=count.saturating_add(chunk.len() as u64);if count>asset.size{bail!("Release asset exceeds expected size");}hash.update(&chunk);tmp.write_all(&chunk)?;}
@@ -79,6 +87,7 @@ pub fn extract_verified(archive:&Path,destination:&Path)->Result<()>{
     fs::rename(staging.path(),destination)?;Ok(())
 }
 pub async fn install_client(portable:&Path,release:&Release)->Result<PathBuf>{
+    parse_tag(&release.tag_name)?;if release.draft||release.prerelease{bail!("Release is not stable");}
     let root=portable.join("bin/tunnel-client");let target=root.join(&release.tag_name);
     if target.exists(){bail!("Version already installed; select or remove it manually");}
     let downloads=portable.join("data/downloads");let archive=download(CLIENT_REPO,release,None,&downloads).await?;
@@ -115,4 +124,48 @@ pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(Path
         Ok((binary,digest))
     }.await;
     if result.is_err(){let _=fs::remove_dir_all(&root);}result
+}
+
+#[cfg(test)]mod mock_release_tests{
+ use super::*;
+ use axum::{Router,routing::get,http::{StatusCode,HeaderMap},response::IntoResponse};
+ async fn server(router:Router)->(String,tokio::task::JoinHandle<()>){
+  let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let a=l.local_addr().unwrap();let t=tokio::spawn(async move{let _=axum::serve(l,router).await;});(format!("http://{a}"),t)
+ }
+ fn release(bytes:&[u8])->Release{Release{tag_name:"v9.0.0".into(),name:None,body:None,draft:false,prerelease:false,assets:vec![Asset{id:7,name:"TunnelDeck-v9.0.0-windows-x64.zip".into(),size:bytes.len() as u64,digest:Some(format!("sha256:{:x}",Sha256::digest(bytes)))}]}}
+ #[tokio::test]async fn metadata_auth_and_invalid(){
+  let (api,t)=server(Router::new().route("/repos/lgg/mcp-tunnel-deck/releases/latest",get(|h:HeaderMap|async move{
+   if h.get("authorization").and_then(|v|v.to_str().ok())!=Some("Bearer local-fixture"){return (StatusCode::UNAUTHORIZED,"").into_response();}
+   (StatusCode::OK,"{invalid").into_response()
+  }))).await;
+  let client=http().unwrap();assert!(latest_at(&client,&api,APP_REPO,None).await.unwrap_err().to_string().contains("401"));
+  assert!(latest_at(&client,&api,APP_REPO,Some("local-fixture")).await.is_err());
+  assert!(latest_at(&client,&api,CLIENT_REPO,Some("local-fixture")).await.is_err());t.abort();
+ }
+ #[tokio::test]async fn download_redirect_strips_auth_and_verifies_digest(){
+  let (cdn,ct)=server(Router::new().route("/zip",get(|h:HeaderMap|async move{if h.contains_key("authorization"){return (StatusCode::FORBIDDEN,"").into_response();}(StatusCode::OK,"fixture").into_response()}))).await;
+  let location=format!("{cdn}/zip");let dest=location.clone();
+  let (api,t)=server(Router::new().route("/repos/lgg/mcp-tunnel-deck/releases/assets/7",get(move|h:HeaderMap|{let location=location.clone();async move{
+   if h.get("authorization").and_then(|v|v.to_str().ok())!=Some("Bearer local-fixture"){return StatusCode::UNAUTHORIZED.into_response();}
+   (StatusCode::FOUND,[("location",location)]).into_response()
+  }}))).await;
+  let dir=tempfile::tempdir().unwrap();let client=http().unwrap();
+  let path=download_at(&client,&api,APP_REPO,&release(b"fixture"),Some("local-fixture"),dir.path(),|u|u.as_str()==dest).await.unwrap();
+  assert_eq!(fs::read(&path).unwrap(),b"fixture");
+  assert!(download_at(&client,&api,APP_REPO,&release(b"incorrect"),Some("local-fixture"),dir.path(),|u|u.as_str()==dest).await.is_err());
+  assert!(download_at(&client,&api,APP_REPO,&release(b"fixture"),Some("local-fixture"),dir.path(),approved_redirect).await.is_err());
+  assert_eq!(fs::read(&path).unwrap(),b"fixture");assert_eq!(fs::read_dir(dir.path()).unwrap().count(),1);t.abort();ct.abort();
+ }
+ #[test]fn archive_failures_leave_destination_absent(){
+  use zip::{ZipWriter,write::SimpleFileOptions};
+  let dir=tempfile::tempdir().unwrap();
+  for (i,names) in [vec!["../escape"],vec!["CON.txt"],vec!["A.exe","a.exe"]].into_iter().enumerate(){
+   let archive=dir.path().join(format!("{i}.zip"));let mut z=ZipWriter::new(fs::File::create(&archive).unwrap());for name in names{z.start_file(name,SimpleFileOptions::default()).unwrap();z.write_all(b"fixture").unwrap();}z.finish().unwrap();
+   let out=dir.path().join(format!("out-{i}"));assert!(extract_verified(&archive,&out).is_err());assert!(!out.exists());
+  }
+ }
+ #[test]fn release_redirect_and_asset_are_strict(){
+  for u in ["http://github.com/x","https://github.com.evil.example/x","https://user@github.com/x","https://github.com:444/x"]{assert!(!approved_redirect(&u.parse().unwrap()));}
+  let mut r=release(b"x");r.assets.push(r.assets[0].clone());assert!(r.asset(APP_REPO).is_err());
+ }
 }

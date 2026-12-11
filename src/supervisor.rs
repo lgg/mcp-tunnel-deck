@@ -153,3 +153,13 @@ mod windows_tests{
         supervisor.tick(&Gate::Disabled,true,false,None,&vault).await;assert_eq!(supervisor.state,State::Stopped);
     }
 }
+
+#[cfg(all(test,windows))]mod process_tree_tests{
+ use super::*;
+ #[tokio::test]async fn missing_binary_is_permanent_and_manual_stop_cancels_retry(){
+  let d=tempfile::tempdir().unwrap();let vault=crate::vault::DpapiVault::new(d.path());
+  let p=Profile{id:"missing".into(),name:"Fixture".into(),mode:LaunchMode::Direct,executable:d.path().join("missing.exe").to_string_lossy().into_owned(),restart:true,..Default::default()};
+  let mut s=Supervisor::new(p);s.request_start();s.tick(&Gate::Disabled,true,false,None,&vault).await;assert_eq!(s.state,State::Failed);assert!(!s.desired);assert!(s.pid().is_none());
+  s.stop().await;s.tick(&Gate::Disabled,true,false,None,&vault).await;assert_eq!(s.state,State::Stopped);
+ }
+}

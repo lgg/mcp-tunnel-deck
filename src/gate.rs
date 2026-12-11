@@ -87,3 +87,12 @@ mod tests {
     }
     #[test] fn disabled_is_not_a_network_dependency() { assert!(IpPolicy::default().classify(None).permits_start()); }
 }
+
+#[cfg(test)]mod provider_failure_tests{
+ use super::*;
+ struct Missing;
+ impl IpProvider for Missing{async fn observed_ip(&self)->Result<IpAddr>{bail!("offline fixture")}}
+ struct Wrong;
+ impl IpProvider for Wrong{async fn observed_ip(&self)->Result<IpAddr>{Ok("2001:db8::2".parse().unwrap())}}
+ #[tokio::test]async fn failure_and_ipv6_mismatch_are_closed(){let policy=IpPolicy{enabled:true,allowed:vec!["2001:db8::1".parse().unwrap()],..Default::default()};assert_eq!(policy.check(&Missing).await,Gate::Unavailable);assert!(!policy.check(&Wrong).await.permits_start());assert_eq!(IpPolicy::default().check(&Missing).await,Gate::Disabled);}
+}

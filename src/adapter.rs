@@ -66,3 +66,22 @@ pub fn portable_adapters(portable:&Path,data:&Path)->Result<Vec<Adapter>>{
  for a in load_directory(&data.join("adapters"))?{rows.insert(a.id.clone(),a);}
  Ok(rows.into_values().collect())
 }
+
+/// Versioned, data-only launch extension contract. Implementations do not launch code.
+pub trait LaunchAdapterV1:Send+Sync{
+ fn schema(&self)->u32;
+ fn build_profile(&self)->Result<Profile>;
+}
+impl LaunchAdapterV1 for Adapter{
+ fn schema(&self)->u32{self.schema}
+ fn build_profile(&self)->Result<Profile>{let profile=self.profile()?;profile.validate()?;Ok(profile)}
+}
+#[cfg(test)]mod contract_tests{
+ use super::*;
+ #[test]fn independent_toml_adapter_without_ui_edits(){
+  let dir=tempfile::tempdir().unwrap();let path=dir.path().join("example.toml");
+  std::fs::write(&path,"schema = 1\nid = \"custom-mcp\"\nname = \"Custom MCP\"\nendpoint = \"http://127.0.0.1:39999/mcp\"\nmode = \"observe\"\n").unwrap();
+  let a=Adapter::load(&path).unwrap();let contract:&dyn LaunchAdapterV1=&a;assert_eq!(contract.schema(),1);assert_eq!(contract.build_profile().unwrap().mode,LaunchMode::Observe);
+  let raw=std::fs::read_to_string(&path).unwrap().replace("schema = 1","schema = 2");std::fs::write(&path,raw).unwrap();assert!(Adapter::load(&path).is_err());
+ }
+}
