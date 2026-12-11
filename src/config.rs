@@ -42,8 +42,16 @@ impl Profile {
         if self.origin == crate::discovery::Origin::Lan {
             if self.endpoint.is_empty() { bail!("LAN origin requires an explicit endpoint"); }
             if self.tunnel.is_none() && self.mode != LaunchMode::Observe { bail!("A LAN MCP origin can only be observed; TunnelDeck cannot manage a remote process"); }
-            if self.tunnel.as_ref().is_some_and(|t| t.provider.is_default()) { bail!("OpenAI LAN origins are not yet supported; use a reviewed authenticated external provider route or a loopback MCP"); }
-            if self.tunnel.is_some() && self.mode == LaunchMode::Direct && !self.tunnel.as_ref().is_some_and(|t|t.external_route_ack) { bail!("Review the authenticated provider route for this LAN origin before launch"); }
+            if let Some(t)=&self.tunnel{
+                if t.provider.is_default()&&t.profile_file.is_some(){bail!("Imported OpenAI YAML is loopback-only; create a dedicated LAN binding");}
+                if self.mode==LaunchMode::Direct{
+                    if self.endpoint_url()?.path().trim_end_matches('/').ends_with("/sse"){bail!("LAN tunnel relay supports Streamable HTTP; legacy SSE inspection remains available");}
+                    if !t.provider.is_default(){
+                        if !t.external_route_ack{bail!("Review the authenticated provider route for this LAN origin before launch");}
+                        if t.lan_forward_port.is_none_or(|port|port<1024)||t.lan_forward_secret.is_empty()||t.lan_forward_secret.len()>100||!t.lan_forward_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Choose a LAN relay port and generate a route capability");}
+                    }
+                }
+            }
         }
         if !self.probe_auth_secret.is_empty(){if self.endpoint.is_empty()||self.probe_auth_secret.len()>100||!self.probe_auth_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Invalid MCP probe secret reference");}}
         match self.mode {
@@ -104,13 +112,15 @@ impl Config {
         for p in &self.profiles { for dep in &p.depends_on { if !ids.contains(dep) { bail!("Unknown dependency: {dep}"); } } }
         let mut endpoint_ports=BTreeSet::new();let mut endpoints=BTreeSet::new();
         for p in &self.profiles { if !p.endpoint.is_empty(){let url=p.endpoint_url()?;if p.tunnel.is_none()&&!endpoints.insert(url.to_string()){bail!("Duplicate local MCP endpoint");}if p.origin==crate::discovery::Origin::Local{endpoint_ports.insert(url.port_or_known_default().context("Endpoint port missing")?);}}}
-        let mut health_ports=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();let mut external_ids=BTreeSet::new();
+        let mut health_ports=BTreeSet::new();let mut route_ports=BTreeSet::new();let mut route_secrets=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();let mut external_ids=BTreeSet::new();
         for p in &self.profiles { if let Some(t)=&p.tunnel {
             if !health_ports.insert(t.health_port)||endpoint_ports.contains(&t.health_port)||(self.relay_enabled&&t.health_port==self.relay.port) { bail!("Conflicting tunnel health port"); }
+            if p.origin==crate::discovery::Origin::Lan&&!t.provider.is_default()&&p.mode==LaunchMode::Direct{let port=t.lan_forward_port.context("Missing LAN relay port")?;if !route_ports.insert(port)||endpoint_ports.contains(&port)||port==self.relay.port||!route_secrets.insert(t.lan_forward_secret.to_ascii_lowercase()){bail!("Conflicting LAN relay port or capability reference");}}
             if !t.provider_secret.is_empty()&&t.provider==crate::tunnel_provider::Kind::Cloudflare&&!external_ids.insert(t.provider_secret.to_ascii_lowercase()){bail!("Duplicate Cloudflare tunnel token reference");}
             if !t.tunnel_id_secret.is_empty()&&!tunnel_ids.insert(t.tunnel_id_secret.to_ascii_lowercase()){bail!("Duplicate tunnel ID secret reference");}
             if let Some(f)=&t.profile_file{let key=format!("{}:{}",f.to_string_lossy().to_ascii_lowercase(),if t.provider==crate::tunnel_provider::Kind::Ngrok{t.provider_name.as_str()}else{""});if !profile_files.insert(key){bail!("Duplicate imported tunnel profile");}}
         } }
+        if route_ports.iter().any(|port|health_ports.contains(port)){bail!("LAN relay port conflicts with a tunnel health port");}
         self.start_order()?;
         Ok(())
     }
@@ -201,6 +211,8 @@ mod lan_profile_tests {
         assert!(p.validate().is_err());
         p.mode=LaunchMode::Observe;
         p.tunnel=Some(crate::tunnel::Binding::default());
+        p.validate().unwrap();
+        p.tunnel.as_mut().unwrap().profile_file=Some(std::path::PathBuf::from("legacy.yaml"));
         assert!(p.validate().is_err());
     }
     #[test] fn lan_origin_port_does_not_conflict_with_local_agent() {

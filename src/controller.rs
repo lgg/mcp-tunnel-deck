@@ -49,8 +49,31 @@ impl Controller{
     }
 }
 impl Drop for Controller{fn drop(&mut self){let _=self.tx.send(Action::Shutdown);if let Some(t)=self.thread.take(){let _=t.join();}}}
-fn make_supervisors(config:&Config,portable:&Path)->BTreeMap<String,Supervisor>{
-    config.profiles.iter().map(|p|{let s=match tunnel::prepare(p,&config.tunnel_client,portable){Ok(p)=>Supervisor::new(p),Err(e)=>Supervisor::invalid(p.clone(),format!("{e:#}"))};(p.id.clone(),s)}).collect()
+async fn make_supervisors(config:&Config,portable:&Path,vault:&dyn SecretProvider)->(BTreeMap<String,Supervisor>,BTreeMap<String,crate::lan_forwarder::Forwarder>){
+    let mut all=BTreeMap::new();let mut forwards=BTreeMap::new();
+    for p in &config.profiles{
+        let prepared=async{
+            if p.origin==discovery::Origin::Lan&&p.mode==LaunchMode::Direct{
+                let b=p.tunnel.as_ref().ok_or_else(||anyhow::anyhow!("LAN process management is not supported"))?;
+                let forward=crate::lan_forwarder::Forwarder::start(p,vault).await?;
+                let prepared=if b.provider.is_default(){tunnel::prepare_openai_route(p,&config.tunnel_client,portable,Some(forward.url()))?}
+                else if b.provider==crate::tunnel_provider::Kind::Custom{
+                    let mut guarded=p.clone();guarded.endpoint=forward.url().into();
+                    let mut prepared=tunnel::prepare(&guarded,&config.tunnel_client,portable)?;prepared.endpoint=p.endpoint.clone();prepared
+                }else{tunnel::prepare(p,&config.tunnel_client,portable)?};
+                forwards.insert(p.id.clone(),forward);
+                Ok(prepared)
+            }else{tunnel::prepare(p,&config.tunnel_client,portable)}
+        }.await;
+        let s=match prepared{Ok(p)=>Supervisor::new(p),Err(e)=>Supervisor::invalid(p.clone(),format!("{e:#}"))};all.insert(p.id.clone(),s);
+    }
+    (all,forwards)
+}
+fn sync_forwarders(forwards:&BTreeMap<String,crate::lan_forwarder::Forwarder>,all:&BTreeMap<String,Supervisor>,allowed:bool){
+    for (id,forward) in forwards{
+        let active=allowed&&all.get(id).is_some_and(|s|s.desired&&s.pid().is_some()&&s.state==State::Running);
+        forward.set_enabled(active);
+    }
 }
 fn request_with_dependencies(id:&str,all:&mut BTreeMap<String,Supervisor>){
     fn recurse(id:&str,all:&mut BTreeMap<String,Supervisor>,seen:&mut BTreeSet<String>){
@@ -141,7 +164,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut startup_pending=defer_start;
     let mut resume_cancelled=false;
     let portable=root.parent().unwrap_or(&root).to_path_buf();
-    let vault=DpapiVault::new(root.join("secrets"));let mut all=make_supervisors(&config,&portable);
+    let vault=DpapiVault::new(root.join("secrets"));let (mut all,mut forwards)=make_supervisors(&config,&portable,&vault).await;
     if !defer_start{let initial:Vec<_>=config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect();for id in initial{request_with_dependencies(&id,&mut all);}}
     let db_path=root.join("relay.sqlite3");
     let mut relay:Option<RelayRuntime>=None;let mut relay_desired=config.relay_enabled&&!defer_start;let mut relay_error=String::new();
@@ -163,6 +186,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     loop{
         tokio::select!{biased;
             action=rx.recv()=>{
+                match &action{Some(Action::Stop(id)|Action::Restart(id))=>{for key in dependent_stop_order(id,&config){if let Some(f)=forwards.get(&key){f.set_enabled(false);}}},Some(Action::StopAll|Action::RestartAll|Action::ApplyStaged|Action::Shutdown)|None=>{for f in forwards.values(){f.set_enabled(false);}},_=>{}}
                 match action{
                     Some(a) if (startup_pending||update.exit_for_update)&&!safe_while_starting(&a)=>{message="Startup is held until the update transaction is resolved".into();},
                     Some(Action::Start(id))=>{if !update.busy{if config.mcp_checks.on_start{enqueue_profiles(&mut checks,&config,Some(&related(&config,&id)),false);}request_with_dependencies(&id,&mut all);if config.ip.enabled{gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}}},
@@ -183,13 +207,13 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                             config=next;config_revision=config_revision.wrapping_add(1);message="Display preferences saved without stopping workloads".into();},Err(e)=>message=format!("Configuration not saved: {e}")}}
                         else if !idle(&all,relay_desired,&relay)||docker_probe_busy||runner_active.is_some()||doctor_task.is_some()||handoff_busy{message="Stop managed profiles and Relay before changing configuration".into();}
                         else{match save_config(&config,&next,&root){
-                            Ok(())=>{config_checks(&mut checks,&config,&next);if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}if config.mcp_checks!=next.mcp_checks{check_clock.reset();network_hint=None;network_at=None;}if !next.mcp_checks.enabled&&checks.disable_auto(){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;running_gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
+                            Ok(())=>{config_checks(&mut checks,&config,&next);if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}if config.mcp_checks!=next.mcp_checks{check_clock.reset();network_hint=None;network_at=None;}if !next.mcp_checks.enabled&&checks.disable_auto(){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);forwards.clear();(all,forwards)=make_supervisors(&config,&portable,&vault).await;health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;running_gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
                             Err(e)=>message=format!("Configuration not saved: {e}"),
                         }}
                     }
                     Some(Action::TestMcp(profile,manual))=>{if manual||config.mcp_checks.enabled{checks.enqueue(&profile,manual,false);}},
                     Some(Action::ConfirmWeb(id,consumer,confirmed))=>{if let Some(store)=&web{let mut next=store.clone();match next.set(&config,&id,consumer,confirmed).and_then(|_|next.save(&web_path)){Ok(())=>{web=Some(next);web_error.clear();},Err(e)=>web_error=e.to_string()}}},
-                    Some(Action::SecretChanged(id))=>{let affected=web_confirmation::secret_affected(&config,&id);if web.as_mut().is_some_and(|s|s.mark(Some(&affected),StaleReason::SecretChanged)){persist_web(&web,&web_path,&mut web_error);}if checks.invalidate_secret(&id){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}if config.mcp_checks.enabled&&config.mcp_checks.on_config{for p in &config.profiles{if p.probe_auth_secret==id{checks.enqueue(p,false,false);}}}},
+                    Some(Action::SecretChanged(id))=>{let changed_routes=config.profiles.iter().filter(|p|p.tunnel.as_ref().is_some_and(|t|!t.lan_forward_secret.is_empty()&&t.lan_forward_secret==id)).map(|p|p.id.clone()).collect::<Vec<_>>();for key in changed_routes{if let Some(f)=forwards.remove(&key){f.set_enabled(false);}if let Some(s)=all.get_mut(&key){s.stop().await;*s=Supervisor::invalid(s.profile.clone(),"LAN route capability changed; restart TunnelDeck before starting this tunnel".into());}}let affected=web_confirmation::secret_affected(&config,&id);if web.as_mut().is_some_and(|s|s.mark(Some(&affected),StaleReason::SecretChanged)){persist_web(&web,&web_path,&mut web_error);}if checks.invalidate_secret(&id){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}if config.mcp_checks.enabled&&config.mcp_checks.on_config{for p in &config.profiles{if p.probe_auth_secret==id{checks.enqueue(p,false,false);}}}},
                     Some(Action::Scan)=>{if !scanning{scanning=true;let tx=results_tx.clone();let endpoints=config.profiles.iter().map(|p|p.endpoint.clone()).collect();tokio::spawn(async move{let _=tx.send(ResultEvent::Scan(discovery::scan(endpoints).await));});}}
                     Some(Action::Inspect(url))=>{inspector=None;inspector_status=None;inspector_endpoint=url.clone();inspect_epoch=inspect_epoch.wrapping_add(1);let epoch=inspect_epoch;message="Inspecting MCP endpoint…".into();let tx=results_tx.clone();tokio::spawn(async move{let (status,info)=discovery::probe_outcome(&url,true).await;let _=tx.send(ResultEvent::Inspect(epoch,url,status,info));});}
                     Some(Action::InspectProfile(id))=>{
@@ -237,6 +261,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::Doctor(id))=>{
                         if doctor_task.is_some()||update.busy{message="Finish the current diagnostic or update first".into();}
                         else if let Some(s)=all.get(&id){
+                            if s.profile.origin==discovery::Origin::Lan&&s.profile.tunnel.as_ref().is_some_and(|t|t.provider.is_default())&&s.pid().is_none(){message="Start the LAN tunnel before OpenAI doctor; Test MCP checks the LAN origin independently".into();continue;}
                             let p=s.profile.clone();let tx=results_tx.clone();let root=root.clone();let policy=config.ip.clone();doctor_epoch=doctor_epoch.wrapping_add(1);let epoch=doctor_epoch;
                             message="Running provider diagnostics…".into();
                             doctor_task=Some(tokio::spawn(async move{
@@ -316,7 +341,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(ResultEvent::ClientCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Official client release {}",v.tag_name);update.latest_client=Some(v);},Err(e)=>update.message=e.to_string()}},
                     Some(ResultEvent::Version(r))=>{update.busy=false;match r{Ok(v)=>update.version=v,Err(e)=>update.message=e.to_string()}},
                     Some(ResultEvent::ClientInstall(r))=>{update.busy=false;match r{
-                        Ok(tag)=>{let mut next=config.clone();next.tunnel_client.managed_version=tag.clone();match save_config(&config,&next,&root){Ok(())=>{if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);all=make_supervisors(&config,&portable);health.clear();tunnel_health.clear();health_pending=false;gate_pending=false;health_time=None;gate_time=None;running_gate_time=None;gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};update.version=tag;update.message="Managed client installed; previous versions retained".into();},Err(e)=>update.message=e.to_string()}},
+                        Ok(tag)=>{let mut next=config.clone();next.tunnel_client.managed_version=tag.clone();match save_config(&config,&next,&root){Ok(())=>{if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);forwards.clear();(all,forwards)=make_supervisors(&config,&portable,&vault).await;health.clear();tunnel_health.clear();health_pending=false;gate_pending=false;health_time=None;gate_time=None;running_gate_time=None;gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};update.version=tag;update.message="Managed client installed; previous versions retained".into();},Err(e)=>update.message=e.to_string()}},
                         Err(e)=>update.message=e.to_string()
                     }},
                     Some(ResultEvent::AppCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Application release {}",v.tag_name);update.latest_app=Some(v);},Err(e)=>update.message=format!("Private release check failed: {e}")}},
@@ -367,6 +392,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     let reachable=if s.profile.tunnel.is_some(){reading(&tunnel_health,&id)}else{reading(&health,&id)};
                     let start_gate=if s.pid().is_none(){launch_gate(config.ip.enabled,&gate,gate_time)}else if config.ip.enabled&&!running_gate_time.is_some_and(|t|t.fresh(Duration::from_secs(8))){Gate::Unavailable}else{gate.clone()};
                     s.tick(&start_gate,ready,config.ip.stop_on_mismatch,reachable,&vault).await;
+                    if let Some(f)=forwards.get(&id){f.set_enabled(authorization.permits()&&s.desired&&s.pid().is_some()&&s.state==State::Running);}
                 }
             }
         }
@@ -376,6 +402,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                 let _=tx.send(ResultEvent::McpCheck(epoch,key,status));
             }));}
         }
+        sync_forwarders(&forwards,&all,!startup_pending&&!update.exit_for_update&&Authorization::from_gate(config.ip.enabled,&gate,gate_time).permits());
         // Revoke or refresh Relay leases immediately on accepted gate results and manual start rechecks, not just on the next timer tick.
         if let Some(r)=&relay{r.set_authorization(Authorization::from_gate(config.ip.enabled,&gate,gate_time));}
         let entries:Vec<_>=config.profiles.iter().filter_map(|p|all.get(&p.id)).map(|s|Entry{id:s.profile.id.clone(),name:s.profile.name.clone(),endpoint:s.profile.endpoint.clone(),mode:s.profile.mode.clone(),state:s.state,desired:s.desired,pid:s.pid(),reachable:checks.record(p).filter(|r|r.fresh(config.mcp_checks.stale_after())).and_then(ProbeRecord::available),mcp_status:checks.record(p).map(|r|r.status),tunnel_ready:reading(&tunnel_health,&s.profile.id),provider:s.profile.tunnel.as_ref().map(|t|t.provider),detail:s.detail.clone(),failures:s.failures}).collect();

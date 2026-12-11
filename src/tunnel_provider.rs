@@ -75,14 +75,21 @@ impl TunnelProvider for Cloudflare{
  fn health<'a>(&'a self,b:&'a Binding)->Probe<'a>{Box::pin(status(b,"/ready"))}
  fn doctor<'a>(&'a self,p:&'a Profile,_:&'a dyn SecretProvider)->Diagnose<'a>{Box::pin(diagnose_external(p))}
 }
-fn ngrok_config(b:&Binding)->Result<()>{
+fn ngrok_config(b:&Binding)->Result<()>{ngrok_config_route(b,None)}
+fn ngrok_config_route(b:&Binding,lan_port:Option<u16>)->Result<()>{
  let path=b.profile_file.as_ref().context("Select a preconfigured ngrok YAML file")?;
  if !path.is_absolute()||!path.is_file()||std::fs::metadata(path)?.len()>1024*1024{bail!("Invalid ngrok config path");}
  let raw=std::fs::read(path)?;let v:serde_yaml::Value=serde_yaml::from_slice(&raw).map_err(|_|anyhow::anyhow!("Invalid ngrok YAML"))?;
  let addr=v.get("agent").and_then(|a|a.get("web_addr")).and_then(|x|x.as_str()).or_else(||v.get("web_addr").and_then(|x|x.as_str()));
  if addr!=Some(format!("127.0.0.1:{}",b.health_port).as_str()){bail!("ngrok web_addr must match the configured loopback health port");}
  let named=v.get("tunnels").and_then(|x|x.get(b.provider_name.as_str())).is_some()||v.get("endpoints").and_then(|x|x.as_sequence()).map(|a|a.iter().any(|e|e.get("name").and_then(|x|x.as_str())==Some(b.provider_name.as_str()))).unwrap_or(false);
- if !named{bail!("Named endpoint is not present in the selected ngrok config");}Ok(())
+ if !named{bail!("Named endpoint is not present in the selected ngrok config");}
+ if let Some(port)=lan_port{
+    let v2=v.get("tunnels").and_then(|x|x.get(b.provider_name.as_str())).and_then(|x|x.get("addr")).and_then(|x|x.as_str());
+    let v3=v.get("endpoints").and_then(|x|x.as_sequence()).and_then(|a|a.iter().find(|e|e.get("name").and_then(|x|x.as_str())==Some(b.provider_name.as_str()))).and_then(|e|e.get("upstream")).and_then(|e|e.get("url")).and_then(|e|e.as_str());
+    let target=v2.or(v3).and_then(|u|reqwest::Url::parse(u).ok());
+    if !target.is_some_and(|u|u.scheme()=="http"&&u.host_str()==Some("127.0.0.1")&&u.port_or_known_default()==Some(port)&&u.path()=="/"&&u.query().is_none()&&u.fragment().is_none()&&u.username().is_empty()&&u.password().is_none()){bail!("Named ngrok endpoint must map to the exact guarded loopback LAN relay port");}
+ }Ok(())
 }
 async fn ngrok_ready(b:&Binding)->Result<bool>{
  if !valid_name(&b.provider_name){return Ok(false);}
@@ -98,7 +105,7 @@ impl TunnelProvider for Ngrok{
  }
  fn prepare(&self,p:&Profile,_:&ClientSettings,_:&Path)->Result<Profile>{
   let mut p=base(p)?;if p.mode==LaunchMode::Observe{return Ok(p);}
-  let b=p.tunnel.clone().context("Missing ngrok binding")?;self.validate(&b,&p.mode)?;ngrok_config(&b)?;
+  let b=p.tunnel.clone().context("Missing ngrok binding")?;self.validate(&b,&p.mode)?;if p.origin==crate::discovery::Origin::Lan{ngrok_config_route(&b,b.lan_forward_port)?;}else{ngrok_config(&b)?;}
   p.args=vec!["start".into(),b.provider_name.clone(),"--config".into(),b.profile_file.as_ref().context("Missing config")?.to_string_lossy().into_owned()];
   if !b.provider_secret.is_empty(){set_secret(&mut p,"NGROK_AUTHTOKEN",&b.provider_secret);}Ok(p)
  }

@@ -2113,6 +2113,7 @@ dependencies = [
  "chrono",
  "eframe",
  "fs2",
+ "futures-util",
  "process-wrap",
  "raw-window-handle",
  "reqwest",
