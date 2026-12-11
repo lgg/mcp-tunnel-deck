@@ -2,6 +2,7 @@
 param([Parameter(Mandatory=$true)][string]$Portable)
 $ErrorActionPreference = 'Stop'
 $source = (Resolve-Path $Portable).Path
+if (!$env:CI_FIXTURE_ROOT -or [System.IO.Path]::GetTempPath().TrimEnd([char]92) -ne $env:CI_FIXTURE_ROOT.TrimEnd([char]92)) { throw 'Updater smoke must use the dedicated disposable CI fixture root' }
 function Stop-Fixture([string]$Root) {
     $exe = Join-Path $Root 'TunnelDeck.exe'
     Get-Process -Name TunnelDeck -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -26,7 +27,7 @@ function Invoke-Fixture([bool]$Rollback, [bool]$Blocked = $false, [bool]$Hung = 
             if ($Hung) { $code = 'fn main(){std::thread::sleep(std::time::Duration::from_secs(180));}' }
             else { $code = 'fn main(){std::process::exit(42);}' }
             [IO.File]::WriteAllText($fixtureSource,$code,([System.Text.UTF8Encoding]::new($false)))
-            & rustc --edition 2021 -C opt-level=1 $fixtureSource -o $next
+            & rustc --edition 2021 --target x86_64-pc-windows-msvc -C opt-level=1 $fixtureSource -o $next
             if ($LASTEXITCODE -ne 0) { throw 'Cannot compile rollback fixture' }
         } else { Copy-Item $current $next }
         $oldDigest = (Get-FileHash -LiteralPath $current -Algorithm SHA256).Hash.ToLowerInvariant()

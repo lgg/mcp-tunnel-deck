@@ -1,0 +1,156 @@
+# Windows PowerShell 5.1 compatible. This script uses only dedicated runner paths.
+param([Parameter(Mandatory=$true)][ValidateSet('Preflight','Prepare','Build','Package','Smoke','Cleanup')][string]$Phase)
+$ErrorActionPreference='Stop'
+function Require-Native([string]$Operation) {
+    if ($LASTEXITCODE -ne 0) { throw "$Operation failed (exit $LASTEXITCODE)" }
+}
+function Export-Env([string]$Name,[string]$Value) {
+    [IO.File]::AppendAllText($env:GITHUB_ENV,("$Name=$Value"+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
+}
+function Write-Json([string]$Path,$Value) {
+    [IO.File]::WriteAllText($Path,($Value | ConvertTo-Json -Depth 10 -Compress),[Text.UTF8Encoding]::new($false))
+}
+function App-Binary {
+    Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/mcp-tunnel-deck.exe'
+}
+function Safe-PrivateAcl {
+    $user=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $acl=[Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true,$false)
+    $acl.SetOwner($user)
+    foreach ($sid in @($user,$system)) {
+        $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($rule)
+    }
+    $acl
+}
+function Ensure-PrivateDirectory([string]$Path,$Acl) {
+    if (!(Test-Path -LiteralPath $Path)) { [IO.Directory]::CreateDirectory($Path,$Acl) | Out-Null }
+    $item=Get-Item -LiteralPath $Path -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe CI directory' }
+    $owner=[IO.Directory]::GetAccessControl($Path).GetOwner([Security.Principal.SecurityIdentifier])
+    $me=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    if ($owner.Value -ne $me.Value) { throw 'CI directory must belong to this runner user' }
+    [IO.Directory]::SetAccessControl($Path,$Acl)
+}
+switch ($Phase) {
+    'Preflight' {
+        # Parse every release script before allocating build directories.
+        foreach ($script in @('windows-release-gate.ps1','publish-windows-release.ps1','windows-update-smoke.ps1')) {
+            $tokens=$null; $errors=$null
+            $null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $script),[ref]$tokens,[ref]$errors)
+            if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Host $_.Message }; throw "PowerShell syntax error in $script" }
+        }
+        if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck' -or $env:GITHUB_REF_NAME -notmatch '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Invalid versioned release context' }
+        $tag=$Matches[1]
+        if ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Start the dedicated runner interactively, not as a service; GUI smoke requires a desktop' }
+        $cargoBin=Join-Path $env:USERPROFILE '.cargo/bin'
+        if (Test-Path -LiteralPath (Join-Path $cargoBin 'cargo.exe')) {
+            $env:PATH="$cargoBin;$env:PATH"
+            [IO.File]::AppendAllText($env:GITHUB_PATH,($cargoBin+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
+        }
+        if (!(Get-Command cargo -ErrorAction SilentlyContinue) -or !(Get-Command rustc -ErrorAction SilentlyContinue)) { throw 'Rust/Cargo not found; install the x64 MSVC Rust toolchain for the runner user' }
+        $rust=rustc -vV; Require-Native 'rustc version'
+        if (!($rust -match '^host: x86_64-pc-windows-msvc$')) { throw 'x64 MSVC Rust toolchain required' }
+        $rust
+        $meta=cargo metadata --locked --format-version 1 --no-deps; Require-Native 'Cargo metadata'
+        $pkg=($meta | ConvertFrom-Json).packages | Where-Object { $_.name -eq 'mcp-tunnel-deck' }
+        if ("v$($pkg.version)" -ne $tag) { throw 'Branch version does not match Cargo package' }
+        $current=(& git rev-parse HEAD); Require-Native 'Verify checkout'
+        if ($current -ne $env:GITHUB_SHA) { throw 'Wrong checkout' }
+        $api="$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY"
+        $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+        $query=[Uri]::EscapeDataString("lgg:$env:GITHUB_REF_NAME")
+        $response=Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$api/pulls?state=open&base=master&head=$query"
+        $prs=@($response | Where-Object { $_.head.sha -eq $env:GITHUB_SHA })
+        if ($prs.Count -ne 1) { throw 'Expected one open PR with the exact source SHA' }
+        & git merge-base --is-ancestor $prs[0].base.sha $env:GITHUB_SHA; Require-Native 'Release ancestry'
+        try {
+            $existing=Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$api/releases/tags/$tag"
+        } catch {
+            if (!$_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
+            $existing=$null
+        }
+        if ($existing) { throw 'Release already exists; recover only the publication job, do not rebuild' }
+        Export-Env RELEASE_TAG $tag
+        Export-Env RELEASE_PR ([string]$prs[0].number)
+    }
+    'Prepare' {
+        $private=Join-Path $env:LOCALAPPDATA ('TunnelDeck-CI-'+[Guid]::NewGuid().ToString('N'))
+        $target=Join-Path $env:LOCALAPPDATA 'TunnelDeck-CI-CargoTarget'
+        $acl=Safe-PrivateAcl
+        Ensure-PrivateDirectory $private $acl
+        Export-Env CI_FIXTURE_ROOT $private
+        Ensure-PrivateDirectory $target $acl
+        Export-Env CARGO_TARGET_DIR $target
+        Export-Env TEMP $private
+        Export-Env TMP $private
+        Export-Env NO_PROXY '127.0.0.1,localhost,::1'
+    }
+    'Build' {
+        if (!$env:CI_FIXTURE_ROOT -or !$env:CARGO_TARGET_DIR) { throw 'CI directories not initialized' }
+        # The integration targets require Cargo to compile the normal executable as well.
+        # The feature only enables the standalone test peer. No second cargo build.
+        cargo test --locked --target x86_64-pc-windows-msvc --release --all-targets --features test-fixtures
+        Require-Native 'Cargo build and tests'
+        if (!(Test-Path -LiteralPath (App-Binary) -PathType Leaf)) { throw 'Cargo did not produce the application executable' }
+    }
+    'Package' {
+        New-Item -ItemType Directory -Path dist/portable,dist/out -Force | Out-Null
+        Copy-Item -LiteralPath (App-Binary) -Destination dist/portable/TunnelDeck.exe
+        Copy-Item README.md,README.ru.md,CHANGELOG.md dist/portable/
+        Copy-Item -Recurse locales,adapters,docs,catalog,assets dist/portable/
+        $name="TunnelDeck-$env:RELEASE_TAG-windows-x64.zip"
+        $zip="dist/out/$name"
+        Compress-Archive -Path dist/portable/* -DestinationPath $zip
+        $hash=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $name" | Set-Content -Encoding ascii "$zip.sha256"
+        & git diff --exit-code -- Cargo.lock; Require-Native 'Dependency lockfile check'
+        $manifest=@{schema=1;sha=$env:GITHUB_SHA;tag=$env:RELEASE_TAG;pr=[int]$env:RELEASE_PR;archive=$name;digest=$hash;lock=(Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant()}
+        Write-Json (Join-Path (Resolve-Path dist/out).Path 'verified.json') $manifest
+    }
+    'Smoke' {
+        $root=Join-Path $env:CI_FIXTURE_ROOT ('TunnelDeck smoke '+[Guid]::NewGuid().ToString('N'))
+        Expand-Archive "dist/out/TunnelDeck-$env:RELEASE_TAG-windows-x64.zip" $root
+        $exe=Join-Path $root 'TunnelDeck.exe'
+        $check=Start-Process -FilePath $exe -ArgumentList "--self-check $env:RELEASE_TAG" -PassThru
+        try {
+            if (!$check.WaitForExit(60000)) { throw 'Portable self-check timed out' }
+            $check.Refresh()
+            if ($check.ExitCode -ne 0) { throw "Portable self-check failed: $($check.ExitCode)" }
+        } finally {
+            if (!$check.HasExited) { Stop-Process -Id $check.Id -Force }
+            $errFile=Join-Path $root 'startup-error.txt'
+            if (Test-Path -LiteralPath $errFile) { Get-Content -LiteralPath $errFile }
+        }
+        $data=Join-Path $root 'data'
+        New-Item -ItemType Directory -Path $data -Force | Out-Null
+        Write-Json (Join-Path $data 'config.json') @{profiles=@();relay_enabled=$false}
+        $env:WGPU_BACKEND='dx12'
+        $app=Start-Process -FilePath $exe -ArgumentList '--smoke-gui' -PassThru
+        try {
+            if (!$app.WaitForExit(60000)) { throw 'GUI smoke timed out before clean exit' }
+            $app.Refresh()
+            if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
+            if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-ok'))) { throw 'Native hidden-root interaction marker missing' }
+            if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-quit'))) { throw 'Native tray Quit action marker missing' }
+        } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
+            foreach ($name in @('startup-error.txt','data/native-shell-error.txt','data/native-shell-smoke-phase.txt')) {
+                $p=Join-Path $root $name
+                if (Test-Path -LiteralPath $p) { Write-Host "$name : $(Get-Content -LiteralPath $p -Raw)" }
+            }
+        }
+    }
+    'Cleanup' {
+        $root=$env:CI_FIXTURE_ROOT
+        if ($root -and (Split-Path $root -Parent) -eq $env:LOCALAPPDATA -and (Split-Path $root -Leaf) -match '^TunnelDeck-CI-[0-9a-f]{32}$') {
+            if (Test-Path -LiteralPath $root) {
+                $item=Get-Item -LiteralPath $root -Force
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing redirected fixture cleanup' }
+                Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}

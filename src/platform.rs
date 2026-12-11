@@ -92,8 +92,8 @@ function AssertParent($path) {
   }
 }
 function PrivateAcl([bool]$dir) {
-  if ($dir) { $acl=New-Object System.Security.AccessControl.DirectorySecurity; $inherit=[System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
-  else { $acl=New-Object System.Security.AccessControl.FileSecurity; $inherit=[System.Security.AccessControl.InheritanceFlags]::None }
+  if ($dir) { $acl=[System.Security.AccessControl.DirectorySecurity]::new(); $inherit=[System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' }
+  else { $acl=[System.Security.AccessControl.FileSecurity]::new(); $inherit=[System.Security.AccessControl.InheritanceFlags]::None }
   $acl.SetAccessRuleProtection($true,$false)
   $acl.SetOwner($user)
   foreach ($sid in @($user,$system)) {
@@ -114,19 +114,21 @@ function ProtectItem($path,[bool]$dir) {
   }
 }
 AssertParent $p
-if (!(Test-Path -LiteralPath $p)) { [System.IO.Directory]::CreateDirectory($p,(PrivateAcl $true)) | Out-Null }
+if (![System.IO.Directory]::Exists($p)) { [System.IO.Directory]::CreateDirectory($p,(PrivateAcl $true)) | Out-Null }
 ProtectItem $p $true
 if ($mode -eq 'tree') {
-  $pending=New-Object 'System.Collections.Generic.Stack[string]'
+  $pending=[System.Collections.Generic.Stack[string]]::new()
   $pending.Push($p)
   $count=0
   while ($pending.Count -gt 0) {
     $dir=$pending.Pop()
-    foreach ($item in (Get-ChildItem -LiteralPath $dir -Force)) {
+    foreach ($item in [System.IO.Directory]::EnumerateFileSystemEntries($dir)) {
       $count++
-      if ($count -gt 16000 -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe app data tree' }
-      ProtectItem $item.FullName $item.PSIsContainer
-      if ($item.PSIsContainer) { $pending.Push($item.FullName) }
+      $attributes=[System.IO.File]::GetAttributes($item)
+      if ($count -gt 16000 -or ($attributes -band [System.IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe app data tree' }
+      $isDir=($attributes -band [System.IO.FileAttributes]::Directory) -ne 0
+      ProtectItem $item $isDir
+      if ($isDir) { $pending.Push($item) }
     }
   }
 }
@@ -138,7 +140,7 @@ fn apply_private_acl(path:&Path,mode:&str)->Result<()>{
     let ps=std::path::PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let mut child=Command::new(ps).args(["-NoLogo","-NoProfile","-NonInteractive","-Command",ACL_SCRIPT])
         .env_remove("PSModulePath").env("TUNNELDECK_ACL_PATH",path).env("TUNNELDECK_ACL_MODE",mode)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x08000000).spawn()?;
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(if cfg!(test){Stdio::inherit()}else{Stdio::null()}).creation_flags(0x08000000).spawn()?;
     let deadline=Instant::now()+Duration::from_secs(60);
     loop{
         if let Some(status)=child.try_wait()?{if status.success(){return Ok(());}bail!("Cannot secure app data: use a private local NTFS directory owned by your Windows user");}

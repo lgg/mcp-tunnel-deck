@@ -68,3 +68,8 @@ async fn marker(path:&Path)->String{let deadline=tokio::time::Instant::now()+Dur
  runner::dry_run(d.path(),&id,&settings).unwrap();let state=runner::run(d.path().to_owned(),id.clone(),settings.clone(),IpPolicy::default()).await.unwrap();assert_eq!(state.status,"completed");
  assert!(runner::dry_run(d.path(),&id,&settings).is_err());assert_eq!(runner::state(d.path(),&id).unwrap().unwrap().status,"completed");assert_eq!(runner::history(d.path(),&id).unwrap().last().unwrap().status,"completed");
 }
+
+#[test]fn ordinary_app_binary_is_built_by_integration_gate(){
+ let path=Path::new(env!("CARGO_BIN_EXE_mcp-tunnel-deck"));
+ assert!(path.is_file(),"Cargo integration gate must build the normal release executable");
+}

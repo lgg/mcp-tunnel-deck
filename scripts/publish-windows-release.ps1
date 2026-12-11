@@ -31,11 +31,10 @@ if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.
 if ((Get-Content $sum -Raw).Trim() -ne "$($manifest.digest)  $asset") { throw 'Checksum file mismatch' }
 if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.lock) { throw 'Lockfile mismatch' }
 if ((GitValue @('rev-parse','HEAD')) -ne $sha) { throw 'Wrong checkout' }
-$query=[Uri]::EscapeDataString("lgg:$branch")
-$prs=@(Api GET "$api/pulls?state=all&base=master&head=$query" | Where-Object {$_.head.sha -eq $sha})
-if ($prs.Count -ne 1) { throw 'Expected exactly one PR matching verified source' }
-$prNum=$prs[0].number
+$prNum=[int]$manifest.pr
+if ($prNum -le 0) { throw 'Missing verified PR number' }
 $pr=Api GET "$api/pulls/$prNum"
+if ($pr.head.sha -ne $sha -or $pr.head.ref -ne $branch -or $pr.base.ref -ne 'master') { throw 'Verified PR identity changed' }
 if (!$pr.merged) {
   if ($pr.state -ne 'open' -or (RefSha "refs/heads/$branch") -ne $sha) { throw 'Release branch changed or PR closed' }
   $base=RefSha 'refs/heads/master'
@@ -44,7 +43,7 @@ if (!$pr.merged) {
   for ($i=0;$i -lt 20;$i++) {
     $pr=Api GET "$api/pulls/$prNum"
     if ($pr.merged) { break }
-    if ($pr.head.sha -ne $sha -or $pr.base.sha -ne $base -or (RefSha 'refs/heads/master') -ne $base) { throw 'Source or base changed while merging' }
+    if ($pr.head.sha -ne $sha -or $pr.base.sha -ne $base -or (RefSha 'refs/heads/master') -ne $base -or (RefSha "refs/heads/$branch") -ne $sha) { throw 'Source or base changed while merging' }
     if ($pr.mergeable -eq $true) {
       $merge=Api PUT "$api/pulls/$prNum/merge" @{sha=$sha;merge_method='merge'}
       if (!$merge.merged) { throw 'GitHub refused the merge' }
@@ -90,7 +89,12 @@ foreach ($file in @($zip,$sum)) {
     $upload=$release.upload_url -replace '\{\?name,label\}$',''
     if (([Uri]$upload).Scheme -ne 'https' -or ([Uri]$upload).Host -ne 'uploads.github.com') { throw 'Unexpected upload origin' }
     $assetResult=Invoke-RestMethod -UseBasicParsing -Headers $headers -Method Post -Uri ($upload+'?name='+[Uri]::EscapeDataString($name)) -ContentType 'application/octet-stream' -InFile $file
-    $assets=@($assetResult)
+    # Query the persisted asset metadata; the upload response may precede the digest.
+    for ($i=0;$i -lt 10;$i++) {
+      $assets=@(Api GET "$api/releases/$($release.id)/assets?per_page=100" | Where-Object {$_.name -eq $name})
+      if ($assets.Count -eq 1 -and $assets[0].digest) { break }
+      Start-Sleep -Seconds 2
+    }
   }
   if ($assets.Count -ne 1 -or $assets[0].state -ne 'uploaded' -or $assets[0].size -ne (Get-Item -LiteralPath $file).Length -or $assets[0].digest -ne "sha256:$digest") { throw "Release asset integrity mismatch: $name" }
 }

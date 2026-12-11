@@ -73,7 +73,7 @@ Use **Updates** to check stable releases. Because this repository is private, au
 Built with Rust, Tokio, egui/eframe, SQLite and the official MCP Rust SDK. Windows native auxiliary windows are independent of the main renderer.
 
 ```sh
-cargo test --locked --release --all-targets --features test-fixtures
+cargo test --locked --target x86_64-pc-windows-msvc --release --all-targets --features test-fixtures
 cargo build --locked --release --bin mcp-tunnel-deck # standalone development build only
 ```
 
