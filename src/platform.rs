@@ -168,7 +168,8 @@ mod acl_tests{
  #[test]fn private_data_roundtrip_and_hardlink_rejected(){
     let temp=tempfile::tempdir().unwrap();let root=temp.path().join("data");
     secure_private_directory(&root).unwrap();let file=root.join("example");std::fs::write(&file,b"fixture").unwrap();
-    secure_private_tree(&root).unwrap();assert_eq!(std::fs::read(&file).unwrap(),b"fixture");
+    let lock_path=root.join("instance.lock");let lock=std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&lock_path).unwrap();fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    secure_private_tree(&root).unwrap();assert_eq!(std::fs::read(&file).unwrap(),b"fixture");drop(lock);
     let other=temp.path().join("unrelated");std::fs::hard_link(&file,&other).unwrap();assert!(secure_private_tree(&root).is_err());assert_eq!(std::fs::read(other).unwrap(),b"fixture");
  }
 }
