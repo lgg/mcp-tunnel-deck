@@ -68,6 +68,7 @@ impl Profile {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub version: u32,
+    pub mcp_checks: crate::mcp_health::Policy,
     pub locale: String,
     pub dark: bool,
     pub start_with_windows: bool,
@@ -82,7 +83,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { version: 1, locale: "system".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
+        Self { version: 1, mcp_checks: Default::default(), locale: "system".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
             Profile { id: "browser-neo".into(), name: "BrowserOS Neo".into(), endpoint: "http://127.0.0.1:9010/mcp".into(), ..Profile::default() },
             Profile { id: "mobile-mcp".into(), name: "Mobile MCP".into(), endpoint: "http://127.0.0.1:9020/mcp".into(), ..Profile::default() },
         ] }
@@ -93,6 +94,7 @@ impl Config {
         if self.version != 1 { bail!("Unsupported config schema version"); }
         if self.locale.is_empty()||self.locale.len()>20||!self.locale.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'){bail!("Invalid locale code");}
         if self.github_token_secret.len()>100||!self.github_token_secret.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){bail!("Invalid GitHub release secret reference");}
+        self.mcp_checks.validate()?;
         self.ip.validate()?;
         self.relay.validate()?;
         self.tunnel_client.validate()?;

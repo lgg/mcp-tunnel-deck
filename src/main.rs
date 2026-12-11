@@ -183,6 +183,13 @@ impl eframe::App for Deck {
                                 ui.horizontal_wrapped(|ui|{
                                     ui.label(catalog.get(state_key(entry.state)));
                                     ui.label(format!("MCP: {}",catalog.get(entry.mcp_status.map(|s|s.key()).unwrap_or("health_unknown"))));
+                                    if let Some(p)=snapshot.saved_config.as_ref().and_then(|c|c.profiles.iter().find(|p|p.id==entry.id)){
+                                        let key=mcp_tunnel_deck::mcp_health::Key::of(p);
+                                        let pending=key.as_ref().is_some_and(|k|snapshot.mcp_pending.contains(k));
+                                        if ui.add_enabled(key.is_some()&&!pending,egui::Button::new(catalog.get("test_mcp"))).clicked(){let _=self.controller.tx.send(Action::TestMcp(p.clone(),true));}
+                                        if pending{ui.spinner();}
+                                        if let Some(record)=key.as_ref().and_then(|k|snapshot.mcp_records.get(k)){show_mcp_record(ui,catalog,record,&self.config.mcp_checks);}
+                                    }
                                     if let Some(ready)=entry.tunnel_ready{ui.label(catalog.get(if ready{"provider_ready"}else{"unreachable"}));}
                                 });
                                 if entry.mode!=LaunchMode::Observe{ui.horizontal_wrapped(|ui|{
@@ -209,20 +216,33 @@ impl eframe::App for Deck {
                                 egui::CollapsingHeader::new(catalog.get("edit_profile")).id_salt("profile").show(ui,|ui|{
                                     field(ui,catalog.get("id"),&mut p.id);field(ui,catalog.get("name"),&mut p.name);
                                     use mcp_tunnel_deck::discovery::Origin;
+                                    draft.init_endpoint(p);
                                     let previous_origin=p.origin;
                                     egui::ComboBox::from_id_salt("mcp_origin").selected_text(catalog.get(if p.origin==Origin::Local{"origin_local"}else{"origin_lan"})).show_ui(ui,|ui|{
                                         ui.selectable_value(&mut p.origin,Origin::Local,catalog.get("origin_local"));
                                         ui.selectable_value(&mut p.origin,Origin::Lan,catalog.get("origin_lan"));
                                     });
                                     if p.origin!=previous_origin {p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}else if p.origin==Origin::Lan{p.mode=LaunchMode::Observe;p.auto_start=false;}}
-                                    if field(ui,catalog.get("endpoint"),&mut p.endpoint){p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
-                                    if field(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret){p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
+                                    let address=field_response(ui,catalog.get("endpoint"),&mut p.endpoint);
+                                    if address.changed(){p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
+                                    let auth=field_response(ui,catalog.get("probe_auth"),&mut p.probe_auth_secret);
+                                    if auth.changed(){p.lan_authorized=false;if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
+                                    let mut committed=address.lost_focus()||auth.lost_focus()||((address.has_focus()||auth.has_focus())&&ui.input(|i|i.key_pressed(egui::Key::Enter)));
                                     if p.origin==Origin::Lan {
                                         ui.small(catalog.get("lan_origin_hint"));
-                                        ui.checkbox(&mut p.lan_authorized,catalog.get("lan_origin_ack"));
+                                        committed|=ui.checkbox(&mut p.lan_authorized,catalog.get("lan_origin_ack")).changed();
                                         if p.tunnel.as_ref().is_some_and(|t|t.provider.is_default()){ui.small(catalog.get("lan_openai_unavailable"));}
                                     }
-                                    if !p.endpoint.is_empty(){if let Err(e)=p.endpoint_url(){ui.small(e.to_string());}}if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
+                                    if !p.endpoint.is_empty(){if let Err(e)=p.endpoint_url(){ui.small(e.to_string());}}
+                                    if committed&&draft.commit_endpoint(p)&&self.config.mcp_checks.enabled{let _=self.controller.tx.send(Action::TestMcp(p.clone(),false));}
+                                    let key=mcp_tunnel_deck::mcp_health::Key::of(p);
+                                    ui.horizontal_wrapped(|ui|{
+                                        let pending=key.as_ref().is_some_and(|k|snapshot.mcp_pending.contains(k));
+                                        if ui.add_enabled(key.is_some()&&!pending,egui::Button::new(catalog.get("test_mcp"))).clicked(){let _=self.controller.tx.send(Action::TestMcp(p.clone(),true));}
+                                        if pending{ui.spinner();ui.small(catalog.get("checking_mcp"));}
+                                        if let Some(record)=key.as_ref().and_then(|k|snapshot.mcp_records.get(k)){show_mcp_record(ui,catalog,record,&self.config.mcp_checks);}
+                                        else if !pending{ui.small(catalog.get("health_unknown"));}
+                                    });if ui.button(catalog.get("inspect_saved")).clicked(){let _=self.controller.tx.send(Action::InspectProfile(p.id.clone()));self.page=Page::Discovery;}
                                     ui.label(catalog.get("launch_mode"));egui::ComboBox::from_id_salt("mode").width(ui.available_width().min(340.)).selected_text(catalog.get(mode_key(&p.mode))).show_ui(ui,|ui|{for mode in [LaunchMode::Observe,LaunchMode::Direct,LaunchMode::Cmd,LaunchMode::PowerShell]{if p.tunnel.is_some()&&!matches!(mode,LaunchMode::Observe|LaunchMode::Direct){continue;}if p.origin==Origin::Lan&&p.tunnel.is_none()&&mode!=LaunchMode::Observe{continue;}let label=catalog.get(mode_key(&mode));ui.selectable_value(&mut p.mode,mode,label);}});
                                     if let Some(t)=&mut p.tunnel{
                                         use mcp_tunnel_deck::tunnel_provider::Kind;
@@ -304,6 +324,25 @@ impl eframe::App for Deck {
                             ui.checkbox(&mut self.config.close_to_tray,catalog.get("close_tray"));
                             ui.checkbox(&mut self.config.widget_always_on_top,catalog.get("always_top"));
                         });
+                        ui_design::section(ui,catalog.get("checks_title"),catalog.get("checks_hint"),|ui|{
+                            use mcp_tunnel_deck::mcp_health::{Interval,Unit};
+                            let policy=&mut self.config.mcp_checks;
+                            ui.checkbox(&mut policy.enabled,catalog.get("checks_auto"));
+                            ui.add_enabled_ui(policy.enabled,|ui|{
+                                egui::ComboBox::from_id_salt("mcp_check_interval").selected_text(catalog.get(policy.interval.key())).show_ui(ui,|ui|{
+                                    for value in Interval::ALL{ui.selectable_value(&mut policy.interval,value,catalog.get(value.key()));}
+                                });
+                                if policy.interval==Interval::Custom{ui.horizontal_wrapped(|ui|{
+                                    ui.add(egui::DragValue::new(&mut policy.custom_value).range(1..=525600));
+                                    egui::ComboBox::from_id_salt("mcp_check_unit").selected_text(catalog.get(policy.custom_unit.key())).show_ui(ui,|ui|{for value in Unit::ALL{ui.selectable_value(&mut policy.custom_unit,value,catalog.get(value.key()));}});
+                                });if policy.validate().is_err(){ui.small(catalog.get("checks_bounds"));}}
+                                ui.checkbox(&mut policy.on_startup,catalog.get("checks_startup"));
+                                ui.checkbox(&mut policy.on_start,catalog.get("checks_process"));
+                                ui.checkbox(&mut policy.on_config,catalog.get("checks_config"));
+                                ui.checkbox(&mut policy.on_network,catalog.get("checks_network"));
+                            });
+                            ui.small(catalog.get("checks_bounds"));
+                        });
                         ui_design::section(ui,catalog.get("ip_guard"),catalog.get("ip_guard_hint"),|ui|{
                             ui.checkbox(&mut self.config.ip.enabled,catalog.get("ip_guard"));
                             field(ui,catalog.get("allowed_ips"),&mut self.ip_input);field(ui,catalog.get("lookup_url"),&mut self.config.ip.lookup_url);
@@ -319,7 +358,7 @@ impl eframe::App for Deck {
                         ui_design::section(ui,catalog.get("vault_title"),catalog.get("vault_hint"),|ui|{
                             field(ui,catalog.get("secret_name"),&mut self.secret_id);
                             ui.label(catalog.get("secret_value"));ui.add_sized([ui.available_width().min(600.).max(40.),34.],egui::TextEdit::singleline(&mut *self.secret_value).password(true));
-                            if ui.button(catalog.get("save_secret")).clicked(){let result=DpapiVault::new(self.root.join("secrets")).put(&self.secret_id,self.secret_value.as_bytes());self.secret_value=Zeroizing::new(String::new());self.message=match result{Ok(())=>catalog.get("secret_saved").into(),Err(e)=>e.to_string()};}
+                            if ui.button(catalog.get("save_secret")).clicked(){let result=DpapiVault::new(self.root.join("secrets")).put(&self.secret_id,self.secret_value.as_bytes());self.secret_value=Zeroizing::new(String::new());self.message=match result{Ok(())=>{let _=self.controller.tx.send(Action::SecretChanged(self.secret_id.clone()));catalog.get("secret_saved").into()},Err(e)=>e.to_string()};}
                         });
                     }
                     Page::Relay=>{
@@ -597,7 +636,14 @@ impl eframe::App for Deck {
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}
 fn mode_key(mode:&LaunchMode)->&'static str{match mode{LaunchMode::Observe=>"external",LaunchMode::Direct=>"direct",LaunchMode::Cmd=>"cmd",LaunchMode::PowerShell=>"powershell"}}
-fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{ui.add_space(6.);ui.add(egui::Label::new(egui::RichText::new(label).size(13.).color(ui.visuals().weak_text_color())).wrap());let width=ui.available_width().min(680.).max(40.);ui.add_sized([width,36.],egui::TextEdit::singleline(value).desired_width(width-12.).margin(egui::Margin::symmetric(10,8))).changed()}
+fn field_response(ui:&mut egui::Ui,label:&str,value:&mut String)->egui::Response{ui.add_space(6.);ui.add(egui::Label::new(egui::RichText::new(label).size(13.).color(ui.visuals().weak_text_color())).wrap());let width=ui.available_width().min(680.).max(40.);ui.add_sized([width,36.],egui::TextEdit::singleline(value).desired_width(width-12.).margin(egui::Margin::symmetric(10,8)))}
+fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{field_response(ui,label,value).changed()}
+fn show_mcp_record(ui:&mut egui::Ui,catalog:&Catalog,record:&mcp_tunnel_deck::mcp_health::Record,policy:&mcp_tunnel_deck::mcp_health::Policy){
+    let checked:chrono::DateTime<chrono::Local>=record.checked_at().into();
+    ui.small(format!("{} · {} {}",catalog.get(record.status.key()),catalog.get("checks_last"),checked.format("%Y-%m-%d %H:%M")));
+    if !record.fresh(policy.stale_after()){ui.small(catalog.get("checks_stale"));}
+    if !policy.enabled{ui.small(catalog.get("checks_manual_only"));}
+}
 fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,label:&str,error:&str,value:&mut T,draft:&mut ui_draft::JsonDraft){
     ui.label(label);
     let width=ui.available_width().min(680.).max(40.);

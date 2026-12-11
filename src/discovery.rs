@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{net::IpAddr,time::Duration};
 use rmcp::transport::{SseClientTransport,sse_client::{SseClient,SseClientConfig,SseTransportError},common::client_side_sse::BoxedSseResponse};
 use axum::http::Uri;
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all="snake_case")]
 pub enum Origin { #[default] Local, Lan }
 
