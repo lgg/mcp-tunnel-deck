@@ -221,7 +221,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
    Request::Start=>{let _=controller.send(Action::StartAll);},Request::Stop=>{let _=controller.send(Action::StopAll);},
    Request::SavePosition=>{saved=save_position(&root,mini);},
    Request::DisplayChange=>{if IsWindowVisible(mini)!=0{let r=rect(mini);place_mini(mini,Some([r.left,r.top]),config.widget_always_on_top);saved=save_position(&root,mini);}ShowWindow(panel,SW_HIDE);},
-   Request::Quit=>{let old_exit=exit.swap(true,Ordering::SeqCst);ShowWindowAsync(main,SW_RESTORE);if PostMessageW(main,WM_CLOSE,0,0)!=0{if smoke.load(Ordering::Acquire)==1{let _=mcp_tunnel_deck::config::atomic_write(&root.join("gui-smoke-quit"),b"native tray panel quit action");}}else{exit.store(old_exit,Ordering::SeqCst);}ctx.request_repaint_of(egui::ViewportId::ROOT);},
+   Request::Quit=>{let marker=root.join("gui-smoke-quit");let marked=smoke.load(Ordering::Acquire)==1&&mcp_tunnel_deck::config::atomic_write(&marker,b"native tray panel quit action").is_ok();let old_exit=exit.swap(true,Ordering::SeqCst);ShowWindowAsync(main,SW_RESTORE);if PostMessageW(main,WM_CLOSE,0,0)==0{exit.store(old_exit,Ordering::SeqCst);if marked{let _=std::fs::remove_file(marker);}}ctx.request_repaint_of(egui::ViewportId::ROOT);},
    Request::Shutdown=>{running=false;break;},
    Request::Smoke=>{if smoke_phase==0{smoke_phase=1;smoke_at=Instant::now();toggle_mini(main,mini,panel,&ctx,&view,saved,config.widget_always_on_top);}},
    Request::SmokeQuit=>{if smoke_phase==9&&smoke.load(Ordering::Acquire)==1{let r=rect(main);toggle_panel(panel,r.left+100,r.bottom,r.bottom);if IsWindowVisible(panel)!=0{click(panel,100,340);}}}

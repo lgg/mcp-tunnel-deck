@@ -5,6 +5,7 @@ use std::{fs,path::{Path,PathBuf},time::Duration,sync::{Arc,atomic::{AtomicBool,
 use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,checkpoint,handoff_backend,sessions,runner};
 use zeroize::Zeroizing;
 mod ui_design;
+mod ui_draft;
 #[cfg(windows)]mod native_shell;
 
 fn main(){
@@ -83,7 +84,7 @@ fn run()->anyhow::Result<()> {
 enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagnostics,Updates}
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
-    page:Page,applied_dark:Option<bool>,applied_locale:String, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
+    page:Page,json_drafts:Vec<ui_draft::ProfileDraft>,applied_dark:Option<bool>,applied_locale:String, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
     checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,adapters:Vec<adapter::Adapter>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,post_update_started:std::time::Instant,smoke_frames:Option<u32>,smoke_requested:bool,smoke_quit_requested:bool,
     #[cfg(windows)] shell:Option<native_shell::Shell>,
 }
@@ -105,7 +106,7 @@ impl Deck {
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
         let adapters=adapter::portable_adapters(&portable,&root).unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,applied_dark:None,applied_locale:locale,catalog,ip_input,message:if shell_error.is_empty(){catalog_error}else{shell_error},secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,adapters,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_requested:false,smoke_quit_requested:false,#[cfg(windows)] shell}
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,json_drafts:Vec::new(),applied_dark:None,applied_locale:locale,catalog,ip_input,message:if shell_error.is_empty(){catalog_error}else{shell_error},secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,runner_settings,runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),backend:Default::default(),summary_preview:None,recommendations,adapters,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_requested:false,smoke_quit_requested:false,#[cfg(windows)] shell}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.shell.as_ref().is_some_and(|s|s.alive());} #[cfg(not(windows))] {false}}
     fn save(&mut self){
@@ -124,7 +125,7 @@ impl eframe::App for Deck {
     fn clear_color(&self,_:&egui::Visuals)->[f32;4]{if self.config.dark{[0.,0.,0.,1.]}else{[0.98,0.98,0.98,1.]}}
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
         let snapshot=self.controller.snapshot.lock().map(|s|s.clone()).unwrap_or_default();
-        if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");let locale=if c.locale=="system"{system_locale()}else{c.locale.clone()};match Catalog::load_portable(&locale,&self.portable,&self.root){Ok(catalog)=>{self.catalog=catalog;self.applied_locale=locale;self.message.clear();},Err(e)=>self.message=e.to_string()}}}
+        if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.json_drafts.clear();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");let locale=if c.locale=="system"{system_locale()}else{c.locale.clone()};match Catalog::load_portable(&locale,&self.portable,&self.root){Ok(catalog)=>{self.catalog=catalog;self.applied_locale=locale;self.message.clear();},Err(e)=>self.message=e.to_string()}}}
         if snapshot.updates.exit_for_update{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
         #[cfg(windows)]{
             if self.hide_first{self.hide_first=false;if let Some(shell)=&self.shell{let _=shell.send(native_shell::Request::Hide);}}
@@ -137,9 +138,10 @@ impl eframe::App for Deck {
         if self.applied_dark!=Some(self.config.dark){ui_design::style(ctx,self.config.dark);self.applied_dark=Some(self.config.dark);}
         ctx.request_repaint_after(Duration::from_millis(700));
         if let Some(frames)=self.smoke_frames{self.page=if frames==0{Page::Profiles}else{Page::Settings};}
-        let mut save=false;let mut valid_json=true;
+        self.json_drafts.resize_with(self.config.profiles.len(),Default::default);
+        let mut save=false;
         let catalog=&self.catalog;
-        let draft_dirty=snapshot.saved_config.as_ref().is_some_and(|saved|{
+        let draft_dirty=self.json_drafts.iter().any(ui_draft::ProfileDraft::invalid)||snapshot.saved_config.as_ref().is_some_and(|saved|{
             let mut draft=self.config.clone();match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input){Ok(ips)=>draft.ip.allowed=ips,Err(_)=>return true};serde_json::to_value(&draft).ok()!=serde_json::to_value(saved).ok()
         });
         let mut discard_draft=false;
@@ -193,6 +195,7 @@ impl eframe::App for Deck {
                         ui.horizontal_wrapped(|ui|{if ui.add_sized([144.,38.],ui_design::primary(ui,catalog.get("save"))).clicked(){save=true;}if ui.button(catalog.get("import_openai")).clicked(){match tunnel::default_inventory(){Ok(v)=>self.imports=v,Err(e)=>self.message=e.to_string()}}});
                         let mut remove=None;let mut add_for=None;
                         for (i,p) in self.config.profiles.iter_mut().enumerate(){
+                            let draft=&mut self.json_drafts[i];
                             ui.push_id(("profile",i),|ui|{
                                 let heading=p.name.clone();let kind=p.tunnel.as_ref().map(|t|t.provider.label()).unwrap_or("MCP");
                                 ui_design::section(ui,&heading,kind,|ui|{
@@ -208,7 +211,7 @@ impl eframe::App for Deck {
                                         if previous!=t.provider{
                                             let kind=t.provider;let port=t.health_port;
                                             *t=tunnel::Binding{provider:kind,health_port:port,ready_path:if kind==Kind::Custom{"/ready".into()}else{String::new()},..Default::default()};
-                                            p.mode=LaunchMode::Observe;p.auto_start=false;p.executable.clear();p.args.clear();p.env.clear();p.secret_env.clear();
+                                            p.mode=LaunchMode::Observe;p.auto_start=false;p.executable.clear();p.args.clear();p.env.clear();p.secret_env.clear();*draft=Default::default();
                                             self.message=catalog.get("provider_switched").into();
                                         }
                                         ui.hyperlink_to(catalog.get("official_install"),t.provider.docs());
@@ -226,11 +229,11 @@ impl eframe::App for Deck {
                                             if t.provider==Kind::Custom{if field(ui,catalog.get("provider_ready_path"),&mut t.ready_path){t.external_route_ack=false;}ui.small(catalog.get("provider_custom_hint"));}
                                             if p.mode==LaunchMode::Direct{
                                                 if field(ui,catalog.get("executable"),&mut p.executable){t.external_route_ack=false;}
-                                                if t.provider==Kind::Custom{let old=p.args.clone();valid_json &= json_field(ui,catalog.get("args"),&mut p.args);if old!=p.args{t.external_route_ack=false;}}
+                                                if t.provider==Kind::Custom{let old=p.args.clone();json_field(ui,catalog.get("args"),catalog.get("invalid_json"),&mut p.args,&mut draft.args);if old!=p.args{t.external_route_ack=false;}}
                                             }
                                         }
                                     }else{
-                                        if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);valid_json &= json_field(ui,catalog.get("args"),&mut p.args);}
+                                        if p.mode==LaunchMode::Direct{field(ui,catalog.get("executable"),&mut p.executable);json_field(ui,catalog.get("args"),catalog.get("invalid_json"),&mut p.args,&mut draft.args);}
                                         if !p.endpoint.is_empty()&&ui.button(catalog.get("add_tunnel_for_mcp")).clicked(){add_for=Some(p.id.clone());}
                                         if !p.endpoint.is_empty()&&ui.button(catalog.get("gemini_export")).clicked(){match mcp_tunnel_deck::tunnel_provider::gemini_config(p){Ok(s)=>{ctx.copy_text(s);self.message=catalog.get("gemini_copied").into();},Err(e)=>self.message=e.to_string()}}
                                         ui.hyperlink_to("Gemini CLI MCP","https://geminicli.com/docs/tools/mcp-server/");
@@ -239,7 +242,7 @@ impl eframe::App for Deck {
                                     if p.mode!=LaunchMode::Observe{
                                         let mut cwd=p.cwd.as_ref().map(|p|p.to_string_lossy().to_string()).unwrap_or_default();
                                         if field(ui,catalog.get("cwd"),&mut cwd){p.cwd=if cwd.is_empty(){None}else{Some(PathBuf::from(cwd))};}
-                                        let old_env=p.env.clone();let old_secrets=p.secret_env.clone();valid_json &= json_field(ui,catalog.get("environment"),&mut p.env);valid_json &= json_field(ui,catalog.get("secret_environment"),&mut p.secret_env);if old_env!=p.env||old_secrets!=p.secret_env{if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
+                                        let old_env=p.env.clone();let old_secrets=p.secret_env.clone();json_field(ui,catalog.get("environment"),catalog.get("invalid_json"),&mut p.env,&mut draft.env);json_field(ui,catalog.get("secret_environment"),catalog.get("invalid_json"),&mut p.secret_env,&mut draft.secret_env);if old_env!=p.env||old_secrets!=p.secret_env{if let Some(t)=&mut p.tunnel{t.external_route_ack=false;}}
                                         let mut deps=p.depends_on.join(", ");if field(ui,catalog.get("deps"),&mut deps){p.depends_on=deps.split(',').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect();}
                                         ui.checkbox(&mut p.auto_start,catalog.get("autostart"));ui.checkbox(&mut p.restart,catalog.get("restart"));ui.checkbox(&mut p.hide_console,catalog.get("hide_console"));
                                     }
@@ -249,7 +252,7 @@ impl eframe::App for Deck {
                                 });
                             });
                         }
-                        if let Some(i)=remove{self.config.profiles.remove(i);}
+                        if let Some(i)=remove{self.config.profiles.remove(i);self.json_drafts.remove(i);}
                         if let Some(id)=add_for{match tunnel::new_binding(&self.config,Some(&id)){Ok(p)=>self.config.profiles.push(p),Err(e)=>self.message=e.to_string()}}
                         if ui.button(catalog.get("add")).clicked(){self.config.profiles.push(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Profile::default()});}
                         if ui.button(catalog.get("add_tunnel")).clicked(){match tunnel::new_binding(&self.config,None){Ok(p)=>self.config.profiles.push(p),Err(e)=>self.message=e.to_string()}}
@@ -264,7 +267,7 @@ impl eframe::App for Deck {
                         ui.separator();
                         if ui.button(catalog.get("refresh")).clicked(){match adapter::portable_adapters(&self.portable,&self.root){Ok(a)=>self.adapters=a,Err(e)=>self.message=e.to_string()}}
                         {
-                            for a in &self.adapters{if !self.config.profiles.iter().any(|p|p.id==a.id){ui.horizontal(|ui|{if ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.profile(){self.config.profiles.push(p);}}if !a.setup_hint.is_empty(){ui.small(&a.setup_hint);}});}}
+                            for a in &self.adapters{if !self.config.profiles.iter().any(|p|p.id==a.id){ui.horizontal_wrapped(|ui|{if ui.button(format!("{}: {}",catalog.get("adapter"),a.name)).clicked(){if let Ok(p)=a.profile(){self.config.profiles.push(p);}}if !a.setup_hint.is_empty(){ui.small(&a.setup_hint);}});}}
                         }
                         if ui.button(catalog.get("save")).clicked(){save=true;}
                     }
@@ -313,7 +316,7 @@ impl eframe::App for Deck {
                         if snapshot.relay.jobs.is_empty(){ui.label(catalog.get("no_jobs"));}
                         for job in &snapshot.relay.jobs{
                             ui.push_id(&job.id,|ui|{
-                                ui.horizontal(|ui|{
+                                ui.horizontal_wrapped(|ui|{
                                     ui.vertical(|ui|{ui.strong(format!("{} · {}",job.kind,job.target));ui.small(format!("{} · {}",job.status,job.detail));ui.small(format!("{} · UTC epoch {}",job.id,job.due));});
                                     if job.status=="pending"&&ui.button(catalog.get("cancel")).clicked(){let _=self.controller.tx.send(Action::RelayCancel(job.id.clone()));}
                                     if job.status=="uncertain"&&ui.button(catalog.get("resolve")).clicked(){let _=self.controller.tx.send(Action::RelayResolve(job.id.clone()));}
@@ -329,7 +332,7 @@ impl eframe::App for Deck {
                             let mut remove=None;
                             for(alias,target)in &mut self.config.relay.targets{
                                 ui.push_id(alias,|ui|{ui.collapsing(alias,|ui|{
-                                    field(ui,catalog.get("target_url"),&mut target.url);ui.label(catalog.get("target_message"));ui.text_edit_multiline(&mut target.message);
+                                    field(ui,catalog.get("target_url"),&mut target.url);ui.label(catalog.get("target_message"));let width=ui.available_width().min(680.).max(40.);ui.add(egui::TextEdit::multiline(&mut target.message).desired_width(width).desired_rows(3));
                                     ui.label(catalog.get("daily_budget"));ui.add(egui::DragValue::new(&mut target.max_per_day).range(1..=20));
                                     ui.checkbox(&mut target.dry_run,catalog.get("dry_run"));
                                     if ui.button(catalog.get("remove")).clicked(){remove=Some(alias.clone());}
@@ -359,7 +362,7 @@ impl eframe::App for Deck {
                         field(ui,catalog.get("session_project"),&mut cp.project);
                         field(ui,catalog.get("session_branch"),&mut cp.branch);
                         field(ui,catalog.get("session_commit"),&mut cp.commit);
-                        for (key,value) in [("session_goal",&mut cp.goal),("session_constraints",&mut cp.constraints),("session_completed_steps",&mut cp.completed),("session_remaining",&mut cp.remaining),("session_verification",&mut cp.verification),("session_next",&mut cp.next_action)]{ui.label(catalog.get(key));ui.text_edit_multiline(value);}
+                        for (key,value) in [("session_goal",&mut cp.goal),("session_constraints",&mut cp.constraints),("session_completed_steps",&mut cp.completed),("session_remaining",&mut cp.remaining),("session_verification",&mut cp.verification),("session_next",&mut cp.next_action)]{ui.label(catalog.get(key));let width=ui.available_width().min(680.).max(40.);ui.add(egui::TextEdit::multiline(value).desired_width(width).desired_rows(3));}
                         egui::ComboBox::from_id_salt("session_status").selected_text(catalog.get(cp.outcome.key())).show_ui(ui,|ui|{for outcome in checkpoint::Outcome::ALL{ui.selectable_value(&mut cp.outcome,outcome,catalog.get(outcome.key()));}});
                         ui.label(format!("{}: {:?}",catalog.get("session_decision"),cp.decision()));
                         ui.horizontal_wrapped(|ui|{
@@ -540,21 +543,16 @@ impl eframe::App for Deck {
         }
         if self.post_update.is_some()&&self.post_update_started.elapsed()>Duration::from_secs(60){self.post_update=None;self.message="Update verification timed out; automatic startup blocked. Review Updates and backups.".into();}
         // Finish borrowing catalog and drawing before mutating the entire application.
-        if discard_draft{if let Some(saved)=snapshot.saved_config{self.ip_input=saved.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");self.config=saved;self.message=self.catalog.get("draft_discarded").into();}}else if save&&valid_json{self.save();}else if save{self.message=self.catalog.get("invalid_json").into();}
+        if discard_draft{if let Some(saved)=snapshot.saved_config{self.ip_input=saved.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");self.config=saved;self.json_drafts.clear();self.message=self.catalog.get("draft_discarded").into();}}else if save{if self.json_drafts.iter().any(ui_draft::ProfileDraft::invalid){self.message=self.catalog.get("invalid_json").into();}else{self.save();}}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}
 fn mode_key(mode:&LaunchMode)->&'static str{match mode{LaunchMode::Observe=>"external",LaunchMode::Direct=>"direct",LaunchMode::Cmd=>"cmd",LaunchMode::PowerShell=>"powershell"}}
 fn field(ui:&mut egui::Ui,label:&str,value:&mut String)->bool{ui.add_space(6.);ui.add(egui::Label::new(egui::RichText::new(label).size(13.).color(ui.visuals().weak_text_color())).wrap());let width=ui.available_width().min(680.).max(40.);ui.add_sized([width,36.],egui::TextEdit::singleline(value).desired_width(width-12.).margin(egui::Margin::symmetric(10,8))).changed()}
-fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,label:&str,value:&mut T)->bool{
+fn json_field<T:serde::Serialize+serde::de::DeserializeOwned>(ui:&mut egui::Ui,label:&str,error:&str,value:&mut T,draft:&mut ui_draft::JsonDraft){
     ui.label(label);
-    // Retain editing text across frames, including invalid intermediate JSON.
-    let id=ui.id().with(label);
-    let canonical=serde_json::to_string(value).unwrap_or_default();
-    let mut raw=ui.data_mut(|d|d.get_temp::<(String,String)>(id)).filter(|(_,previous)|previous==&canonical).map(|(raw,_)|raw).unwrap_or(canonical);
-    if ui.add(egui::TextEdit::multiline(&mut raw).desired_width(ui.available_width().min(680.)).desired_rows(3).font(egui::TextStyle::Monospace)).changed(){if let Ok(v)=serde_json::from_str(&raw){*value=v;}}
-    let valid=serde_json::from_str::<T>(&raw).is_ok();
-    ui.data_mut(|d|d.insert_temp(id,(raw,serde_json::to_string(value).unwrap_or_default())));
-    if !valid{ui.small("Invalid JSON — last valid value retained");}valid
+    let width=ui.available_width().min(680.).max(40.);
+    if ui.add(egui::TextEdit::multiline(draft.edit(value)).desired_width(width).desired_rows(3).font(egui::TextStyle::Monospace)).changed(){draft.apply(value);}
+    if draft.invalid(){ui.small(error);}
 }
 
