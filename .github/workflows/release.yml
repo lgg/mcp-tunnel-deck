@@ -1,4 +1,5 @@
 name: Final Windows portable release
+# Revalidate the complete corrected candidate after the previous compile failure.
 
 on:
   workflow_dispatch:
