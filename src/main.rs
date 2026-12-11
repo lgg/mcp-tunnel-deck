@@ -90,7 +90,7 @@ struct Deck {
 impl Deck {
     fn new(config:Config,controller:Controller,root:PathBuf,portable:PathBuf,lock:fs::File,cc:&eframe::CreationContext<'_>,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool)->Self {
         let locale=if config.locale=="system"{system_locale()}else{config.locale.clone()};
-        let catalog=Catalog::load_portable(&locale,&portable,&root).unwrap_or_else(|_|Catalog::builtin("en").expect("embedded English"));
+        let (locale,catalog)=match Catalog::load_portable(&locale,&portable,&root){Ok(c)=>(locale,c),Err(_)=>(String::new(),Catalog::builtin("en").expect("embedded English"))};
         let ip_input=config.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         let exit=Arc::new(AtomicBool::new(false));
         #[cfg(windows)]let (shell,shell_error)={
@@ -133,7 +133,7 @@ impl eframe::App for Deck {
             }
         }
         let effective_locale=if self.config.locale=="system"{system_locale()}else{self.config.locale.clone()};
-        if effective_locale!=self.applied_locale{self.applied_locale=effective_locale.clone();match Catalog::load_portable(&effective_locale,&self.portable,&self.root){Ok(cat)=>self.catalog=cat,Err(e)=>self.message=e.to_string()}}
+        if effective_locale!=self.applied_locale{match Catalog::load_portable(&effective_locale,&self.portable,&self.root){Ok(cat)=>{self.catalog=cat;self.applied_locale=effective_locale;},Err(e)=>self.message=e.to_string()}}
         if self.applied_dark!=Some(self.config.dark){ui_design::style(ctx,self.config.dark);self.applied_dark=Some(self.config.dark);}
         ctx.request_repaint_after(Duration::from_millis(700));
         if let Some(frames)=self.smoke_frames{self.page=if frames==0{Page::Profiles}else{Page::Settings};}
@@ -505,15 +505,15 @@ impl eframe::App for Deck {
                 if !snapshot.message.is_empty(){ui.label(&snapshot.message);}if !self.message.is_empty(){ui.label(&self.message);}
             });
         });
-        #[cfg(windows)]let main_view=self.shell.as_ref().map(|s|s.view()==native_shell::View::Main).unwrap_or(true);
+        #[cfg(windows)]let main_view=self.shell.as_ref().filter(|s|s.alive()).map(|s|s.view()==native_shell::View::Main).unwrap_or(true);
         #[cfg(not(windows))]let main_view=true;
         if main_view{if let Some(rect)=ctx.input(|i|if i.viewport().minimized==Some(true){None}else{i.viewport().inner_rect}){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[0].abs()<30000.&&bounds[1].abs()<30000.&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
         if let Some(frames)=self.smoke_frames.as_mut(){
             *frames+=1;
             #[cfg(windows)]{
                 if *frames>=3&&!self.smoke_requested{self.smoke_requested=true;if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::Smoke)){self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}
-                match self.shell.as_ref().map(|s|s.smoke_status()).unwrap_or(2){
-                    1=>{if !self.smoke_quit_requested{self.smoke_quit_requested=true;if mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"native mini hidden-root drag hit-test, tray actions and main recovery").is_ok(){if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::SmokeQuit)){let _=fs::remove_file(self.root.join("gui-smoke-ok"));self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}else{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}},
+                match self.shell.as_ref().filter(|s|s.alive()).map(|s|s.smoke_status()).unwrap_or(2){
+                    1=>{if !self.smoke_quit_requested{self.smoke_quit_requested=true;if mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"native mini hidden-root drag hit-test, canceled input, tray actions and main recovery").is_ok(){if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::SmokeQuit)){let _=fs::remove_file(self.root.join("gui-smoke-ok"));self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}else{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}},
                     2=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},
                     _=>{ctx.request_repaint_after(Duration::from_millis(100));}
                 }
