@@ -54,7 +54,7 @@ jobs:
           git diff --exit-code -- Cargo.lock
           if ($LASTEXITCODE -ne 0) { throw "Dependency lockfile changed during build" }
           Copy-Item Cargo.lock dist/out/Cargo.lock
-      - name: Verify clean portable preflight and launch
+      - name: Verify portable GUI, hidden-root Mini View, native tray navigation and quit
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -69,11 +69,13 @@ jobs:
             if (!$app.WaitForExit(60000)) { throw 'GUI smoke timed out before clean exit' }
             $app.Refresh()
             if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
-            if (!(Test-Path (Join-Path $root 'data/gui-smoke-ok'))) { throw 'Actual GUI frame marker missing' }
+            if (!(Test-Path (Join-Path $root 'data/gui-smoke-ok'))) { throw 'Native hidden-root interaction marker missing' }
+            if (!(Test-Path (Join-Path $root 'data/gui-smoke-quit'))) { throw 'Native tray Quit action marker missing' }
           } finally {
             if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
             $errorFile = Join-Path $root 'startup-error.txt'
             if (Test-Path $errorFile) { Get-Content $errorFile }
+            foreach ($name in @("native-shell-error.txt","native-shell-smoke-phase.txt")) { $p=Join-Path $root "data/$name"; if (Test-Path $p) { Write-Host "$name : $(Get-Content $p -Raw)" } }
           }
       - name: Verify updater transaction, managed resume, IP gate, failed/hung rollback and malformed PE rejection
         shell: pwsh
@@ -157,6 +159,6 @@ jobs:
           test "$(git rev-parse origin/master)" = "$merged"
           git merge-base --is-ancestor "$GITHUB_SHA" "$merged"
           test "$(git rev-parse "$GITHUB_SHA^{tree}")" = "$(git rev-parse "$merged^{tree}")"
-          gh release create v0.3.2 verified/TunnelDeck-v0.3.2-windows-x64.zip verified/TunnelDeck-v0.3.2-windows-x64.zip.sha256 --target "$merged" --latest --title 'TunnelDeck v0.3.2 — Windows x64 Portable' --notes 'IP authorization freshness across sleep, queued launches and Relay dispatch; tracked provider diagnostics and bounded output; deterministic lockfile checkout. Windows automated tests, Release build, portable GUI smoke and five update/rollback fixtures passed. Actual physical desktop, cross-version upgrade and live tunnel handover still require acceptance.'
+          gh release create v0.3.2 verified/TunnelDeck-v0.3.2-windows-x64.zip verified/TunnelDeck-v0.3.2-windows-x64.zip.sha256 --target "$merged" --latest --title 'TunnelDeck v0.3.2 — Windows x64 Portable' --notes 'Independent native Windows Mini View and tray; actual hidden-root interaction and quit smoke, black main theme, localized system UI language and display-only save without stopping workloads. Includes IP authorization freshness, Relay dispatch fencing, bounded diagnostics and all five updater rollback fixtures. Windows test gate passed; physical multi-monitor behavior, live handover and actual cross-version upgrade require user acceptance.'
           test "$(gh release view v0.3.2 --json isDraft --jq .isDraft)" = false
           test "$(gh release view v0.3.2 --json isPrerelease --jq .isPrerelease)" = false
