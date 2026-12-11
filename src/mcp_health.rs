@@ -53,10 +53,10 @@ impl Key {
     }
 }
 #[derive(Clone,Debug)]
-pub struct Record{pub status:ProbeStatus,at:ObservedAt,pub last_success:Option<SystemTime>}
+pub struct Record{pub status:ProbeStatus,at:ObservedAt,pub last_success:Option<SystemTime>,invalidated:bool}
 impl Record {
     pub fn age(&self)->Duration {self.at.wall.elapsed().unwrap_or(Duration::MAX).max(self.at.monotonic.elapsed())}
-    pub fn fresh(&self,limit:Duration)->bool {self.at.fresh(limit)}
+    pub fn fresh(&self,limit:Duration)->bool {!self.invalidated&&self.at.fresh(limit)}
     pub fn checked_at(&self)->SystemTime {self.at.wall}
     pub fn available(&self)->Option<bool>{match self.status{ProbeStatus::Reachable=>Some(true),ProbeStatus::Unreachable|ProbeStatus::Timeout=>Some(false),_=>None}}
 }
@@ -96,7 +96,7 @@ impl Queue {
         let at=ObservedAt::now();
         let last_success=if status==ProbeStatus::Reachable{Some(at.wall)}else{self.records.get(&key).and_then(|r|r.last_success)};
         if self.records.len()>=300&&!self.records.contains_key(&key){if let Some(old)=self.records.iter().max_by_key(|(_,r)|r.age()).map(|(k,_)|k.clone()){self.records.remove(&old);}}
-        self.records.insert(key,Record{status,at,last_success});
+        self.records.insert(key,Record{status,at,last_success,invalidated:false});
     }
     /// True if the caller must abort its automatic in-flight task.
     pub fn disable_auto(&mut self)->bool{
@@ -106,6 +106,7 @@ impl Queue {
     pub fn pending(&self)->Vec<Key>{self.waiting.keys().cloned().chain(self.running.iter().map(|(k,_)|k.clone())).collect()}
     pub fn record(&self,p:&Profile)->Option<&Record>{self.records.get(&Key::of(p)?)}
     pub fn fresh_success(&self,p:&Profile)->bool{self.record(p).is_some_and(|r|r.fresh(Duration::from_secs(60))&&r.status==ProbeStatus::Reachable)}
+    pub fn invalidate_origin(&mut self,p:&Profile)->bool{let Some(key)=Key::of(p)else{return false;};if let Some(r)=self.records.get_mut(&key){r.invalidated=true;}self.waiting.remove(&key);if self.running.as_ref().is_some_and(|(k,_)|*k==key){self.running=None;true}else{false}}
     pub fn invalidate_secret(&mut self,id:&str)->bool{
         self.records.retain(|k,_|k.secret_ref!=id);self.waiting.retain(|k,_|k.secret_ref!=id);
         if self.running.as_ref().is_some_and(|(k,_)|k.secret_ref==id){self.running=None;true}else{false}
@@ -148,5 +149,6 @@ mod tests{
     #[test]fn equivalent_checks_are_single_flight_and_manual_survives_off(){let p=profile();let mut q=Queue::default();q.enqueue(&p,false,false);q.enqueue(&p,false,false);assert_eq!(q.pending().len(),1);let (k,_)=q.next().unwrap();q.enqueue(&p,true,false);assert!(!q.disable_auto());assert!(q.next().is_none());q.finish(k,ProbeStatus::Reachable);assert!(q.fresh_success(&p));q.enqueue(&p,false,false);assert!(q.pending().is_empty());q.enqueue(&p,true,false);assert_eq!(q.pending().len(),1);}
     #[test]fn disabled_cancels_only_automatic(){let p=profile();let mut q=Queue::default();q.enqueue(&p,false,false);let (k,_)=q.next().unwrap();assert!(q.disable_auto());q.finish(k,ProbeStatus::Reachable);assert!(q.record(&p).is_none());}
     #[test]fn changed_endpoint_or_secret_cannot_reuse_old_result(){let mut p=profile();let mut q=Queue::default();q.enqueue(&p,true,false);let (k,_)=q.next().unwrap();p.endpoint="http://127.0.0.1:9020/mcp".into();q.finish(k,ProbeStatus::Reachable);assert!(q.record(&p).is_none());p.endpoint="http://127.0.0.1:9010/mcp".into();p.probe_auth_secret="different".into();assert!(q.record(&p).is_none());}
-    #[test]fn stale_is_not_launch_authority(){let p=profile();let mut q=Queue::default();q.records.insert(Key::of(&p).unwrap(),Record{status:ProbeStatus::Reachable,at:ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()-Duration::from_secs(61)},last_success:None});assert!(!q.fresh_success(&p));assert_eq!(q.record(&p).unwrap().status,ProbeStatus::Reachable);}
+    #[test]fn process_transition_revokes_cached_authority_without_erasing_history(){let p=profile();let mut q=Queue::default();q.enqueue(&p,true,false);let (k,_)=q.next().unwrap();q.finish(k,ProbeStatus::Reachable);assert!(q.fresh_success(&p));q.invalidate_origin(&p);assert!(!q.fresh_success(&p));assert!(q.record(&p).unwrap().last_success.is_some());}
+    #[test]fn stale_is_not_launch_authority(){let p=profile();let mut q=Queue::default();q.records.insert(Key::of(&p).unwrap(),Record{status:ProbeStatus::Reachable,at:ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()-Duration::from_secs(61)},last_success:None,invalidated:false});assert!(!q.fresh_success(&p));assert_eq!(q.record(&p).unwrap().status,ProbeStatus::Reachable);}
 }

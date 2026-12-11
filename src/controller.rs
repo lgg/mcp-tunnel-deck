@@ -25,7 +25,7 @@ impl Reading{
  fn mcp(status:discovery::ProbeStatus)->Self{Self{ok:status==discovery::ProbeStatus::Reachable,status:Some(status),at:ObservedAt::now()}}
  fn fresh(self)->Option<bool>{
   if !self.at.fresh(Duration::from_secs(60)){return None;}
-  match self.status{Some(discovery::ProbeStatus::AuthRequired|discovery::ProbeStatus::Unsupported|discovery::ProbeStatus::Unknown)=>None,_=>Some(self.ok)}
+  match self.status{Some(discovery::ProbeStatus::AuthRequired|discovery::ProbeStatus::AuthFailed|discovery::ProbeStatus::NonMcp|discovery::ProbeStatus::Unsupported|discovery::ProbeStatus::Unknown)=>None,_=>Some(self.ok)}
  }
  fn probe_status(self)->Option<discovery::ProbeStatus>{if self.at.fresh(Duration::from_secs(60)){self.status}else{None}}
 }
@@ -335,7 +335,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(ResultEvent::Gate(value,at,g,e)) if g==generation&&e==gate_epoch=>{gate=value;gate_time=Some(at);running_gate_time=Some(at);gate_pending=false;},
                     Some(ResultEvent::RemoteCheck(epoch,key,status)) if epoch==remote_epoch=>{remote_pending=None;remote_task=None;if remote_records.len()>=200&&!remote_records.contains_key(&key){if let Some(old)=remote_records.iter().min_by_key(|(_,(_,at))|*at).map(|(k,_)|k.clone()){remote_records.remove(&old);}}remote_records.insert(key,(status,std::time::SystemTime::now()));},
                     Some(ResultEvent::McpCheck(epoch,key,status)) if epoch==check_epoch=>{check_task=None;checks.finish(key,status);},
-                    Some(ResultEvent::Health(h,t,g)) if g==generation=>{health=h;tunnel_health=t;health_time=Some(Instant::now());health_pending=false;},
+                    Some(ResultEvent::Health(h,t,g)) if g==generation=>{for p in &config.profiles{if h.get(&p.id).copied().and_then(Reading::fresh)==Some(false)&&reading(&health,&p.id)==Some(true){if checks.invalidate_origin(p){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}}if config.mcp_checks.enabled&&config.mcp_checks.on_start&&h.get(&p.id).copied().and_then(Reading::fresh)==Some(true)&&reading(&health,&p.id)==Some(false){checks.enqueue(p,false,false);}}health=h;tunnel_health=t;health_time=Some(Instant::now());health_pending=false;},
                     Some(ResultEvent::Scan(r))=>{scanning=false;match r{Ok(v)=>{found=v;message=format!("{} verified MCP endpoints; {} candidates checked",found.iter().filter(|f|f.info.is_some()).count(),found.len());},Err(e)=>message=e.to_string(),}},
                     Some(ResultEvent::Inspect(epoch,url,status,info)) if epoch==inspect_epoch=>{inspector_endpoint=url;inspector_status=Some(status);message=if let Some(v)=&info{if v.metadata_complete{"MCP handshake and metadata succeeded; tool execution not tested".into()}else{"MCP handshake succeeded; metadata incomplete or paginated".into()}}else{format!("MCP inspection: {status:?}; no successful initialize")};inspector=info;},
                     Some(ResultEvent::DockerInventory(r))=>{docker_pending=false;match r{Ok(v)=>{docker_status=format!("{} configured profile(s); runtime not verified",v.profiles.len());docker_inventory=Some(v);},Err(e)=>{docker_status=e.to_string();docker_inventory=None;}}},
@@ -393,10 +393,11 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     let check_conflict=s.desired&&s.pid().is_none()&&!s.profile.endpoint.is_empty()&&launch_gate(config.ip.enabled,&gate,gate_time).permits_start()&&ready;
                     let collision_endpoint=s.profile.tunnel.as_ref().map(|t|t.health_url()).unwrap_or_else(||s.profile.endpoint.clone());
                     let conflict=if check_conflict{occupied(&collision_endpoint).await}else{false};
-                    let s=all.get_mut(&id).expect("known supervisor");if conflict{s.block_conflict();continue;}
+                    let s=all.get_mut(&id).expect("known supervisor");let before_pid=s.pid();if conflict{s.block_conflict();continue;}
                     let reachable=if s.profile.tunnel.is_some(){reading(&tunnel_health,&id)}else{reading(&health,&id)};
                     let start_gate=if s.pid().is_none(){launch_gate(config.ip.enabled,&gate,gate_time)}else if config.ip.enabled&&!running_gate_time.is_some_and(|t|t.fresh(Duration::from_secs(8))){Gate::Unavailable}else{gate.clone()};
                     s.tick(&start_gate,ready,config.ip.stop_on_mismatch,reachable,&vault).await;
+                    if before_pid!=s.pid()&&s.profile.tunnel.is_none(){if let Some(p)=config.profiles.iter().find(|p|p.id==id){if checks.invalidate_origin(p){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}if config.mcp_checks.enabled&&config.mcp_checks.on_start&&(s.desired||s.pid().is_some()){checks.enqueue(p,false,true);}}}
                     if let Some(f)=forwards.get(&id){f.set_authorization(if s.desired&&s.pid().is_some()&&s.state==State::Running{authorization}else{Authorization::Blocked});}
                 }
             }

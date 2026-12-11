@@ -343,5 +343,16 @@
   "remote_test": "Test remote MCP",
   "remote_test_hint": "Explicit HTTPS diagnostic only; not confirmation of access from an AI web client.",
   "remote_openai_unavailable": "Remote HTTPS diagnostic unavailable for OpenAI private tunnels.",
-  "checks_last_success": "Last success"
+  "checks_last_success": "Last success",
+  "remote_separate_secret": "Use a separate remote bearer secret; the origin probe secret must not be forwarded.",
+  "provider_exe_found": "Provider executable found",
+  "provider_exe_missing": "Select an existing absolute executable path",
+  "provider_setup": "Provider setup and checks",
+  "provider_setup_openai": "Install or select tunnel-client in Updates. Create the tunnel and runtime key in OpenAI, save their vault references, save/start this profile and run Doctor in Diagnostics.",
+  "provider_setup_cf": "Install cloudflared from its official source. Create a named tunnel and authenticated MCP route in Cloudflare; save its token in the vault and configure the executable. Save, Start, then Doctor. Stop only the managed agent.",
+  "provider_setup_ngrok": "Install ngrok, configure a named HTTPS endpoint, authentication and local API address in YAML; store the agent token in the vault, select the YAML and executable, Save, Start and Doctor.",
+  "provider_setup_custom": "Install a trusted provider yourself. Supply an absolute executable and argument array with exact substitution tokens plus a loopback readiness path. Configure a secured remote route separately; Save, Start and Doctor.",
+  "copy_command": "Copy command / tokens",
+  "probe_auth_failed": "Authentication failed or not accepted",
+  "probe_non_mcp": "Non-MCP HTTP response"
 }
