@@ -60,6 +60,8 @@ pub async fn run(exe:&Path,mode:&str)->Result<()>{
  let result=PathBuf::from(std::env::var_os("TUNNELDECK_RESULT").context("Missing runner result path")?);
  if !checkpoint.is_absolute()||checkpoint.file_name().and_then(|s|s.to_str())!=Some("checkpoint.json")||checkpoint.parent()!=result.parent()||result.file_name().and_then(|s|s.to_str())!=Some(format!("runner-result-{attempt}.json").as_str())||!crate::sessions::plain_file(&checkpoint)||result.exists(){bail!("Invalid runner protocol paths");}
  let dir=checkpoint.parent().context("Missing checkpoint directory")?;
+ let heartbeat=std::env::var_os("TUNNELDECK_HEARTBEAT").map(PathBuf::from);
+ let _heartbeat_guard=if let Some(path)=heartbeat{if path.parent()!=Some(dir)||path.file_name().and_then(|s|s.to_str())!=Some(format!("runner-heartbeat-{attempt}.json").as_str())||path.exists(){bail!("Invalid runner heartbeat path");}Some(start_heartbeat(path,session.clone(),attempt.clone()))}else{None};
  let prompt=Checkpoint::load(&checkpoint)?.handoff()?;
  crate::handoff_backend::validate_input(&prompt)?;
  let mut cmd=tokio::process::Command::new(exe);
@@ -67,7 +69,7 @@ pub async fn run(exe:&Path,mode:&str)->Result<()>{
  if let Some(id)=&expected{cmd.args(["resume",id]);}
  cmd.arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
  // Never pass writable result paths or session-control variables to the agent.
- for k in ["TUNNELDECK_SESSION_ID","TUNNELDECK_ATTEMPT_ID","TUNNELDECK_CHECKPOINT","TUNNELDECK_RESULT"]{cmd.env_remove(k);}
+ for k in ["TUNNELDECK_SESSION_ID","TUNNELDECK_ATTEMPT_ID","TUNNELDECK_CHECKPOINT","TUNNELDECK_RESULT","TUNNELDECK_HEARTBEAT"]{cmd.env_remove(k);}
  #[cfg(windows)]cmd.creation_flags(0x08000000);
  let mut child=cmd.spawn().context("Codex CLI launch failed")?;
  let mut stdin=child.stdin.take().context("Codex stdin unavailable")?;
@@ -102,4 +104,15 @@ pub async fn run(exe:&Path,mode:&str)->Result<()>{
  fn events()->Events{let mut e=Events::default();e.line(format!(r#"{{"type":"thread.started","thread_id":"{ID}"}}"#).as_bytes());e.line(br#"{"type":"turn.started"}"#);e.line(br#"{"type":"turn.completed","usage":{}}"#);e}
  #[test]fn completed_requires_matching_thread_and_exit(){let e=events();assert_eq!(e.outcome(true,Some(ID)),Outcome::Completed);assert_eq!(e.outcome(false,Some(ID)),Outcome::Uncertain);assert_eq!(e.outcome(true,Some("wrong")),Outcome::Uncertain);}
  #[test]fn errors_and_truncated_stream_never_confirm(){let mut e=events();e.line(br#"{"type":"error","message":"quota"}"#);assert_eq!(e.outcome(true,None),Outcome::Uncertain);let mut e=events();e.line(b"{invalid");assert_eq!(e.outcome(true,None),Outcome::Uncertain);assert_eq!(Events::default().outcome(true,None),Outcome::Uncertain);}
+}
+
+struct HeartbeatGuard(tokio::task::JoinHandle<()>);
+impl Drop for HeartbeatGuard{fn drop(&mut self){self.0.abort();}}
+fn start_heartbeat(path:PathBuf,session:String,attempt:String)->HeartbeatGuard{
+ HeartbeatGuard(tokio::spawn(async move{
+  let mut sequence=0u64;loop{sequence=sequence.saturating_add(1);let h=crate::runner::Heartbeat{schema:1,session_id:session.clone(),attempt_id:attempt.clone(),sequence,timestamp:crate::relay::now()};
+   if let Ok(bytes)=serde_json::to_vec(&h){if crate::config::atomic_write(&path,&bytes).is_err(){return;}}
+   tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+  }
+ }))
 }

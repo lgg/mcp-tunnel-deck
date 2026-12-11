@@ -395,7 +395,7 @@ impl eframe::App for Deck {
                             let valid_mode=self.codex_thread=="new"||uuid::Uuid::parse_str(&self.codex_thread).is_ok();
                             let path=PathBuf::from(&self.codex_exe);
                             if ui.add_enabled(snapshot.runner_active.is_none()&&valid_mode&&path.is_absolute()&&path.is_file(),egui::Button::new(catalog.get("codex_configure"))).clicked(){
-                                match std::env::current_exe(){Ok(exe)=>{self.runner_settings.executable=exe;self.runner_settings.args=vec!["--codex-runner".into(),self.codex_exe.clone(),self.codex_thread.clone()];self.runner_settings.retry_limit=0;self.runner_args_draft=Default::default();self.runner_confirm=false;},Err(e)=>self.message=e.to_string()}
+                                match std::env::current_exe(){Ok(exe)=>{self.runner_settings.executable=exe;self.runner_settings.args=vec!["--codex-runner".into(),self.codex_exe.clone(),self.codex_thread.clone()];self.runner_settings.retry_limit=0;self.runner_settings.heartbeat_seconds=30;self.runner_args_draft=Default::default();self.runner_confirm=false;},Err(e)=>self.message=e.to_string()}
                             }
                         });
                         let mut exe=self.runner_settings.executable.to_string_lossy().to_string();if field(ui,catalog.get("executable"),&mut exe){self.runner_settings.executable=PathBuf::from(exe);self.runner_confirm=false;}
@@ -403,15 +403,17 @@ impl eframe::App for Deck {
                         let before_args=self.runner_settings.args.clone();ui.push_id(&self.session_id,|ui|json_field(ui,catalog.get("args"),catalog.get("invalid_json"),&mut self.runner_settings.args,&mut self.runner_args_draft));let args_valid=!self.runner_args_draft.invalid();if !args_valid||before_args!=self.runner_settings.args{self.runner_confirm=false;}
                         ui.label(catalog.get("runner_timeout"));if ui.add(egui::DragValue::new(&mut self.runner_settings.timeout_seconds).range(5..=86400)).changed(){self.runner_confirm=false;}
                         ui.label(catalog.get("runner_retries"));if ui.add(egui::DragValue::new(&mut self.runner_settings.retry_limit).range(0..=5)).changed(){self.runner_confirm=false;}
+                        ui.label(catalog.get("runner_heartbeat"));if ui.add(egui::DragValue::new(&mut self.runner_settings.heartbeat_seconds).range(0..=300)).changed(){self.runner_confirm=false;}
                         if let Ok(Some(state))=runner::state(&self.root,&self.session_id){
                             ui.small(format!("{} · #{}",state.status,state.attempt+1));
                             if (state.uncertain()||matches!(state.status.as_str(),"quota_limited"|"approval_required"|"context_full"|"completed"|"stopped"|"transient_failure"))&&snapshot.runner_active.is_none()&&ui.button(catalog.get("runner_ack")).clicked(){self.message=match runner::acknowledge(&self.root,&self.session_id){Ok(())=>catalog.get("session_saved").into(),Err(e)=>e.to_string()};}
                         }
-                        if let Some(id)=&snapshot.runner_active{ui.small(format!("{}: {id}",catalog.get("running")));if ui.button(catalog.get("stop")).clicked(){let _=self.controller.tx.send(Action::StopRunner);}}
+                        if let Some(id)=&snapshot.runner_active{ui.small(format!("{}: {id}",catalog.get("running")));if ui.button(catalog.get(if snapshot.runner_pause_requested{"runner_resume"}else{"runner_pause"})).clicked(){let _=self.controller.tx.send(Action::PauseRunner(!snapshot.runner_pause_requested));}if ui.button(catalog.get("stop")).clicked(){let _=self.controller.tx.send(Action::StopRunner);}}
                         else{
                             let checkpoint_exists=self.session_list.iter().any(|(id,_)|id==&self.session_id);
                             if !checkpoint_exists{ui.small(catalog.get("session_save_checkpoint_first"));}
                             if ui.add_enabled(args_valid&&checkpoint_exists,egui::Button::new(catalog.get("runner_save"))).clicked(){self.message=match self.runner_settings.save(&self.root,&self.session_id){Ok(())=>{self.saved_runner_settings=self.runner_settings.clone();catalog.get("session_saved").into()},Err(e)=>e.to_string()};}
+                            if ui.add_enabled(args_valid&&checkpoint_exists&&!session_dirty,egui::Button::new(catalog.get("runner_dry_run"))).clicked(){self.message=match runner::dry_run(&self.root,&self.session_id,&self.runner_settings){Ok(())=>catalog.get("runner_dry_ok").into(),Err(e)=>e.to_string()};}
                             ui.checkbox(&mut self.runner_confirm,catalog.get("runner_confirm"));
                             if ui.add_enabled(self.runner_confirm&&args_valid,egui::Button::new(catalog.get("runner_start"))).clicked(){
                                 self.runner_confirm=false;
@@ -422,6 +424,7 @@ impl eframe::App for Deck {
                             }
                         }
                         if !snapshot.runner_message.is_empty(){ui.small(&snapshot.runner_message);}
+                        ui.collapsing(catalog.get("runner_history"),|ui|{match runner::history(&self.root,&self.session_id){Ok(rows)=>{for row in rows.iter().rev().take(50){ui.small(format!("{} · #{} · {}",row.at,row.attempt+1,row.status));}},Err(e)=>{ui.small(e.to_string());}}});
                         ui.separator();ui.heading(catalog.get("handoff_backend"));
                         egui::ComboBox::from_id_salt("handoff_backend").selected_text(catalog.get(self.backend.provider.key())).show_ui(ui,|ui|{for p in handoff_backend::Provider::ALL{ui.selectable_value(&mut self.backend.provider,p,catalog.get(p.key()));}});
                         if self.backend.provider!=handoff_backend::Provider::Script{

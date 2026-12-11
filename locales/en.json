@@ -263,5 +263,11 @@
   "probe_timeout": "Probe timed out",
   "resolve_asset": "Find matching Windows release",
   "asset_missing": "No unambiguous Windows executable; use official release page",
-  "asset_busy": "Checking official release metadata"
+  "asset_busy": "Checking official release metadata",
+  "runner_heartbeat": "Heartbeat timeout (0 off; 10–300 seconds)",
+  "runner_pause": "Pause at next safe boundary",
+  "runner_resume": "Resume at safe boundary",
+  "runner_dry_run": "Validate saved checkpoint (dry run)",
+  "runner_dry_ok": "Checkpoint and launch settings validated; nothing executed",
+  "runner_history": "Runner attempt history"
 }
