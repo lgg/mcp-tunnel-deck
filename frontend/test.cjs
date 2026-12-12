@@ -95,3 +95,6 @@ assert.equal(vm.runInContext('(()=>{invalid.set("config:2:x","bad");return inval
 assert.ok(src.includes("const previous=C,previousDirty=dirty"),"Cancelled reset must preserve validation owner identity");
 assert.ok(src.includes("else if(recovered){changed(scope)}"),"Correcting invalid input to original value resumes autosave");
 assert.ok(src.includes('live("adapter-state-"+id)'),"Adapter verification status updates independently of controls");
+
+const optical=require("./glass.js");
+const g=optical.lensGeometry(470,320,22);assert.ok(g);assert.equal(optical.lensGeometry(5000,200,20),null);assert.deepEqual(optical.bevelVector(235,160,470,320,22,23),[0,0]);const a=optical.bevelVector(8,160,470,320,22,23),b=optical.bevelVector(462,160,470,320,22,23);assert.ok(a[0]>0&&b[0]<0);assert.ok(Math.abs(a[0]+b[0])<1e-8);const map=optical.lensPixels(new Uint8ClampedArray(g.pw*g.ph*4),g);assert.equal(map.length,g.pw*g.ph*4);assert.ok(map.every((v,i)=>i%4!==3||v===255));assert.deepEqual(optical.pointInRect(8,50,{left:10,top:10,width:20,height:30}),{x:0,y:30});

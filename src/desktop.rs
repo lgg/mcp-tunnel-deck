@@ -189,6 +189,17 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
+ if op=="aux_material"&&matches!(label.as_str(),MINI|PANEL){
+  let enabled=field::<bool>(&payload,"enabled").map_err(|e|e.to_string())?;
+  #[cfg(windows)] {
+    use tauri::window::{Color,Effect,EffectsBuilder};
+    // Native compositor blur samples the desktop; HTML backdrop-filter cannot cross HWNDs.
+    // Avoid acrylic on Windows 10 because of documented drag/resize regressions.
+    let result=if enabled{window.set_effects(EffectsBuilder::new().effect(Effect::Blur).color(Color(12,12,15,100)).build())}else{window.set_effects(None)};
+    return result.map(|_|Value::Null).map_err(|e|e.to_string());
+  }
+  #[cfg(not(windows))] {let _=enabled;return Ok(Value::Null);}
+ }
  if op=="resize_aux"&&matches!(label.as_str(),MINI|PANEL){let height=field::<u32>(&payload,"height").map_err(|e|e.to_string())?;let (min,max)=if label==MINI{(55,140)}else{(130,390)};if !(min..=max).contains(&height){return Err("Invalid auxiliary height".into());}let _serial=d.transition.lock().await;let current=window.inner_size().map_err(|e|e.to_string())?;let scale=window.scale_factor().map_err(|e|e.to_string())?;if (current.height as f64/scale-height as f64).abs()>1.{window.set_size(tauri::LogicalSize::new(current.width as f64/scale,height as f64)).map_err(|e|e.to_string())?;keep_on_screen(&window,None).map_err(|e|e.to_string())?;}return Ok(Value::Null);}
  if op=="window"{
   let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
