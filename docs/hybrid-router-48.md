@@ -34,3 +34,6 @@ This slice is deliberately local-only Streamable HTTP. Do not treat it as remote
 - F1–F5 mixed topology tests, real binary, Windows UX/resources, docs/release, follow-ups: remaining.
 
 No remote CI triggered. Local execution environment lacks Rust and cannot resolve github.com for downloading upstream assets. The final Windows gate must fetch the pinned binary and exercise authenticated mixed topology, failure isolation and real call behavior before release. Do not mark the roadmap complete until all original issue gates are satisfied.
+
+## Follow-up implementation
+Added private binary installation receipts, exact review digest, source inspection and dedicated EN/RU Router page; local profile creation uses the existing configuration revision and impact review. Secret rotations stop the router and dependent tunnel before rebuilding; upstream processes remain separate. Still uncompiled. Upstream v0.10.1 `src/admin.rs` also starts an unconditional 10-second `health_check()` loop even without admin credentials; it pings rather than lists tools, but its resource impact and #28 compatibility must be assessed before final candidate selection. Do not mark the 12-hour/event-driven criterion complete. Secure remote sources, guard forwarding, full generic installation and Docker setup are still pending.

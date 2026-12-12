@@ -250,13 +250,13 @@ pub async fn install_router(selected:&Path,data:&Path)->Result<crate::router::Bi
  let downloads=data.join("router-downloads");crate::platform::secure_private_directory(&downloads)?;
  let release=Release{tag_name:router::TAG.into(),name:None,body:None,draft:false,prerelease:false,assets:vec![Asset{id:router::ASSET_ID,name:router::ASSET.into(),size:router::ASSET_SIZE,digest:Some(format!("sha256:{}",router::ASSET_SHA256))}]};
  let archive=download(router::REPO,&release,None,&downloads).await?;
- let root_copy=root.clone();
+ let root_copy=root.clone();let data=data.to_owned();
  tokio::task::spawn_blocking(move||{
   let scratch=tempfile::tempdir_in(&root_copy)?;let extracted=scratch.path().join("verified");extract_verified(&archive,&extracted)?;
   let executable=crate::tunnel::find_binary(&extracted,"mcp-proxy.exe")?;let relative=executable.strip_prefix(&extracted)?.to_owned();let digest=digest_file(&executable)?;
   let target=root_copy.join(router::TAG);
   if target.exists(){anyhow::ensure!(installed_tree(&target)?==installed_tree(&extracted)?,"Existing router directory differs from the verified release; choose another folder or explicitly repair it");}
   else{fs::rename(&extracted,&target)?;}
-  let receipt=BinaryReceipt{path:target.join(relative),sha256:digest,tag:router::TAG.into()};receipt.verify()?;Ok(receipt)
+  let receipt=BinaryReceipt{path:target.join(relative),sha256:digest,tag:router::TAG.into()};receipt.register(&data)?;Ok(receipt)
  }).await?
 }

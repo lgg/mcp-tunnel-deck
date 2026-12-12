@@ -13,7 +13,7 @@ struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
  ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,String,handoff_backend::Settings,String)>>,
- save_inflight:Mutex<Option<(u64,String)>>,
+ save_inflight:Mutex<Option<(u64,String)>>,router_installing:AtomicBool,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
 impl Desktop{
@@ -165,6 +165,42 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  let d=state.inner().clone();
  #[cfg(windows)]
  if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
+ if op=="router_install"&&label==MAIN{
+  let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm installation of the pinned router");anyhow::ensure!(!d.router_installing.swap(true,Ordering::AcqRel),"Router installation is already running");
+   struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}
+   let _reset=Reset(&d.router_installing);let selected:PathBuf=field(&payload,"directory")?;val(mcp_tunnel_deck::updates::install_router(&selected,&d.root).await?)
+  }.await;return result.map_err(|e|e.to_string());
+ }
+ if matches!(op.as_str(),"router_preview"|"router_stage")&&label==MAIN{
+  let result:Result<Value>=async{
+   use mcp_tunnel_deck::router::{Plan,BinaryReceipt,Selection};
+   let s=d.snapshot()?;d.editable(&s)?;let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision&&!d.applying(&s),"Configuration changed; review router again");
+   let cfg=d.config(&s);let id:String=field(&payload,"id")?;anyhow::ensure!(id.starts_with("router-")&&id.len()<=80&&id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')),"Invalid router profile ID");
+   let old=cfg.profiles.iter().find(|p|p.id==id);anyhow::ensure!(old.is_none_or(|p|p.router.is_some()),"Router profile ID is occupied");
+   let binary:BinaryReceipt=field(&payload,"binary")?;let check=binary.clone();let root=d.root.clone();tauri::async_runtime::spawn_blocking(move||check.verify_registered(&root)).await??;
+   let port=field::<u16>(&payload,"port")?;let selections:Vec<Selection>=field(&payload,"sources")?;
+   let reference=old.and_then(|p|p.router.as_ref()).map(|r|r.ingress_secret.clone()).unwrap_or_else(||format!("{id}-ingress"));
+   let plan=Plan::build(&cfg,&id,binary,port,reference,selections)?;
+   let review=plan.review_digest(&id,revision)?;let mut profile=plan.clone().profile(id.clone(),old.map(|p|p.name.clone()).unwrap_or_else(||"MCP Router".into()))?;
+   if let Some(old)=old{profile.auto_start=old.auto_start;profile.restart=old.restart;}
+   let mut next=cfg.clone();next.profiles.retain(|p|p.id!=id);next.profiles.push(profile.clone());next.validate()?;
+   if op=="router_preview"{return Ok(json!({"review":review,"config":plan.render()?,"endpoint":plan.endpoint(),"sources":plan.sources,"impact":mcp_tunnel_deck::controller::preview_apply(&cfg,&next,&s)}));}
+   anyhow::ensure!(field::<bool>(&payload,"confirmed")?&&field::<String>(&payload,"review")?==review,"Review exact router sources and permissions first");
+   let vault=DpapiVault::new(d.root.join("secrets"));if vault.get(&plan.ingress_secret).is_err(){anyhow::ensure!(old.is_none(),"Existing router credential unavailable; repair before applying");let token=zeroize::Zeroizing::new(format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple()));vault.put(&plan.ingress_secret,token.as_bytes())?;}
+   mcp_tunnel_deck::router::prepare(&profile,&d.root,&vault).await?;
+   let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during router validation; review again");val(profile)
+  }.await;return result.map_err(|e|e.to_string());
+ }
+ if op=="router_inspect_source"&&label==MAIN{
+  let result:Result<Value>=async{let s=d.snapshot()?;let cfg=d.config(&s);let id:String=field(&payload,"id")?;let p=cfg.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&p.router.is_none()&&p.origin==discovery::Origin::Local).context("Choose a saved local source")?;
+   let secret=if p.probe_auth_secret.is_empty(){None}else{Some(DpapiVault::new(d.root.join("secrets")).get(&p.probe_auth_secret)?)};
+   let token=secret.as_ref().map(|x|std::str::from_utf8(x)).transpose()?;
+   let(status,info)=discovery::probe_origin(&p.endpoint,p.origin,p.lan_authorized,true,token).await;
+   let info=info.context("Source MCP did not complete initialization and metadata inspection")?;
+   anyhow::ensure!(info.metadata_complete&&info.transport==discovery::TransportKind::Http,"Source requires complete Streamable HTTP metadata; use a verified bridge for legacy SSE");
+   Ok(json!({"id":id,"revision":s.config_revision,"status":status.key(),"tools":info.tools,"name":info.name,"endpoint":p.endpoint}))
+  }.await;return result.map_err(|e|e.to_string());
+ }
  if op=="relay_schedule"&&label==MAIN{
    let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm the exact scheduled task");}let (tx,rx)=tokio::sync::oneshot::channel();let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision&&!d.applying(&s),"Configuration changed; review the scheduled task again");d.send(Action::RelaySchedule(field(&payload,"kind")?,field(&payload,"target")?,field(&payload,"key")?,field(&payload,"delay")?,revision,tx))?;let job=tokio::time::timeout(Duration::from_secs(10),rx).await.context("Task acknowledgement timed out; inspect the queue before retrying")??.map_err(anyhow::Error::msg)?;val(job)}.await;return result.map_err(|e|e.to_string());
  }
@@ -369,7 +405,7 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
  let onboarding_done=setup_completed(&root);
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1000.,680.)?;

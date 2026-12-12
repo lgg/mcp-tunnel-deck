@@ -1,6 +1,6 @@
 //! Typed configuration for the pinned upstream MCP proxy. Never copy secrets or
 //! arbitrary upstream configuration into a generated proxy file.
-use anyhow::{bail,Context,Result};
+use anyhow::{Context,Result};
 use serde::{Deserialize,Serialize};
 use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},time::Duration};
 use sha2::{Digest,Sha256};
@@ -19,6 +19,9 @@ const SEPARATOR:&str="__";
 pub struct BinaryReceipt{pub path:PathBuf,pub sha256:String,pub tag:String}
 impl BinaryReceipt{
  pub fn validate(&self)->Result<()>{anyhow::ensure!(self.tag==TAG&&self.path.is_absolute()&&self.path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("mcp-proxy.exe"))&&self.sha256.len()==64&&self.sha256.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid pinned router receipt");Ok(())}
+ pub fn register(&self,root:&Path)->Result<()>{self.verify()?;let dir=root.join("router-installations");crate::platform::secure_private_directory(&dir)?;crate::config::atomic_write(&dir.join(self.receipt_name()?),&serde_json::to_vec_pretty(self)?)?;Ok(())}
+ fn receipt_name(&self)->Result<String>{Ok(format!("{:x}.json",Sha256::digest(serde_json::to_vec(self)?)))}
+ pub fn verify_registered(&self,root:&Path)->Result<()>{self.verify()?;let file=root.join("router-installations").join(self.receipt_name()?);anyhow::ensure!(crate::sessions::plain_file(&file)&&std::fs::metadata(&file)?.len()<=65536,"Verified router installation receipt is missing");let receipt:Self=serde_json::from_slice(&std::fs::read(file)?)?;anyhow::ensure!(&receipt==self,"Router installation receipt mismatch");Ok(())}
  pub fn verify(&self)->Result<()>{self.validate()?;anyhow::ensure!(crate::sessions::plain_file(&self.path)&&std::fs::metadata(&self.path)?.len()<=100*1024*1024&&crate::updates::digest_file(&self.path)?.eq_ignore_ascii_case(&self.sha256),"Pinned router executable changed or is unavailable; repair its installation");Ok(())}
 }
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
@@ -31,9 +34,9 @@ pub struct Source{pub selection:Selection,pub endpoint:String,pub secret_ref:Str
 #[serde(deny_unknown_fields)]
 pub struct Plan{pub binary:BinaryReceipt,pub port:u16,pub ingress_secret:String,pub sources:Vec<Source>}
 fn secret_ref(s:&str)->bool{!s.is_empty()&&s.len()<=100&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))}
-fn namespace(s:&str)->bool{!s.is_empty()&&s.len()<=20&&s.as_bytes()[0].is_ascii_lowercase()&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit())&&!matches!(s,"proxy"|"admin"|"router")}
+fn namespace(s:&str)->bool{!s.is_empty()&&s.len()<=20&&s.as_bytes()[0].is_ascii_lowercase()&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit())&&!matches!(s,"proxy"|"admin"|"router"|"ingress")}
 fn safe_tool(s:&str)->bool{
- if s.is_empty()||s.len()>40||!s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){return false;}
+ if s.is_empty()||s.len()>62||!s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){return false;}
  let name=s.to_ascii_lowercase().replace('-','_');
  !matches!(name.as_str(),"add_backend"|"remove_backend"|"reload_config"|"search_tools"|"get_tool"|"call_tool"|"install_server"|"uninstall_server"|"enable_server"|"disable_server"|"manage_credentials"|"set_secret"|"get_secret")&&!name.starts_with("proxy_")&&!name.starts_with("admin_")
 }
@@ -97,11 +100,12 @@ impl Plan{
   anyhow::ensure!(p.origin==Origin::Local&&p.mode==LaunchMode::Direct&&p.tunnel.is_none()&&!p.browser_watch&&p.endpoint==self.endpoint()&&p.probe_auth_secret==self.ingress_secret&&Path::new(&p.executable)==self.binary.path&&p.args.is_empty()&&p.shell_command.is_empty()&&p.cwd.is_none()&&p.env.is_empty()&&p.secret_env==self.secret_env()&&p.depends_on.is_empty()&&p.hide_console,"Router profile has unsupported custom process overrides");
   Ok(())
  }
+ pub fn review_digest(&self,id:&str,revision:u64)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,revision,self))?)))}
  pub fn render(&self)->Result<String>{
   self.validate()?;
   // TOML values are serialized, not interpolated into a command or shell.
   // Stable namespace ordering also makes the generated file content-addressed.
-  let mut sources=self.sources.iter().collect::<Vec<_>>();sources.sort_by_key(|s|&s.selection.namespace);
+  let mut sources=self.sources.iter().collect::<Vec<_>>();sources.sort_by(|a,b|a.selection.namespace.cmp(&b.selection.namespace));
   let mut backends=Vec::new();let mut approved=Vec::new();
   for s in sources{
    let sel=&s.selection;
@@ -125,7 +129,7 @@ fn placeholder(key:&str)->String{format!("${{{key}}}")}
 #[derive(Serialize)]struct Security{max_argument_size:usize}
 #[derive(Serialize)]struct Observability<'a>{audit:bool,log_level:&'a str}
 pub async fn prepare(profile:&Profile,root:&Path,vault:&dyn SecretProvider)->Result<Profile>{
- let plan=profile.router.as_ref().context("Missing router plan")?;plan.validate_profile(profile)?;plan.binary.verify()?;
+ let plan=profile.router.as_ref().context("Missing router plan")?;plan.validate_profile(profile)?;plan.binary.verify_registered(root)?;
  let text=plan.render()?;let hash=format!("{:x}",Sha256::digest(text.as_bytes()));
  let dir=root.join("router-config");crate::platform::secure_private_directory(&dir)?;
  let file=dir.join(format!("{hash}.toml"));
@@ -146,6 +150,7 @@ pub async fn prepare(profile:&Profile,root:&Path,vault:&dyn SecretProvider)->Res
  fn selection()->Selection{Selection{profile_id:"browser-neo".into(),namespace:"browser".into(),tools:BTreeSet::from(["read_page".into()]),allow_write:false}}
  fn plan()->Plan{Plan::build(&Config::default(),"router-one",binary(),9045,"router-ingress".into(),vec![selection()]).unwrap()}
  #[test]fn render_is_exact_and_fail_closed(){let p=plan();let text=p.render().unwrap();let parsed:toml::Value=toml::from_str(&text).unwrap();assert_eq!(parsed["proxy"]["listen"]["host"].as_str(),Some("127.0.0.1"));assert_eq!(parsed["proxy"]["separator"].as_str(),Some("__"));assert_eq!(parsed["auth"]["scoped_tokens"][0]["allow_tools"][0].as_str(),Some("browser__read_page"));assert_eq!(parsed["auth"]["scoped_tokens"][0]["token"].as_str(),Some("${TUNNELDECK_ROUTER_INGRESS_TOKEN}"));assert!(parsed["security"].get("admin_token").is_none());assert_eq!(parsed["backends"][0]["read_only_only"].as_bool(),Some(true));assert!(!text.contains("router-ingress"));assert!(parsed["backends"][0].get("retry").is_none());}
+ #[test]fn ingress_environment_cannot_be_shadowed(){let mut p=plan();p.sources[0].selection.namespace="ingress".into();assert!(p.validate().is_err());}
  #[test]fn reject_wildcard_empty_and_admin(){for name in ["*","read*","re:.*","admin_add","call_tool","install_server"]{let mut p=plan();p.sources[0].selection.tools=BTreeSet::from([name.into()]);assert!(p.render().is_err(),"{name}");}let mut p=plan();p.sources[0].selection.tools.clear();assert!(p.render().is_err());}
  #[test]fn reject_cycles_stale_profiles_and_ports(){let mut c=Config::default();let p=plan().profile("router-one".into(),"Router".into()).unwrap();c.profiles.push(p);c.validate().unwrap();c.profiles[0].endpoint="http://127.0.0.1:9999/mcp".into();assert!(c.validate().is_err());c.profiles[0].endpoint="http://127.0.0.1:9010/mcp".into();let mut bad=plan();bad.sources[0].endpoint="http://127.0.0.1:9045/other".into();assert!(bad.validate().is_err());let mut bad=plan();bad.sources[0].secret_ref=bad.ingress_secret.clone();assert!(bad.validate().is_err());c.profiles.push(Profile{id:"other".into(),name:"Other".into(),endpoint:"http://127.0.0.1:9045/other".into(),..Default::default()});assert!(c.validate().is_err());}
  #[test]fn default_config_migrates_without_router(){let mut v=serde_json::to_value(Config::default()).unwrap();for p in v["profiles"].as_array_mut().unwrap(){p.as_object_mut().unwrap().remove("router");}let c:Config=serde_json::from_value(v).unwrap();assert!(c.profiles.iter().all(|p|p.router.is_none()));c.validate().unwrap();}

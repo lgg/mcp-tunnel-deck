@@ -119,3 +119,5 @@ assert.equal(vm.runInContext('(()=>{session={checkpoint:{goal:"before"},runner:{
 
 assert.equal(vm.runInContext('(()=>{selectedSession="test";session={checkpoint:{goal:"before"},runner:{},backend:{}};sessionBase=clone(session);invalid.clear();const sent=clone(session.checkpoint);session.checkpoint.goal="after";acknowledgeSession("test",{checkpoint:sent});return sessionDirty&&sessionBase.checkpoint.goal==="before"&&session.checkpoint.goal==="after"})()',env),true);
 assert.equal(vm.runInContext('(()=>{const before=JSON.stringify(sessionBase);return !acknowledgeSession("other",{checkpoint:{goal:"wrong"}})&&before===JSON.stringify(sessionBase)})()',env),true);
+
+assert.equal(vm.runInContext('routerSources({profiles:[{id:"a",origin:"local",endpoint:"http://127.0.0.1:9010/mcp"},{id:"b",origin:"local",endpoint:"http://127.0.0.1:9020/sse"},{id:"c",origin:"local",endpoint:"http://127.0.0.1:9030/",router:{}}]}).map(p=>p.id).join(",")',env),"a");
