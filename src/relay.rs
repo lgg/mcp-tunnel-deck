@@ -64,7 +64,8 @@ impl Queue{
     }
     pub fn resolve(&self,id:&str)->Result<bool>{Ok(self.db.execute("UPDATE jobs SET status='resolved',detail='uncertainty_acknowledged_locally',updated=?1 WHERE id=?2 AND status='uncertain'",params![now(),id])?==1)}
     pub fn get(&self,id:&str)->Result<Option<Job>>{Ok(self.db.query_row(&format!("SELECT {COLS} FROM jobs WHERE id=?1"),[id],read_job).optional()?)}
-    pub fn list(&self,limit:u32)->Result<Vec<Job>>{if !(1..=100).contains(&limit){bail!("Limit must be 1–100");}let mut s=self.db.prepare(&format!("SELECT {COLS} FROM jobs ORDER BY created DESC,id LIMIT ?1"))?;let rows=s.query_map([limit],read_job)?;Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)}
+    pub(crate) fn has_running(&self)->Result<bool>{Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE status='running')",[],|r|r.get::<_,i64>(0))?!=0)}
+    pub fn list(&self,limit:u32)->Result<Vec<Job>>{if !(1..=100).contains(&limit){bail!("Limit must be 1–100");}let mut s=self.db.prepare(&format!("SELECT {COLS} FROM jobs ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'pending' THEN 1 WHEN 'uncertain' THEN 2 ELSE 3 END,created DESC,id LIMIT ?1"))?;let rows=s.query_map([limit],read_job)?;Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)}
 }
 fn read_job(r:&rusqlite::Row<'_>)->rusqlite::Result<Job>{Ok(Job{id:r.get(0)?,request_key:r.get(1)?,kind:r.get(2)?,target:r.get(3)?,delay:r.get(4)?,status:r.get(5)?,created:r.get(6)?,due:r.get(7)?,expires:r.get(8)?,attempts:r.get(9)?,updated:r.get(10)?,detail:r.get(11)?})}
 #[cfg(test)]
@@ -90,3 +91,5 @@ mod tests{
 }
 
 #[cfg(test)]#[test]fn read_only_queue_never_creates_or_writes(){let d=tempfile::tempdir().unwrap();let p=d.path().join("queue");assert!(Queue::open_read_only(&p).is_err());assert!(!p.exists());let q=Queue::open(&p).unwrap();q.set_paused(true).unwrap();let ro=Queue::open_read_only(&p).unwrap();assert!(ro.paused().unwrap());assert!(ro.set_paused(false).is_err());assert!(q.paused().unwrap());}
+
+#[cfg(test)]#[test]fn running_job_survives_history_limit(){let d=tempfile::tempdir().unwrap();let mut q=Queue::open(&d.path().join("q")).unwrap();let j=q.schedule("probe","","","first",5,5,100).unwrap();assert_eq!(q.claim(105).unwrap().unwrap().job.id,j.id);for i in 0..110{let p=q.schedule("probe","","",&format!("k{i}"),5,5,200+i).unwrap();q.cancel(&p.id).unwrap();}assert!(q.has_running().unwrap());assert_eq!(q.list(1).unwrap()[0].id,j.id);q.finish(&j.id,"succeeded","ok",500).unwrap();assert!(!q.has_running().unwrap());}
