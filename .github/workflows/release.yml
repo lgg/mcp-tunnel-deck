@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# v0.4.0: verify the exact trusted-LAN and web MCP release tree.
+# v0.4.1: verify mini-window fixes and public portable release on GitHub-hosted Windows.
 
 on:
   workflow_dispatch:
@@ -19,8 +19,8 @@ permissions:
 jobs:
   windows:
     if: github.repository == 'lgg/mcp-tunnel-deck' && startsWith(github.ref, 'refs/heads/release/v')
-    runs-on: [self-hosted, Windows, X64, mcp-tunnel-deck-runner-ci]
-    timeout-minutes: 60
+    runs-on: windows-2022
+    timeout-minutes: 90
     permissions:
       contents: read
       pull-requests: read
@@ -36,7 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/windows-release-gate.ps1 -Phase Preflight
-      - name: Private fixtures and persistent Cargo target
+      - name: Isolated fixtures and Cargo target
         run: ./scripts/windows-release-gate.ps1 -Phase Prepare
       - name: Single Cargo release-profile build and automated tests
         run: ./scripts/windows-release-gate.ps1 -Phase Build
@@ -60,7 +60,7 @@ jobs:
   publish:
     needs: windows
     if: github.repository == 'lgg/mcp-tunnel-deck' && startsWith(github.ref, 'refs/heads/release/v')
-    runs-on: [self-hosted, Windows, X64, mcp-tunnel-deck-runner-ci]
+    runs-on: windows-2022
     timeout-minutes: 10
     permissions:
       contents: write
