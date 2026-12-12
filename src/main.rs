@@ -7,7 +7,7 @@ mod desktop;
 mod ui_io;
 fn main(){
  let args:Vec<_>=std::env::args_os().skip(1).collect();
- let headless=args.iter().any(|a|matches!(a.to_str(),Some("--smoke-gui"|"--self-check"|"--apply-update"|"--post-update"|"--bridge"|"--codex-runner")));
+ let headless=args.iter().any(|a|matches!(a.to_str(),Some("--smoke-gui"|"--self-check"|"--apply-update"|"--post-update"|"--bridge"|"--router"|"--codex-runner")));
  if headless{replace_app::suppress_error_dialogs();}
  if let Err(error)=run(){
   let detail=format!("{error:#}").chars().take(3500).collect::<String>();
@@ -43,6 +43,9 @@ fn run()->anyhow::Result<()> {
         let mode=args[2].to_str().ok_or_else(||anyhow::anyhow!("Invalid session ID"))?;
         let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         return rt.block_on(mcp_tunnel_deck::codex_adapter::run(Path::new(&args[1]),mode));
+    }
+    if args.first().and_then(|s|s.to_str())==Some("--router"){
+        anyhow::ensure!(args.len()==2,"Use --router <absolute saved plan>");let exe=std::env::current_exe()?;let portable=exe.parent().context("Missing portable directory")?;let layout=platform::storage_for(portable)?;let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;return rt.block_on(mcp_tunnel_deck::router::run(Path::new(&args[1]),layout.data()));
     }
     if args.first().and_then(|s|s.to_str())==Some("--bridge"){
         anyhow::ensure!(args.len()==2,"Use --bridge <absolute settings JSON path>");

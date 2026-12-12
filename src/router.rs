@@ -101,7 +101,8 @@ impl Plan{
   Ok(())
  }
  pub fn review_digest(&self,id:&str,revision:u64)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,revision,self))?)))}
- pub fn render(&self)->Result<String>{
+ pub fn render(&self)->Result<String>{self.render_routes(None)}
+ fn render_routes(&self,routes:Option<&BTreeMap<String,String>>)->Result<String>{
   self.validate()?;
   // TOML values are serialized, not interpolated into a command or shell.
   // Stable namespace ordering also makes the generated file content-addressed.
@@ -110,7 +111,7 @@ impl Plan{
   for s in sources{
    let sel=&s.selection;
    approved.extend(sel.tools.iter().map(|name|format!("{}{}{}",sel.namespace,SEPARATOR,name)));
-   backends.push(Backend{name:&sel.namespace,transport:"http",url:&s.endpoint,bearer_token:(!s.secret_ref.is_empty()).then(||placeholder(&env_key(&sel.namespace))),expose_tools:&sel.tools,hide_resources:["*"],hide_prompts:["*"],read_only_only:!sel.allow_write,hide_destructive:!sel.allow_write,timeout:Timeout{seconds:30},concurrency:Concurrency{max_concurrent:4},forward_auth:false});
+   backends.push(Backend{name:&sel.namespace,transport:"http",url:routes.and_then(|m|m.get(&sel.namespace)).map(String::as_str).unwrap_or(&s.endpoint),bearer_token:Some(placeholder(&env_key(&sel.namespace))),expose_tools:&sel.tools,hide_resources:["*"],hide_prompts:["*"],read_only_only:!sel.allow_write,hide_destructive:!sel.allow_write,timeout:Timeout{seconds:30},concurrency:Concurrency{max_concurrent:4},forward_auth:false});
   }
   let document=Document{proxy:Proxy{name:"TunnelDeck Router",separator:SEPARATOR,tool_exposure:"direct",tool_discovery:false,hot_reload:false,listen:Listen{host:"127.0.0.1",port:self.port},shutdown_timeout_seconds:5},backends,auth:Auth{kind:"bearer",scoped_tokens:[ScopedToken{token:placeholder(INGRESS_ENV),allow_tools:approved}]},security:Security{max_argument_size:1048576},observability:Observability{audit:false,log_level:"warn"}};
   Ok(toml::to_string_pretty(&document)?)
@@ -128,21 +129,48 @@ fn placeholder(key:&str)->String{format!("${{{key}}}")}
 #[derive(Serialize)]struct ScopedToken{token:String,allow_tools:Vec<String>}
 #[derive(Serialize)]struct Security{max_argument_size:usize}
 #[derive(Serialize)]struct Observability<'a>{audit:bool,log_level:&'a str}
+fn write_immutable(root:&Path,extension:&str,bytes:&[u8])->Result<PathBuf>{
+ let hash=format!("{:x}",Sha256::digest(bytes));let dir=root.join("router-config");crate::platform::secure_private_directory(&dir)?;let path=dir.join(format!("{hash}.{extension}"));
+ if path.exists(){anyhow::ensure!(crate::sessions::plain_file(&path)&&std::fs::metadata(&path)?.len()==bytes.len() as u64&&std::fs::read(&path)?==bytes,"Router configuration file has changed");}else{crate::config::atomic_write(&path,bytes)?;}Ok(path)
+}
+fn read_token(vault:&dyn SecretProvider,reference:&str)->Result<zeroize::Zeroizing<String>>{
+ let raw=vault.get(reference)?;let value=std::str::from_utf8(&raw)?;anyhow::ensure!(!value.is_empty()&&value.len()<=4096&&value.bytes().all(|b|b.is_ascii_graphic()),"Invalid router credential");Ok(zeroize::Zeroizing::new(value.to_owned()))
+}
+fn command(plan:&Plan,file:&Path)->tokio::process::Command{
+ let mut cmd=tokio::process::Command::new(&plan.binary.path);cmd.arg("--config").arg(file).env_clear();for name in ["SystemRoot","WINDIR","TEMP","TMP"]{if let Some(value)=std::env::var_os(name){cmd.env(name,value);}}cmd
+}
 pub async fn prepare(profile:&Profile,root:&Path,vault:&dyn SecretProvider)->Result<Profile>{
  let plan=profile.router.as_ref().context("Missing router plan")?;plan.validate_profile(profile)?;plan.binary.verify_registered(root)?;
- let text=plan.render()?;let hash=format!("{:x}",Sha256::digest(text.as_bytes()));
- let dir=root.join("router-config");crate::platform::secure_private_directory(&dir)?;
- let file=dir.join(format!("{hash}.toml"));
- if file.exists(){anyhow::ensure!(crate::sessions::plain_file(&file)&&std::fs::metadata(&file)?.len()==text.len() as u64&&std::fs::read(&file)?==text.as_bytes(),"Router configuration file has changed");}
- else{crate::config::atomic_write(&file,text.as_bytes())?;}
- let mut prepared=profile.clone();prepared.args=vec!["--config".into(),file.to_string_lossy().into_owned()];
- // Validate the real upstream binary before supervisor activation. No tool
- // calls, backend subprocesses, or plaintext credentials in files/argv.
- let mut cmd=tokio::process::Command::new(&prepared.executable);cmd.args(&prepared.args).arg("--check");
- for (key,reference) in &prepared.secret_env{let value=vault.get(reference)?;let value=std::str::from_utf8(&value)?;anyhow::ensure!(!value.is_empty()&&value.len()<=4096&&value.bytes().all(|b|b.is_ascii_graphic()),"Invalid router credential");cmd.env(key,value);}
+ let scratch=tempfile::tempdir_in(root)?;let file=scratch.path().join("check.toml");crate::config::atomic_write(&file,plan.render()?.as_bytes())?;
+ let mut cmd=command(plan,&file);cmd.arg("--check").env(INGRESS_ENV,read_token(vault,&plan.ingress_secret)?.as_str());
+ for source in &plan.sources{if !source.secret_ref.is_empty(){let _=read_token(vault,&source.secret_ref)?;}cmd.env(env_key(&source.selection.namespace),crate::lan_forwarder::new_capability());}
  let output=crate::tunnel::bounded_output(cmd,32768,Duration::from_secs(8)).await?;
  anyhow::ensure!(output.status.success()&&String::from_utf8_lossy(&output.stdout).contains("Config OK"),"Pinned router rejected the generated configuration");
- Ok(prepared)
+ let file=write_immutable(root,"json",&serde_json::to_vec_pretty(plan)?)?;
+ let mut prepared=profile.clone();prepared.executable=std::env::current_exe()?.to_string_lossy().into_owned();prepared.args=vec!["--router".into(),file.to_string_lossy().into_owned()];prepared.secret_env.clear();Ok(prepared)
+}
+/// The existing supervisor owns this wrapper. Its job/process group owns the
+/// pinned proxy child; upstream source processes are never owned by the router.
+pub async fn run(path:&Path,root:&Path)->Result<()>{
+ anyhow::ensure!(path.is_absolute()&&crate::sessions::plain_file(path)&&std::fs::metadata(path)?.len()<=1024*1024,"Invalid router plan file");
+ let bytes=std::fs::read(path)?;let hash=format!("{:x}.json",Sha256::digest(&bytes));anyhow::ensure!(path.file_name().and_then(|v|v.to_str())==Some(hash.as_str()),"Router plan integrity mismatch");
+ let plan:Plan=serde_json::from_slice(&bytes)?;let config=Config::load(&root.join("config.json"))?;
+ anyhow::ensure!(config.profiles.iter().any(|p|p.router.as_ref()==Some(&plan)),"Router plan is not part of the current saved configuration");plan.binary.verify_registered(root)?;
+ let vault=crate::vault::DpapiVault::new(root.join("secrets"));let ingress=read_token(&vault,&plan.ingress_secret)?;
+ let mut guards=Vec::new();let mut routes=BTreeMap::new();let mut caps=BTreeMap::new();
+ for source in &plan.sources{
+  let target=endpoint(&source.endpoint,plan.port)?;
+  let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(300)).build()?;
+  let token=zeroize::Zeroizing::new(crate::lan_forwarder::new_capability());
+  let upstream=if source.secret_ref.is_empty(){None}else{Some(read_token(&vault,&source.secret_ref)?)};
+  let guard=crate::lan_forwarder::Forwarder::start_router(target,http,token.as_str(),upstream.as_ref().map(|v|v.as_str())).await?;guard.set_enabled(true);
+  routes.insert(source.selection.namespace.clone(),guard.url().to_owned());caps.insert(env_key(&source.selection.namespace),token);guards.push(guard);
+ }
+ let scratch=tempfile::tempdir_in(root)?;let file=scratch.path().join("proxy.toml");crate::config::atomic_write(&file,plan.render_routes(Some(&routes))?.as_bytes())?;
+ let mut cmd=command(&plan,&file);cmd.env(INGRESS_ENV,ingress.as_str()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+ for(key,token)in &caps{cmd.env(key,token.as_str());}
+ let mut wrapped=crate::owned_process::command(cmd,true);let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Unable to launch pinned MCP router")?;
+ let status=child.wait_root().await?;for guard in guards{guard.close().await;}anyhow::ensure!(status.success(),"Pinned MCP router exited: {status}");Ok(())
 }
 #[cfg(test)]mod tests{
  use super::*;
