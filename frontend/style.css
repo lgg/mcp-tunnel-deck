@@ -25,3 +25,5 @@ button.pending .button-label,button.pending .icon{opacity:.15}
 .mini-indicator[data-ready="false"]{background:var(--muted)}
 /* Keep both auxiliary surfaces within their fixed native client rectangles. */
 .tray .metrics .metric-label small{font-size:10px;overflow-wrap:anywhere}.tray .row{flex-shrink:0}.tray .rows{overflow-x:hidden}.tray .entry{grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:center}.tray .entry-actions{align-items:flex-end}.mini .metric{min-height:45px}
+
+.sidebar{overflow:hidden}.nav-items{flex:1 1 auto;min-height:0;overflow:auto;scrollbar-width:thin}.nav-footer{flex:0 0 auto;margin-top:0}.nav-items button{flex:none}.nav-footer .bottom{flex:none}

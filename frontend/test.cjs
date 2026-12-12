@@ -21,4 +21,6 @@ assert.deepEqual(Object.keys(en).sort(),Object.keys(ru).sort());
 for(const key of ["welcome","setup_step_mcp","setup_step_test","setup_step_tunnel","setup_step_web","setup_step_finish","storage_copy","storage_open","metric_mcp","metric_tunnels","metric_attention","metric_offline","compact_window_ui"])assert.ok(en[key]&&ru[key],key);
 assert.equal(vm.runInContext('entryTone({healthy:false,mcp:"probe_timeout"})',env),null);
 assert.equal(vm.runInContext('entryTone({provider:"OpenAI",healthy:false,mcp:"probe_timeout"})',env),false);
-console.log("26 frontend helper, locale and status assertions passed");
+assert.equal(vm.runInContext('entryStatus({mode:"observe",state:"external"})',env),"health_unknown");
+assert.equal(vm.runInContext('entryStatus({provider:"OpenAI",healthy:true,state:"running"})',env),"provider_ready");
+console.log("28 frontend helper, locale and status assertions passed");

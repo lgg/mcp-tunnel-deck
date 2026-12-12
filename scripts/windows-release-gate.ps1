@@ -191,7 +191,7 @@ switch ($Phase) {
                     if ((Get-FileHash $sentinel).Hash -ne $originalHash -or (Test-Path (Join-Path $legacy 'instance.lock'))) { throw 'Untrusted legacy data was modified' }
                 } finally {
                     if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
-                    Get-ChildItem (Join-Path $local 'TunnelDeck-Data') -Filter 'startup-error.txt' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName }
+                    Get-ChildItem (Join-Path $local 'TunnelDeck-Data') -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('startup-error.txt','native-shell-error.txt','layout-smoke-error.txt') } | ForEach-Object { Get-Content -LiteralPath $_.FullName }
                 }
             }
             Write-Host 'Shared-parent GUI, private storage reuse and legacy preservation verified'

@@ -63,6 +63,7 @@ fn open_https(input:&str)->Result<Value>{
  #[cfg(not(windows))]bail!("This release supports Windows only");
  #[allow(unreachable_code)]Ok(Value::Null)
 }
+fn setup_completed(root:&Path)->bool{let path=root.join("onboarding-v1");mcp_tunnel_deck::sessions::plain_file_for_ui(&path)&&fs::metadata(&path).is_ok_and(|m|m.len()==4)&&fs::read(&path).is_ok_and(|b|b.as_slice()==b"done")}
 fn open_storage(path:&Path)->Result<Value>{
  #[cfg(windows)]{
   use std::os::windows::ffi::OsStrExt;
@@ -268,7 +269,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
   let start=Instant::now();
   loop{if error.is_file(){bail!("Layout smoke {pass}: {}",fs::read_to_string(error)?);}if marker.is_file(){break;}if start.elapsed()>Duration::from_secs(22){bail!("Layout smoke {pass} did not complete");}tokio::time::sleep(Duration::from_millis(100)).await;}
  }
- anyhow::ensure!(d.onboarding_done.load(Ordering::Acquire),"Onboarding completion was not persisted");
+ anyhow::ensure!(d.onboarding_done.load(Ordering::Acquire)&&setup_completed(&d.root),"Onboarding completion was not persisted");
 
  for cycle in 0..3{
   click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
@@ -291,7 +292,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
 pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool,relocated:bool,legacy_data:bool)->Result<()>{
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
- let done_path=root.join("onboarding-v1");let onboarding_done=mcp_tunnel_deck::sessions::plain_file_for_ui(&done_path)&&fs::metadata(&done_path).is_ok_and(|m|m.len()==4)&&fs::read(&done_path).is_ok_and(|b|b.as_slice()==b"done");
+ let onboarding_done=setup_completed(&root);
  let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
@@ -317,3 +318,6 @@ fn icon_rgba()->Vec<u8>{let mut out=Vec::with_capacity(4096);for y in 0..32{for 
  #[test]fn negative_monitor_coordinates(){assert_eq!(clamp_axis(-1500,350,-1920,1920,12),-1500);assert_eq!(clamp_axis(-2500,350,-1920,1920,12),-1908);}
  #[test]fn mini_snapshot_does_not_expose_config(){let v=view(&Snapshot::default(),&Config::default(),false);assert!(v.get("config").is_none());assert!(v.get("records").is_none());}
 }
+
+#[cfg(test)]
+#[test]fn onboarding_requires_explicit_persistent_marker(){let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("onboarding-v1");assert!(!setup_completed(tmp.path()));fs::write(&path,b"bad").unwrap();assert!(!setup_completed(tmp.path()));mcp_tunnel_deck::config::atomic_write(&path,b"done").unwrap();assert!(setup_completed(tmp.path()));}

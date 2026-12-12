@@ -113,3 +113,5 @@ The supported distribution is Windows x64 Portable. Physical multi-monitor, live
 ### Guided setup and compact desktop
 
 On first launch, follow Getting started to select/add a local MCP, verify the protocol, optionally configure an authorized tunnel and manually confirm each web client. You may skip or reopen it from the sidebar. The dashboard adapts to a compact window; Settings → Window & startup includes a compact-size action. Settings, Sessions, Relay and Diagnostics use separate tabs. Storage paths are collapsed, with copy/open actions. The mini and tray use separate translucent Tauri surfaces.
+
+[Screen-by-screen UI/UX implementation and acceptance roadmap](docs/UX_REDESIGN_0.6.2.md).

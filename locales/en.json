@@ -518,5 +518,10 @@
   "cancelled": "Cancelled",
   "mini_runtime_ready": "Runtime connected (not a service-health result)",
   "sessions_empty_ui": "No saved sessions",
-  "sessions_empty_hint": "Create a session to record a checkpoint, configure a local runner or review a handoff."
+  "sessions_empty_hint": "Create a session to record a checkpoint, configure a local runner or review a handoff.",
+  "catalog_empty_ui": "No matching recommendations",
+  "image": "Image",
+  "registry": "Registry",
+  "remote": "Remote",
+  "unknown": "Unknown"
 }

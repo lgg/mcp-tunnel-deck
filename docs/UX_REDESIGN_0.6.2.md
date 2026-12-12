@@ -24,7 +24,7 @@ Use HomeRun's working Tauri architecture as the reference for a compact, polishe
 - [x] Native mini and tray: translucent separately built surfaces, compact four counts, drag, restore, exit, existing geometry and visibility guards.
 
 ## Verification
-- [x] Source-level review against v0.6.1 and HomeRun; JS syntax and locale key parity.
+- [x] Source-level review against v0.6.1 and HomeRun; JS syntax and locale key parity. In-memory DOM fixture constructed all 31 screen/subtab states with observed and managed profiles. BrowserOS was unavailable, so no external browser screenshot review is claimed.
 - [x] Add helper regressions for status grouping and localization, real packaged UI smoke at 660 × 520 (RU/dark) and 1000 × 680 (EN/light), 31 views each including all subtabs and onboarding, auxiliary fit/transparent body and persistent marker.
 - [ ] Final GitHub-hosted Windows gate: compile, existing Rust tests, helper assertions, actual WebView2 layout, native window cycles, shared-parent repeat starts, updater rollback, artifact digest and exact-tree publication.
 - [ ] Physical acceptance: real Windows 10/11 at varied DPI, desktop translucency, actual pointer drag, onboarding with real authorized MCP/provider, long strings and navigation. Record in #26. Automated DOM geometry does not establish visual taste or physical compositor behavior.
