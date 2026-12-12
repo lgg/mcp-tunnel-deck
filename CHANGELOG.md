@@ -5,7 +5,7 @@
 - Preserve newer drafts during autosave acknowledgement and avoid false external-change conflicts.
 - Fence locally reviewed Relay jobs to the saved configuration revision; discard stale provider and session results.
 - Cancel superseded endpoint inspections; validate LAN host bits using the selected interface prefix and deduplicate equivalent targets.
-- Bound disclosure state, avoid unsupported glass work and repeated visibility handlers, and reduce idle queue database churn.
+- Bound disclosure state, avoid unsupported glass work and repeated visibility handlers, reduce idle queue database churn, and avoid rebuilding unaffected profile health controls on unrelated probes.
 - Add regression coverage for these source findings; physical desktop and live connector acceptance remain separate (#26).
 
 ## v0.7.0 — Black Liquid Glass and guided setup recovery

@@ -112,3 +112,5 @@ assert.equal(vm.runInContext('saveCompletionError(false,true,"backend rejected",
 assert.notEqual(vm.runInContext('saveCompletionError(true,false,"",true)',env),"");
 assert.equal(vm.runInContext('(()=>{changeProviderDraft("ngrok","first");const epoch=providerEpoch.ngrok;changeProviderDraft("ngrok","second");return providerResultCurrent("ngrok",epoch)})()',env),false);
 assert.equal(vm.runInContext('(()=>{disclosureState.clear();for(let i=0;i<600;i++)rememberDisclosure(String(i),true);return disclosureState.size===512&&!disclosureState.has("0")&&disclosureState.has("599")})()',env),true);
+
+assert.equal(vm.runInContext('(()=>{S={records:[{endpoint:"http://127.0.0.1:9010/mcp",origin:"local",secret:"",status:"reachable"}],pending:[],remote:[]};const p={endpoint:"http://127.0.0.1:9010/mcp",origin:"local"};const old=JSON.stringify(profileHealthSignature(p));S.records.push({endpoint:"http://127.0.0.1:9020/mcp",origin:"local",secret:"",status:"reachable"});return old===JSON.stringify(profileHealthSignature(p))})()',env),true);

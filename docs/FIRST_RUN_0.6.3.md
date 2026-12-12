@@ -66,3 +66,5 @@ Local listener inventory now uses native Windows IP Helper instead of launching 
 
 ### v0.7.1 post-release audit (#44)
 Local Relay scheduling carries the exact reviewed saved revision. A configuration change requires a new review. Discovery cancels superseded inspections; LAN scan accepts only actual host addresses in the selected prefix (IPv4 /31 point-to-point and /32 are valid). Equivalent normalized URLs retain the first explicitly supplied port. Generic saved LAN profiles have no subnet mask, so private literal IP authorization remains explicit. Autosave acknowledgements preserve newer edits and do not misreport them as a failed write; stale provider and session responses are discarded. The stopped Relay queue is observed read-only at a bounded cadence; the current cached view can lag by one second. Physical GPU/desktop behavior still needs #26 acceptance.
+
+Health panels only rebuild for their own probe records and pending state, not for unrelated MCP health changes. Failed queue reads preserve the last known state and expose an error instead of pretending the queue is empty.

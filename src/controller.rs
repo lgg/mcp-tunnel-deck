@@ -530,7 +530,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
         if relay_snapshot_at.is_none_or(|at|at.elapsed()>=Duration::from_secs(1)){
             relay_snapshot_at=Some(Instant::now());
             let result=if let Some(r)=&relay{r.paused().and_then(|paused|r.jobs().map(|jobs|(paused,jobs)))}else if db_path.exists(){Queue::open_read_only(&db_path).and_then(|q|Ok((q.paused()?,q.list(100)?)))}else{Ok((false,vec![]))};
-            if let Ok(value)=result{relay_snapshot=value;}
+            match result{Ok(value)=>{relay_snapshot=value;if relay_error=="Unable to read Relay queue; retained last known state"{relay_error.clear();}},Err(_)=>{if relay_error.is_empty(){relay_error="Unable to read Relay queue; retained last known state".into();}}}
         }
         let(paused,jobs)=relay_snapshot.clone();
         let next_snapshot=Snapshot{entries,mcp_records:checks.records.clone(),mcp_pending:checks.pending(),remote_records:remote_records.clone(),remote_pending:remote_pending.clone(),web_confirmations:web.clone(),web_confirmation_error:web_error.clone(),gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,scan_done,scan_total,scan_cancelled,inspector:inspector.clone(),inspector_status,inspector_endpoint:inspector_endpoint.clone(),events:events.recent(),doctor_busy:doctor_task.is_some(),doctor_profile:doctor_profile.clone(),doctor_result:doctor_result.clone(),doctor_ok,doctor_revision,startup_pending,config_revision,apply_id:apply_id.clone(),apply_error:apply_error.clone(),saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),docker_probe:docker_probe.clone(),docker_probe_busy,docker_probe_error:docker_probe_error.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone(),runner_active:runner_active.clone(),runner_message:runner_message.clone(),runner_pause_requested:runner_active.is_some()&&runner_control.paused()};if let Ok(mut snapshot)=shared.lock(){*snapshot=next_snapshot;}
@@ -677,4 +677,8 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
   assert_eq!(std::fs::read_to_string(&ready_two).unwrap(),two_worker,"unrelated worker must not be relaunched");
   c.tx.send(Action::StopAll).unwrap();drop(c);
  }
+}
+
+#[cfg(test)]mod relay_review_revision_tests{use super::*;
+ #[test]fn stale_schedule_revision_rejected_before_runtime_lookup(){let temp=tempfile::tempdir().unwrap();let mut cfg=Config::default();cfg.profiles.clear();let c=Controller::launch(cfg,temp.path().join("data"),false).unwrap();let(tx,rx)=tokio::sync::oneshot::channel();c.tx.send(Action::RelaySchedule("probe".into(),"".into(),"review".into(),5,1,tx)).unwrap();let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();let result=rt.block_on(async{tokio::time::timeout(Duration::from_secs(5),rx).await.unwrap().unwrap()});assert_eq!(result.unwrap_err(),"Configuration changed; review the scheduled task again");}
 }
