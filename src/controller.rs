@@ -159,7 +159,7 @@ fn save_config(previous:&Config,next:&Config,root:&Path)->anyhow::Result<()>{
     let changed=previous.start_with_windows!=next.start_with_windows;
     let exe=std::env::current_exe()?;
     if changed{platform::set_startup(next.start_with_windows,&exe)?;}
-    if let Err(e)=next.save(&root.join("config.json")){if changed{let _=platform::set_startup(previous.start_with_windows,&exe);}return Err(e);}
+    if let Err(e)=crate::hybrid_history::record(previous,next,root).and_then(|_|next.save(&root.join("config.json"))){if changed{let _=platform::set_startup(previous.start_with_windows,&exe);}return Err(e);}
     Ok(())
 }
 async fn inspect_profile(profile:&crate::config::Profile,root:&std::path::Path,metadata:bool)->(discovery::ProbeStatus,Option<discovery::ServerInfo>){

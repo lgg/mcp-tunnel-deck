@@ -32,3 +32,5 @@ pub mod tunnel_provider;
 pub mod update_resume;
 
 pub(crate) mod owned_process;
+
+pub mod hybrid_history;

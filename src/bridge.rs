@@ -50,7 +50,10 @@ impl Settings{
   anyhow::ensure!(self.tool_digests.is_empty()||self.owner_profile.is_some()&&self.tool_digests.keys().cloned().collect::<BTreeSet<_>>()==self.allowed_tools&&self.tool_digests.values().all(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid reviewed tool schema digest set");
   self.ip.validate()
  }
- pub fn load(path:&Path)->Result<Self>{if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
+ // Reading an immutable prior review is deliberately separate from authorizing
+ // execution: repair must work even when its executable or cwd disappeared.
+ pub(crate) fn read_review(path:&Path)->Result<Self>{if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}Ok(serde_json::from_slice(&std::fs::read(path)?)?)}
+ pub fn load(path:&Path)->Result<Self>{let s=Self::read_review(path)?;s.validate()?;Ok(s)}
 }
 #[derive(Clone)]
 struct Bridge{config_path:Option<PathBuf>,peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,marker:PathBuf,ip:IpPolicy}

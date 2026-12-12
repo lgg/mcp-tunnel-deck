@@ -80,7 +80,7 @@ impl Draft{
   let file=Path::new(&p.args[1]);let expected_dir=root.join("bridge-config").canonicalize()?;let actual=file.canonicalize()?;
   anyhow::ensure!(actual.parent()==Some(expected_dir.as_path())&&crate::sessions::plain_file(file),"Invalid managed source settings location");
   let hash=crate::updates::digest_file(file)?;anyhow::ensure!(file.file_name().and_then(|v|v.to_str())==Some(format!("{hash}.json").as_str()),"Managed source settings changed");
-  let settings=Settings::load(file)?;anyhow::ensure!(settings.owner_profile.as_deref()==Some(p.id.as_str())&&settings.token_secret_ref==p.probe_auth_secret&&p.endpoint==format!("http://127.0.0.1:{}/mcp",settings.port),"Managed source settings do not match profile");
+  let settings=Settings::read_review(file)?;anyhow::ensure!(settings.owner_profile.as_deref()==Some(p.id.as_str())&&settings.token_secret_ref==p.probe_auth_secret&&p.endpoint==format!("http://127.0.0.1:{}/mcp",settings.port),"Managed source settings do not match profile");
   let source=if let Some(net)=settings.network{SourceKind::Sse{endpoint:net.endpoint,origin:net.origin,authorized:net.authorized,secret_ref:net.secret_ref}}else if let Some(binding)=settings.docker{SourceKind::Docker{profile:binding.profile}}else{SourceKind::Native{executable:settings.executable,cwd:settings.cwd,args:settings.args,env:settings.env,secret_env:settings.secret_env}};
   Ok(Self{id:p.id.clone(),name:p.name.clone(),port:settings.port,source,auto_start:p.auto_start})
  }

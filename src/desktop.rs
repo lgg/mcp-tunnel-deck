@@ -241,6 +241,18 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    val(profile)
   }.await;return result.map_err(|e|e.to_string());
  }
+ if matches!(op.as_str(),"hybrid_history"|"hybrid_restore")&&label==MAIN{
+  let result:Result<Value>=async{
+   let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s),"Configuration save pending");
+   let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision,"Configuration changed; reload history");
+   let cfg=d.config(&s);let id:String=field(&payload,"id")?;let current=cfg.profiles.iter().find(|p|p.id==id).context("Profile no longer exists")?;
+   let rows=mcp_tunnel_deck::hybrid_history::list(&d.root,current)?;
+   if op=="hybrid_history"{return val(rows.iter().map(|row|json!({"digest":row.digest,"at":row.at,"name":row.profile.name,"endpoint":row.profile.endpoint,"router":row.profile.router.is_some()})).collect::<Vec<_>>());}
+   let digest:String=field(&payload,"digest")?;let old=rows.into_iter().find(|row|row.digest==digest).context("History entry no longer available")?.profile;
+   if let Some(plan)=old.router{ return Ok(json!({"router":plan,"id":id,"auto_start":old.auto_start})); }
+   val(mcp_tunnel_deck::source_setup::Draft::from_profile(&old,&d.root)?)
+  }.await;return result.map_err(|e|e.to_string());
+ }
  if op=="router_install"&&label==MAIN{
   let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm installation of the pinned router");anyhow::ensure!(!d.router_installing.swap(true,Ordering::AcqRel),"Router installation is already running");
    struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}
@@ -256,10 +268,13 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    let old=cfg.profiles.iter().find(|p|p.id==id);anyhow::ensure!(old.is_none_or(|p|p.router.is_some()),"Router profile ID is occupied");
    let binary:BinaryReceipt=field(&payload,"binary")?;let check=binary.clone();let root=d.root.clone();tauri::async_runtime::spawn_blocking(move||check.verify_registered(&root)).await??;
    let port=field::<u16>(&payload,"port")?;let selections:Vec<Selection>=field(&payload,"sources")?;
+   if let Some(old)=old{if old.router.as_ref().is_some_and(|r|r.port!=port){anyhow::ensure!(!cfg.profiles.iter().any(|p|p.depends_on.contains(&id)),"Detach linked tunnels before changing the router listener port");}}
+   let auto_start=payload.get("auto_start").and_then(Value::as_bool).unwrap_or_else(||old.is_some_and(|p|p.auto_start));
    let reference=old.and_then(|p|p.router.as_ref()).map(|r|r.ingress_secret.clone()).unwrap_or_else(||format!("{id}-ingress"));
    let plan=Plan::build(&cfg,&id,binary,port,reference,selections)?;
-   let review=plan.review_digest(&id,revision)?;let mut profile=plan.clone().profile(id.clone(),old.map(|p|p.name.clone()).unwrap_or_else(||"MCP Router".into()))?;
-   if let Some(old)=old{profile.auto_start=old.auto_start;profile.restart=old.restart;}
+   let mut profile=plan.clone().profile(id.clone(),old.map(|p|p.name.clone()).unwrap_or_else(||"MCP Router".into()))?;
+   profile.auto_start=auto_start;if let Some(old)=old{profile.restart=old.restart;}
+   use sha2::{Digest,Sha256};let review=format!("{:x}",Sha256::digest(serde_json::to_vec(&(revision,&profile))?));
    let mut next=cfg.clone();next.profiles.retain(|p|p.id!=id);next.profiles.push(profile.clone());next.validate()?;
    if op=="router_preview"{
     let inventory=d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?;
