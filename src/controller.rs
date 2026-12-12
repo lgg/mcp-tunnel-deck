@@ -320,7 +320,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         startup_pending=false;
                         if config.mcp_checks.on_startup{enqueue_profiles(&mut checks,&config,None,false);}
                         if resume_cancelled{message="Update verified; automatic startup cancelled by user".into();continue;}
-                        message="Update verified; requested profiles will start through the IP gate".into();
+                        message=if ids.is_some(){"Update verified; requested profiles will start through the IP gate".into()}else{String::new()};
                         let defaults=ids.is_none();let ids=ids.unwrap_or_else(||config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect());
                         for id in ids{request_with_dependencies(&id,&mut all);}
                         if defaults{relay_desired=config.relay_enabled;}

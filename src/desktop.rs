@@ -29,7 +29,7 @@ fn entry_state(state:mcp_tunnel_deck::supervisor::State)->&'static str{use mcp_t
 fn view(s:&Snapshot,c:&Config,full:bool)->Value{
  let rows:Vec<_>=s.entries.iter().map(|e|{
   let health=if e.provider.is_some(){e.tunnel_ready}else{e.reachable};
-  let mut v=json!({"id":e.id,"name":e.name,"state":entry_state(e.state),"desired":e.desired,"healthy":health,"provider":e.provider.map(|p|p.label()),"mcp":e.mcp_status.map(|p|p.key())});
+  let mut v=json!({"id":e.id,"name":e.name,"state":entry_state(e.state),"desired":e.desired,"mode":e.mode,"healthy":health,"provider":e.provider.map(|p|p.label()),"mcp":e.mcp_status.map(|p|p.key())});
   let marks:Vec<_>=Consumer::ALL.iter().map(|v|{let mark=s.web_confirmations.as_ref().and_then(|store|store.get(&e.id,*v));json!({"consumer":v,"label":v.label(),"docs":v.docs(),"guidance":v.guidance(),"checked":mark.is_some(),"at":mark.map(|m|m.confirmed_at),"stale":mark.and_then(|m|m.stale).map(|r|r.key())})}).collect();v["confirmations"]=json!(marks);
   if full{v["pid"]=json!(e.pid);v["endpoint"]=json!(e.endpoint);v["detail"]=json!(e.detail);v["failures"]=json!(e.failures);}
   v
@@ -61,6 +61,19 @@ fn open_https(input:&str)->Result<Value>{
   if r as isize<=32{bail!("Could not open browser");}
  }
  #[cfg(not(windows))]bail!("This release supports Windows only");
+ #[allow(unreachable_code)]Ok(Value::Null)
+}
+fn open_storage(path:&Path)->Result<Value>{
+ #[cfg(windows)]{
+  use std::os::windows::ffi::OsStrExt;
+  use windows_sys::Win32::UI::{Shell::ShellExecuteW,WindowsAndMessaging::SW_SHOWNORMAL};
+  let verb:Vec<u16>="open".encode_utf16().chain(Some(0)).collect();
+  let dir:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
+  anyhow::ensure!(mcp_tunnel_deck::sessions::plain_directory(path),"Storage directory is not available");
+  let r=unsafe{ShellExecuteW(std::ptr::null_mut(),verb.as_ptr(),dir.as_ptr(),std::ptr::null(),std::ptr::null(),SW_SHOWNORMAL)};
+  anyhow::ensure!(r as isize>32,"Could not open storage folder");
+ }
+ #[cfg(not(windows))]bail!("Windows Explorer is unavailable");
  #[allow(unreachable_code)]Ok(Value::Null)
 }
 fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
@@ -112,6 +125,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "app_check"=>d.send(Action::CheckApp),"app_stage"=>{if d.relocated{bail!("Manual update required for relocated storage");}d.send(Action::StageApp)},"app_apply"=>{if d.relocated{bail!("Manual update required for relocated storage");}if d.drafts.load(Ordering::Acquire){bail!("Save or discard drafts before updating");}if !field::<bool>(&p,"confirmed")?{bail!("Confirm update");}d.send(Action::ApplyStaged)},
  "update_discard"=>{if d.relocated{bail!("Manual update recovery required for relocated storage");}d.send(Action::DiscardUpdateIntent)},"export_diagnostics"=>d.send(Action::ExportDiagnostics),"doctor"=>d.send(Action::Doctor(id()?)),
  "open_https"=>open_https(&field::<String>(&p,"url")?),
+ "open_storage"=>open_storage(&d.root),
  _=>bail!("Unknown operation")
  }
 }
@@ -201,7 +215,7 @@ fn window(app:&tauri::App,label:&str,cache:&Path,main:bool,w:f64,h:f64)->Result<
   .data_directory(cache.to_path_buf()).devtools(false).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_navigation(|url|{
     matches!(url.scheme(),"http"|"https")&&url.host_str()==Some("tauri.localhost")||url.scheme()=="tauri"&&url.host_str()==Some("localhost")
   }).on_page_load(|w,payload|{if matches!(payload.event(),tauri::webview::PageLoadEvent::Started){let mask=match w.label(){MAIN=>1,MINI=>2,_=>4};w.state::<Shared>().ready.fetch_and(!mask,Ordering::AcqRel);}});
- let builder=if main{builder.min_inner_size(640.,460.)}else{builder};
+ let builder=if main{builder.min_inner_size(640.,460.)}else{builder.transparent(true).shadow(false)};
  Ok(builder.build()?)
 }
 fn monitor(app:AppHandle,d:Shared){
@@ -259,11 +273,11 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
  let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
-  let main=window(app,MAIN,&cache,true,1120.,760.)?;
+  let main=window(app,MAIN,&cache,true,1000.,680.)?;
   if let Ok(bytes)=fs::read(setup.root.join("window.json")){if bytes.len()<1024{if let Ok(b)=serde_json::from_slice::<[f64;4]>(&bytes){if b.iter().all(|v|v.is_finite())&&(640.0..5000.0).contains(&b[2])&&(460.0..5000.0).contains(&b[3]){let _=main.set_size(tauri::LogicalSize::new(b[2],b[3]));let _=main.set_position(tauri::LogicalPosition::new(b[0],b[1]));let _=keep_on_screen(&main,None);}}}}
   install_events(&main,&setup);
-  let mini=window(app,MINI,&cache,false,350.,124.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
-  let panel=window(app,PANEL,&cache,false,350.,390.)?;install_events(&panel,&setup);
+  let mini=window(app,MINI,&cache,false,320.,126.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
+  let panel=window(app,PANEL,&cache,false,340.,390.)?;install_events(&panel,&setup);
   let icon=tauri::image::Image::new_owned(icon_rgba(),32,32);
   match TrayIconBuilder::with_id("tunneldeck").icon(icon).tooltip("TunnelDeck").on_tray_icon_event(|tray,event|{
    if let TrayIconEvent::Click{button:MouseButton::Left|MouseButton::Right,button_state:MouseButtonState::Up,rect,..}=event{
