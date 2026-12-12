@@ -3,7 +3,7 @@
 // No cloud account, Docker daemon or hardware is touched by these fixtures.
 #[path="fixtures/mcp_rpc.rs"]mod mcp_rpc;
 use std::{collections::{BTreeMap,BTreeSet},path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering}},time::Duration};
-use axum::{Router,Json,http::{HeaderMap,StatusCode},response::{IntoResponse,Response},routing::post};
+use axum::{Router,Json,extract::Path,http::{HeaderMap,StatusCode},response::{IntoResponse,Response},routing::post};
 use mcp_tunnel_deck::{bridge,config::{Config,Profile},discovery,router::{self,Plan,Selection},updates,vault::{DpapiVault,SecretProvider}};
 use rmcp::{ServiceExt,RoleClient,model::{ClientInfo,CallToolRequestParam,CallToolResult},transport::{StreamableHttpClientTransport,streamable_http_client::StreamableHttpClientTransportConfig},service::RunningService};
 use serde_json::{json,Value};
@@ -54,7 +54,7 @@ async fn pinned_proxy_routes_real_stdio_and_http_with_exact_permissions(){
   Profile{id:"http-c".into(),name:"Offline at launch".into(),endpoint:http_c.clone(),probe_auth_secret:"fixture-http".into(),..Default::default()},
   Profile{id:"native-fixture".into(),name:"Native fixture".into(),endpoint:bridge_url.clone(),probe_auth_secret:"fixture-bridge".into(),..Default::default()},
  ];
- let plan=Plan::build(&config,"router-fixture",binary,port(),"fixture-ingress".into(),vec![selection("native-fixture","native"),selection("http-a","docker"),selection("http-b","remote"),selection("http-c","offline")]).unwrap();
+ let plan=Plan::build(&config,"router-fixture",binary.clone(),port(),"fixture-ingress".into(),vec![selection("native-fixture","native"),selection("http-a","docker"),selection("http-b","remote"),selection("http-c","offline")]).unwrap();
  let url=plan.endpoint();let profile=plan.profile("router-fixture".into(),"Router fixture".into()).unwrap();config.profiles.push(profile.clone());config.save(&path.join("config.json")).unwrap();
  let settings=bridge::Settings{executable:PathBuf::from(env!("CARGO_BIN_EXE_tunneldeck-fixture")),args:vec!["mcp-stdio".into(),"native".into()],cwd:path.to_owned(),port:bridge_port,env:BTreeMap::new(),allowed_tools:BTreeSet::from(["echo".into()]),token_secret_ref:"fixture-bridge".into(),allow_unauthenticated_local:false,ip:Default::default(),managed_config:true,secret_env:BTreeMap::new(),owner_profile:None,executable_sha256:None,network:None,docker:None,tool_digests:BTreeMap::new()};
  let secrets=path.join("secrets");let bridge_task=Task(tokio::spawn(async move{bridge::run(settings,&secrets).await.unwrap()}));
@@ -81,4 +81,50 @@ async fn pinned_proxy_routes_real_stdio_and_http_with_exact_permissions(){
  second.cancel().await.unwrap();client.cancel().await.unwrap();
  router_task.stop().await;assert_echo(call(&direct,"echo","after-router-stop").await.unwrap(),"native:after-router-stop");direct.cancel().await.unwrap();
  assert!(!a.0.is_finished());assert!(!bridge_task.0.is_finished());a.stop().await;b.stop().await;c.stop().await;bridge_task.stop().await;
+ thirty_source_runtime(path,&vault,binary).await;
+}
+async fn thirty_source_runtime(path:&std::path::Path,vault:&DpapiVault,binary:router::BinaryReceipt){
+ let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();
+ let routes=Router::new().route("/source/{index}",post(|Path(index):Path<usize>,headers:HeaderMap,Json(request):Json<Value>|async move{
+  if headers.get("authorization").and_then(|v|v.to_str().ok())!=Some(concat!("Bearer ","fixture-upstream-token-123456789012345678901234567890")){return StatusCode::UNAUTHORIZED.into_response();}
+  let label=format!("source-{index:02}");let Some(id)=request.get("id").cloned()else{return StatusCode::ACCEPTED.into_response();};
+  let result=match request.get("method").and_then(Value::as_str){
+   Some("tools/list")=>{
+    let offset=if request.pointer("/params/cursor").and_then(Value::as_str)==Some("second"){15}else{0};
+    let tools=(offset..offset+15).map(|i|json!({"name":format!("tool_{i:02}"),"description":"Read-only synthetic fixture","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})).collect::<Vec<_>>();
+    if offset==0{json!({"tools":tools,"nextCursor":"second"})}else{json!({"tools":tools})}
+   }
+   Some("tools/call")=>{
+    let name=request.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+    if !(0..30).any(|i|name==format!("tool_{i:02}")){return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Unknown fixture tool"}})).into_response();}
+    let arg=request.pointer("/params/arguments/text").and_then(Value::as_str).unwrap_or("");
+    json!({"content":[{"type":"text","text":format!("{label}:{arg}")}],"isError":false})
+   }
+   _=>return match mcp_rpc::reply(&label,&request){Some(value)=>Json(value).into_response(),None=>StatusCode::ACCEPTED.into_response()}
+  };
+  Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+ }));
+ let server=Task(tokio::spawn(async move{axum::serve(listener,routes).await.unwrap()}));
+ let mut config=Config::default();config.profiles=(0..30).map(|i|Profile{id:format!("source-{i:02}"),name:format!("Synthetic {i}"),endpoint:format!("http://{addr}/source/{i}"),probe_auth_secret:"fixture-http".into(),..Default::default()}).collect();
+ let selections=(0..30).map(|i|Selection{profile_id:format!("source-{i:02}"),namespace:format!("s{i:02}"),tools:(0..30).map(|j|format!("tool_{j:02}")).collect(),allow_write:false}).collect();
+ let plan=Plan::build(&config,"router-load-fixture",binary,port(),"fixture-ingress".into(),selections).unwrap();let endpoint=plan.endpoint();let profile=plan.profile("router-load-fixture".into(),"Load fixture".into()).unwrap();
+ config.profiles.push(profile.clone());config.save(&path.join("config.json")).unwrap();
+ let prepared=router::prepare(&profile,path,vault).await.unwrap();let plan_path=PathBuf::from(&prepared.args[1]);let owned_root=path.to_owned();
+ let start=std::time::Instant::now();let task=Task(tokio::spawn(async move{router::run(&plan_path,&owned_root).await.unwrap()}));
+ let client=wait_connect(&endpoint,AUTH).await;
+ let expected=(0..30).flat_map(|i|(0..30).map(move|j|format!("s{i:02}__tool_{j:02}"))).collect::<BTreeSet<_>>();
+ let mut found=BTreeSet::new();let mut cursor=None;let mut cursors=BTreeSet::new();
+ for _ in 0..10{
+  let page=tokio::time::timeout(Duration::from_secs(30),client.list_tools(cursor.take().map(|cursor|rmcp::model::PaginatedRequestParam{cursor:Some(cursor)}))).await.unwrap().unwrap();
+  for t in page.tools{assert!(found.insert(t.name.to_string()),"Duplicate advertised tool");}
+  match page.next_cursor{None=>break,Some(next)=>{assert!(cursors.insert(next.clone()),"Repeated pagination cursor");cursor=Some(next);}}
+ }
+ assert_eq!(found,expected);
+ // Sample all sources with bounded parallelism below the ingress concurrency ceiling.
+ for offset in (0..30).step_by(4){
+  let requests=(offset..(offset+4).min(30)).map(|i|{let client=&client;async move{let result=call(client,&format!("s{i:02}__tool_29"),"load").await.unwrap();assert_echo(result,&format!("source-{i:02}:load"));}});
+  futures_util::future::join_all(requests).await;
+ }
+ eprintln!("30-source/900-tool runtime fixture completed in {:?}",start.elapsed());
+ client.cancel().await.unwrap();task.stop().await;server.stop().await;
 }
