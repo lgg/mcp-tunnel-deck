@@ -41,7 +41,10 @@ fn fingerprint(config:&Config,p:&Profile)->String{
     if let Ok(url)=p.endpoint_url(){profile.endpoint=url.to_string();}
     profile.name.clear();profile.auto_start=false;profile.restart=false;profile.hide_console=false;
     let client=if profile.tunnel.as_ref().is_some_and(|t|t.provider.is_default()){Some(&config.tunnel_client)}else{None};
-    let serialized=serde_json::to_vec(&(profile,client)).expect("serializable profile");
+    // A shared router schema change invalidates the linked tunnel's manual
+    // confirmation even when the tunnel's own endpoint and provider stay fixed.
+    let router_plans=config.profiles.iter().filter(|r|profile.depends_on.contains(&r.id)).filter_map(|r|r.router.as_ref()).collect::<Vec<_>>();
+    let serialized=if router_plans.is_empty(){serde_json::to_vec(&(profile,client))}else{serde_json::to_vec(&(profile,client,router_plans))}.expect("serializable profile");
     format!("{:x}",Sha256::digest(serialized))
 }
 impl Store{
@@ -93,13 +96,13 @@ pub fn runtime_affected(config:&Config,id:&str)->BTreeSet<String>{
             affected.extend(config.profiles.iter().filter(|v|v.origin==p.origin&&v.endpoint_url().ok().as_ref()==Some(&endpoint)).map(|v|v.id.clone()));
         }
     }
-    for key in config.start_order().unwrap_or_default(){
-        if config.profiles.iter().find(|p|p.id==key).is_some_and(|p|p.depends_on.iter().any(|d|affected.contains(d))){affected.insert(key);}
-    }
-    affected
+    expand_affected(config,affected)
+}
+fn expand_affected(config:&Config,mut affected:BTreeSet<String>)->BTreeSet<String>{
+    loop{let count=affected.len();for p in &config.profiles{if p.depends_on.iter().any(|d|affected.contains(d))||p.router.as_ref().is_some_and(|r|r.sources.iter().any(|s|affected.contains(&s.selection.profile_id))){affected.insert(p.id.clone());}}if affected.len()==count{return affected;}}
 }
 pub fn secret_affected(config:&Config,secret:&str)->BTreeSet<String>{
-    config.profiles.iter().filter(|p|p.probe_auth_secret.eq_ignore_ascii_case(secret)||p.secret_env.values().any(|id|id.eq_ignore_ascii_case(secret))||p.tunnel.as_ref().is_some_and(|t|[t.provider_secret.as_str(),t.tunnel_id_secret.as_str(),t.api_key_secret.as_str(),t.lan_forward_secret.as_str(),t.remote_probe_secret.as_str()].iter().any(|id|id.eq_ignore_ascii_case(secret)))).map(|p|p.id.clone()).collect()
+    expand_affected(config,config.profiles.iter().filter(|p|p.probe_auth_secret.eq_ignore_ascii_case(secret)||p.secret_env.values().any(|id|id.eq_ignore_ascii_case(secret))||p.tunnel.as_ref().is_some_and(|t|[t.provider_secret.as_str(),t.tunnel_id_secret.as_str(),t.api_key_secret.as_str(),t.lan_forward_secret.as_str(),t.remote_probe_secret.as_str()].iter().any(|id|id.eq_ignore_ascii_case(secret)))).map(|p|p.id.clone()).collect())
 }
 #[cfg(test)]
 mod tests{

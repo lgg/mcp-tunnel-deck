@@ -119,9 +119,9 @@ async fn open_client(settings:&Settings,vault:Option<&dyn SecretProvider>)->Resu
   let token=token.as_ref().map(|t|std::str::from_utf8(t)).transpose()?;
   return tokio::time::timeout(Duration::from_secs(15),crate::discovery::open_legacy_sse(u,http,token)).await?;
  }
- if let Some(binding)=&settings.docker{binding.verify(&settings.executable).await?;}
  let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
  configure_child(&mut cmd,settings,vault)?;
+ if let Some(binding)=&settings.docker{binding.verify(&settings.executable).await?;}
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}

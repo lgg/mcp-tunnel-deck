@@ -99,8 +99,8 @@ impl Plan{
   Ok(())
  }
  pub fn review_digest(&self,id:&str,revision:u64)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(&(id,revision,self))?)))}
- pub fn render(&self)->Result<String>{self.render_routes(None)}
- fn render_routes(&self,routes:Option<&BTreeMap<String,String>>)->Result<String>{
+ pub fn render(&self)->Result<String>{self.render_routes(None,self.port)}
+ fn render_routes(&self,routes:Option<&BTreeMap<String,String>>,listen_port:u16)->Result<String>{
   self.validate()?;
   // TOML values are serialized, not interpolated into a command or shell.
   // Stable namespace ordering also makes the generated file content-addressed.
@@ -111,7 +111,7 @@ impl Plan{
    approved.extend(sel.tools.iter().map(|name|format!("{}{}{}",sel.namespace,SEPARATOR,name)));
    backends.push(Backend{name:&sel.namespace,transport:"http",url:routes.and_then(|m|m.get(&sel.namespace)).map(String::as_str).unwrap_or(&s.endpoint),bearer_token:Some(placeholder(&env_key(&sel.namespace))),expose_tools:&sel.tools,hide_resources:["*"],hide_prompts:["*"],read_only_only:!sel.allow_write,hide_destructive:!sel.allow_write,timeout:Timeout{seconds:30},concurrency:Concurrency{max_concurrent:4},forward_auth:false});
   }
-  let document=Document{proxy:Proxy{name:"TunnelDeck Router",separator:SEPARATOR,tool_exposure:"direct",tool_discovery:false,hot_reload:false,listen:Listen{host:"127.0.0.1",port:self.port},shutdown_timeout_seconds:5},backends,auth:Auth{kind:"bearer",scoped_tokens:[ScopedToken{token:placeholder(INGRESS_ENV),allow_tools:approved}]},security:Security{max_argument_size:1048576},observability:Observability{audit:false,log_level:"warn"}};
+  let document=Document{proxy:Proxy{name:"TunnelDeck Router",separator:SEPARATOR,tool_exposure:"direct",tool_discovery:false,hot_reload:false,listen:Listen{host:"127.0.0.1",port:listen_port},shutdown_timeout_seconds:5},backends,auth:Auth{kind:"bearer",scoped_tokens:[ScopedToken{token:placeholder(INGRESS_ENV),allow_tools:approved}]},security:Security{max_argument_size:1048576},observability:Observability{audit:false,log_level:"warn"}};
   Ok(toml::to_string_pretty(&document)?)
  }
 }
@@ -155,6 +155,13 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
  let plan:Plan=serde_json::from_slice(&bytes)?;let config=Config::load(&root.join("config.json"))?;
  anyhow::ensure!(config.profiles.iter().any(|p|p.router.as_ref()==Some(&plan)),"Router plan is not part of the current saved configuration");plan.binary.verify_registered(root)?;
  let vault=crate::vault::DpapiVault::new(root.join("secrets"));let ingress=read_token(&vault,&plan.ingress_secret)?;
+ anyhow::ensure!(config.ip.check(&crate::gate::HttpsIpProvider::new(config.ip.lookup_url.clone())).await.permits_start(),"IP guard blocks router startup");
+ // Expose only the exact MCP route. Upstream admin/health paths and the
+ // internal token are inaccessible through the user's tunnel endpoint.
+ let private=std::net::TcpListener::bind(("127.0.0.1",0))?;let internal_port=private.local_addr()?.port();
+ let internal=zeroize::Zeroizing::new(crate::lan_forwarder::new_capability());
+ let ingress_guard=crate::lan_forwarder::Forwarder::start_router_ingress(reqwest::Url::parse(&format!("http://127.0.0.1:{internal_port}/"))?,plan.port,ingress.as_str(),internal.as_str()).await?;
+ ingress_guard.set_enabled(true);drop(private);
  let mut guards=Vec::new();let mut routes=BTreeMap::new();let mut caps=BTreeMap::new();
  for source in &plan.sources{
   let target=endpoint(&source.endpoint,plan.port,source.origin,source.authorized)?;
@@ -164,11 +171,11 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
   let guard=crate::lan_forwarder::Forwarder::start_router(target,http,token.as_str(),upstream.as_ref().map(|v|v.as_str())).await?;guard.set_enabled(true);
   routes.insert(source.selection.namespace.clone(),guard.url().to_owned());caps.insert(env_key(&source.selection.namespace),token);guards.push(guard);
  }
- let scratch=tempfile::tempdir_in(root)?;let file=scratch.path().join("proxy.toml");crate::config::atomic_write(&file,plan.render_routes(Some(&routes))?.as_bytes())?;
- let mut cmd=command(&plan,&file);cmd.env(INGRESS_ENV,ingress.as_str()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+ let scratch=tempfile::tempdir_in(root)?;let file=scratch.path().join("proxy.toml");crate::config::atomic_write(&file,plan.render_routes(Some(&routes),internal_port)?.as_bytes())?;
+ let mut cmd=command(&plan,&file);cmd.env(INGRESS_ENV,internal.as_str()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
  for(key,token)in &caps{cmd.env(key,token.as_str());}
  let mut wrapped=crate::owned_process::command(cmd,true);let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Unable to launch pinned MCP router")?;
- let status=child.wait_root().await?;for guard in guards{guard.close().await;}anyhow::ensure!(status.success(),"Pinned MCP router exited: {status}");Ok(())
+ let status=child.wait_root().await?;ingress_guard.close().await;for guard in guards{guard.close().await;}anyhow::ensure!(status.success(),"Pinned MCP router exited: {status}");Ok(())
 }
 #[cfg(test)]mod tests{
  use super::*;
