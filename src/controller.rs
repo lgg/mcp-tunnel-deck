@@ -1,6 +1,6 @@
 //! UI-independent runtime; network, discovery and downloads never block the UI thread.
 use crate::{config::{Config,LaunchMode},discovery,gate::{Gate,HttpsIpProvider,ObservedAt,Authorization},supervisor::{State,Supervisor},vault::{DpapiVault,SecretProvider},relay::{Job,Queue},relay_service::RelayRuntime,tunnel,updates,platform,event_log::{Event,EventLog}};
-use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::{Arc,Mutex},time::{Duration,Instant}};
+use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 use tokio::sync::mpsc;
 use crate::mcp_health::{self,Key as ProbeKey,Record as ProbeRecord};
 use crate::web_confirmation::{self,Consumer,StaleReason,Store as WebStore};
@@ -39,13 +39,14 @@ enum ResultEvent{
     ClientCheck(anyhow::Result<updates::Release>),Version(anyhow::Result<String>),
     ClientInstall(anyhow::Result<String>),AppCheck(anyhow::Result<updates::Release>),AppStage(anyhow::Result<(String,PathBuf,String)>),
 }
-pub struct Controller{pub tx:mpsc::UnboundedSender<Action>,pub snapshot:Arc<Mutex<Snapshot>>,thread:Option<std::thread::JoinHandle<()>>}
+pub struct Controller{pub tx:mpsc::UnboundedSender<Action>,pub snapshot:Arc<Mutex<Snapshot>>,pub stopped:Arc<AtomicBool>,thread:Option<std::thread::JoinHandle<()>>}
 impl Controller{
     pub fn launch(config:Config,root:PathBuf,defer_start:bool)->anyhow::Result<Self>{
         let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let(tx,rx)=mpsc::unbounded_channel();let snapshot=Arc::new(Mutex::new(Snapshot{startup_pending:defer_start,..Snapshot::default()}));let target=snapshot.clone();
-        let thread=std::thread::Builder::new().name("tunneldeck-runtime".into()).spawn(move||runtime.block_on(run(config,root,rx,target,defer_start)))?;
-        Ok(Self{tx,snapshot,thread:Some(thread)})
+        let stopped=Arc::new(AtomicBool::new(false));let done=stopped.clone();
+        let thread=std::thread::Builder::new().name("tunneldeck-runtime".into()).spawn(move||{runtime.block_on(run(config,root,rx,target,defer_start));runtime.shutdown_timeout(Duration::from_secs(2));done.store(true,Ordering::Release);})?;
+        Ok(Self{tx,snapshot,stopped,thread:Some(thread)})
     }
 }
 impl Drop for Controller{fn drop(&mut self){let _=self.tx.send(Action::Shutdown);if let Some(t)=self.thread.take(){let _=t.join();}}}
@@ -424,7 +425,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
         for e in &entries{let state=(e.state,e.pid,e.reachable,e.mcp_status,e.tunnel_ready);if previous_states.get(&e.id)!=Some(&state){if previous_states.get(&e.id).is_some_and(|old:&(State,Option<u32>,Option<bool>,Option<discovery::ProbeStatus>,Option<bool>)|old.1!=e.pid||(old.4==Some(true)&&e.tunnel_ready!=Some(true))||(old.3==Some(discovery::ProbeStatus::Reachable)&&e.mcp_status.is_some_and(|status|status!=discovery::ProbeStatus::Reachable))||(old.2==Some(true)&&e.reachable==Some(false))){let affected=web_confirmation::runtime_affected(&config,&e.id);web_runtime_changed|=web.as_mut().is_some_and(|s|s.mark(Some(&affected),StaleReason::RuntimeChanged));}if config.mcp_checks.on_start&&previous_states.get(&e.id).is_some_and(|old|old.1!=e.pid)&&(e.pid.is_some()||e.desired){enqueue_profiles(&mut checks,&config,Some(&related(&config,&e.id)),e.pid.is_some());}previous_states.insert(e.id.clone(),state);let _=events.record(&e.id,&format!("{:?}",e.state),e.pid);}}
         if web_runtime_changed{persist_web(&web,&web_path,&mut web_error);}
         let(paused,jobs)=if let Some(r)=&relay{(r.paused().unwrap_or(false),r.jobs().unwrap_or_default())}else if db_path.exists(){Queue::open(&db_path).map(|q|(q.paused().unwrap_or(false),q.list(100).unwrap_or_default())).unwrap_or_default()}else{(false,vec![])};
-        if let Ok(mut snapshot)=shared.lock(){*snapshot=Snapshot{entries,mcp_records:checks.records.clone(),mcp_pending:checks.pending(),remote_records:remote_records.clone(),remote_pending:remote_pending.clone(),web_confirmations:web.clone(),web_confirmation_error:web_error.clone(),gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),inspector_status,inspector_endpoint:inspector_endpoint.clone(),events:events.recent(),doctor_busy:doctor_task.is_some(),startup_pending,config_revision,saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),docker_probe:docker_probe.clone(),docker_probe_busy,docker_probe_error:docker_probe_error.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone(),runner_active:runner_active.clone(),runner_message:runner_message.clone(),runner_pause_requested:runner_active.is_some()&&runner_control.paused()};}
+        let next_snapshot=Snapshot{entries,mcp_records:checks.records.clone(),mcp_pending:checks.pending(),remote_records:remote_records.clone(),remote_pending:remote_pending.clone(),web_confirmations:web.clone(),web_confirmation_error:web_error.clone(),gate:gate.clone(),message:message.clone(),relay:RelayView{enabled:config.relay_enabled,desired:relay_desired,alive:relay.as_ref().map(|r|r.alive()).unwrap_or(false),paused,jobs,error:relay_error.clone()},updates:update.clone(),found:found.clone(),scanning,inspector:inspector.clone(),inspector_status,inspector_endpoint:inspector_endpoint.clone(),events:events.recent(),doctor_busy:doctor_task.is_some(),startup_pending,config_revision,saved_config:Some(config.clone()),docker_status:docker_status.clone(),docker_inventory:docker_inventory.clone(),docker_probe:docker_probe.clone(),docker_probe_busy,docker_probe_error:docker_probe_error.clone(),handoff_busy,handoff_result:handoff_result.clone(),handoff_error:handoff_error.clone(),handoff_owner:handoff_owner.clone(),runner_active:runner_active.clone(),runner_message:runner_message.clone(),runner_pause_requested:runner_active.is_some()&&runner_control.paused()};if let Ok(mut snapshot)=shared.lock(){*snapshot=next_snapshot;}
     }
 }
 
