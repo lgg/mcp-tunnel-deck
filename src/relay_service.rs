@@ -89,7 +89,7 @@ impl RelayRuntime{
             _=>anyhow::bail!("Unknown task kind")
         }
     }
-    pub(crate) fn quiesce_if_idle(&self)->Result<bool>{self.shared.with_queue(|q|{if q.has_running()?{return Ok(false);}self.shared.admitting.store(false,Ordering::Release);Ok(true)})}
+    pub(crate) fn quiesce_if_idle(&self)->Result<bool>{let q=match self.shared.queue.try_lock(){Ok(q)=>q,Err(std::sync::TryLockError::WouldBlock)=>return Ok(false),Err(_)=>anyhow::bail!("Queue lock unavailable")};if q.has_running()?{return Ok(false);}self.shared.admitting.store(false,Ordering::Release);Ok(true)}
     pub(crate) fn resume_admission(&self){self.shared.admitting.store(true,Ordering::Release);}
     pub(crate) fn try_snapshot(&self)->Result<Option<(bool,Vec<relay::Job>)>>{match self.shared.queue.try_lock(){Ok(q)=>Ok(Some((q.paused()?,q.list(100)?))),Err(std::sync::TryLockError::WouldBlock)=>Ok(None),Err(_)=>anyhow::bail!("Queue lock unavailable")}}
     pub fn jobs(&self)->Result<Vec<relay::Job>>{self.shared.with_queue(|q|q.list(100))}

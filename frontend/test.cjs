@@ -116,3 +116,6 @@ assert.equal(vm.runInContext('(()=>{disclosureState.clear();for(let i=0;i<600;i+
 assert.equal(vm.runInContext('(()=>{S={records:[{endpoint:"http://127.0.0.1:9010/mcp",origin:"local",secret:"",status:"reachable"}],pending:[],remote:[]};const p={endpoint:"http://127.0.0.1:9010/mcp",origin:"local"};const old=JSON.stringify(profileHealthSignature(p));S.records.push({endpoint:"http://127.0.0.1:9020/mcp",origin:"local",secret:"",status:"reachable"});return old===JSON.stringify(profileHealthSignature(p))})()',env),true);
 
 assert.equal(vm.runInContext('(()=>{session={checkpoint:{goal:"before"},runner:{},backend:{}};sessionDirty=true;const first=sessionDraftSignature();session.checkpoint.goal="after";return first!==sessionDraftSignature()})()',env),true);
+
+assert.equal(vm.runInContext('(()=>{selectedSession="test";session={checkpoint:{goal:"before"},runner:{},backend:{}};sessionBase=clone(session);invalid.clear();const sent=clone(session.checkpoint);session.checkpoint.goal="after";acknowledgeSession("test",{checkpoint:sent});return sessionDirty&&sessionBase.checkpoint.goal==="before"&&session.checkpoint.goal==="after"})()',env),true);
+assert.equal(vm.runInContext('(()=>{const before=JSON.stringify(sessionBase);return !acknowledgeSession("other",{checkpoint:{goal:"wrong"}})&&before===JSON.stringify(sessionBase)})()',env),true);
