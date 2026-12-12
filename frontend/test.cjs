@@ -38,5 +38,6 @@ assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(pendingTunnelIds(["a
 assert.equal(vm.runInContext('connectionGroups([{id:"a"},{id:"t",tunnel:{},depends_on:["a"]},{id:"u",tunnel:{},depends_on:["x"]}]).groups[0].tunnels[0].id',env),"t");
 assert.equal(vm.runInContext('connectionGroups([{id:"a"},{id:"u",tunnel:{},depends_on:["x"]}]).unlinked[0].id',env),"u");
 assert.equal(vm.runInContext('JSON.stringify(setupProgress()).includes("credentials")',env),false);
+assert.equal(vm.runInContext('(()=>{resetRuntime({id:"mobile-mcp",endpoint:"http://127.0.0.1:9020/mcp",mode:"direct",executable:"D:/node/node.exe",env:{ADB_PATH:"D:/platform-tools/adb.exe"}},"mobile-mcp");return setupAdbPath})()',env),"D:/platform-tools/adb.exe");
 for(const k of [...new Set(src.match(/["'][a-z][a-z0-9_]*_ui["']/g)||[])].map(k=>k.slice(1,-1)))assert.ok(en[k]&&ru[k],k);
 console.log("Frontend helpers, five adapters, locale parity and setup state assertions passed");
