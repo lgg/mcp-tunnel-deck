@@ -109,3 +109,5 @@ details[open]>summary{border-bottom:1px solid var(--line);margin-bottom:10px}
 .catalog-card{display:flex;flex-direction:column;gap:12px;min-width:0}.catalog-card-heading{display:flex;align-items:flex-start;gap:10px}.catalog-card-heading>.icon{width:26px;height:26px;flex-shrink:0}.catalog-card-heading h2{margin:0}.catalog-card-heading .stack{gap:3px}.catalog-actions{display:flex;flex-direction:column;gap:8px;margin-top:auto}.catalog-actions>button{width:100%;justify-content:center}.catalog-actions details{margin:0}.catalog-card .badge{font-size:11px}
 
 .mini{position:relative}.mini-help{position:absolute;z-index:4;left:8px;right:8px;bottom:5px;padding:5px 7px;background:var(--field);border:1px solid var(--glass-line);border-radius:8px;text-align:center;font-size:10px;pointer-events:none}.mini-pass-hint{text-align:center;color:var(--muted);font-size:10px;line-height:1.25}.status:not(.danger-text){color:var(--ok)}.status:empty{display:none}
+
+button[data-feedback="accepted"]:not(.pending){border-color:var(--muted)}button[data-feedback="error"]:not(.pending){border-color:var(--danger);color:var(--danger)}

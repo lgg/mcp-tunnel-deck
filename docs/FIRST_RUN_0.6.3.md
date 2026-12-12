@@ -32,3 +32,19 @@ After reopening the wizard at tunnel setup, use the local process start/restart 
 Explicitly skipping a newly created, inactive, unreferenced observe-only wizard placeholder removes that placeholder without stopping other running MCPs. Existing and managed profiles are never deleted merely by skipping setup. The non-secret runtime/ADB paths, endpoint, port and supervision toggles resume with the saved step; allowed STDIO tools must be previewed again. Tunnel ID/API key drafts survive redraws within the same tunnel only, not navigation or restart. New credentials use fresh DPAPI references rather than overwriting a previous binding before configuration commit. If saving configuration fails, unreferenced encrypted entries may remain; existing referenced credentials are unchanged.
 
 Confirmed configuration mutations are serialized through a short asynchronous UI transaction. A redraw cannot unlock another write or switch its profile ID. The long startup readiness watcher is separate, cancels on leaving the step or explicit stop, and cannot report stale readiness on another adapter. Skipping the entire wizard discards its unconfigured observation placeholders in one save while preserving managed/existing profiles. BrowserOS can be reconfigured once supervision is stopped, even if its independent browser process remains open.
+
+
+## v0.7.0 candidate — physical UX regression checklist (#38)
+
+The 0.6.5 native test was not sufficient to catch the reported physical shell and layout defects. Validate the following on an actual Windows desktop before declaring the new candidate ready:
+
+- First launch, taskbar left click and native right click; taskbar on all four edges, mixed DPI and monitor positions, first click and subsequent clicks. Confirm the native Exit and Restore widget interaction commands work even when the mini view has click-through enabled.
+- Widget: actual visible card height matches its content; title and health indicator independent; hover controls, tooltip text, pass-through explanation, drag on every noninteractive region, no drag from buttons. Explicit stopped managed workloads do not produce amber. Consumer confirmations do not affect runtime health.
+- Verify deep-black and light themes, English fresh default and retained explicit existing locale, collapsed sidebar and optional hover expansion. Review screenshots at 640, 1000 and a wide viewport; layout tests must reject oversized single-line inputs and switch rows, not just horizontal clipping.
+- Settings/Relay: valid text debounces, blur/toggle saves; invalid input never commits; explicit retry after backend rejection; mixed profile edits never autosave. Stopped Relay settings can save without stopping unrelated MCPs. Existing active Relay is not silently restarted.
+- Discovery: loopback address family, real candidate count, incremental results, cancellation, inline metadata, duplicate protection; explicit LAN host profiles remain separate. Verify Mobile MCP root vs /mcp independently, do not silently rewrite an existing endpoint.
+- Tunnel Clients: native file picker, actual version checks, OpenAI verified managed update, Cloudflare latest metadata, ngrok official manual update, custom path only. Existing profiles are not silently reassigned. App Updates handles only TunnelDeck and release notes are safely rendered as text.
+- Relay: a single read-only test or exact reviewed fixed message. Dry-run default for new approved targets. Inspect queue on ambiguous acknowledgement; never automatically replay an uncertain submission.
+- Diagnostics: repeat identical successful and failed checks, verify profile-specific result and actionable error guidance; unmanaged tunnels must not run doctor. Verify old unlinked tunnel linkage requires explicit confirmation and exact address/auth match.
+
+Physical acceptance remains separate from automated fixture checks. Do not publish a candidate based only on JavaScript assertions or source inspection.

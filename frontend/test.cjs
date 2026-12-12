@@ -76,3 +76,7 @@ assert.equal(vm.runInContext('discoveryName({endpoint:"http://127.0.0.1:9010/mcp
 
 assert.equal(vm.runInContext('Object.keys(pages).includes("tunnels")',env),true);
 assert.equal(vm.runInContext('providerDefinitions.length',env),3);
+
+assert.equal(vm.runInContext('autoScope("settings")&&autoScope("relay")&&!autoScope("profiles")&&!autoScope("mixed")',env),true);
+assert.equal(vm.runInContext('widgetHealth([],true)',env),"waiting");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:false,state:"stopped",healthy:false},{mode:"direct",desired:true,state:"running",healthy:true}])',env),"ready");
