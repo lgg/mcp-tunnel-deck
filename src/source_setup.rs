@@ -107,16 +107,27 @@ impl DockerBinding{
  pub fn validate(&self)->Result<()>{anyhow::ensure!(crate::recommended::safe_identifier(&self.context)&&crate::recommended::safe_identifier(&self.profile)&&self.fingerprint.len()==64&&self.fingerprint.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid reviewed Docker binding");Ok(())}
  pub async fn verify(&self,exe:&Path)->Result<()>{self.validate()?;validate_docker_context(exe,&self.context).await?;let digest=docker_profile_digest(exe,&self.context,&self.profile).await?;anyhow::ensure!(digest==self.fingerprint,"Docker profile changed; inspect and review its tools again");Ok(())}
 }
-fn profile_digest(raw:&[u8],id:&str)->Result<String>{
+fn blocked_docker_server(id:&str)->bool{matches!(id.to_ascii_lowercase().as_str(),"docker"|"docker-mcp"|"docker-gateway"|"mcp-gateway")}
+fn forbidden_docker_payload(v:&serde_json::Value)->bool{
+ match v{
+  serde_json::Value::String(s)=>{let s=s.to_ascii_lowercase().replace('\\',"/");s.contains("docker.sock")||s.contains("/pipe/docker_engine")||s.contains("/pipe/dockerdesktoplinuxengine")||s.contains("/pipe/dockerdesktopwindowsengine")},
+  serde_json::Value::Array(a)=>a.iter().any(forbidden_docker_payload),
+  serde_json::Value::Object(o)=>o.values().any(forbidden_docker_payload),
+  _=>false,
+ }
+}
+pub(crate) fn profile_digest(raw:&[u8],id:&str)->Result<String>{
  let inventory=crate::recommended::DockerInventory::parse(raw)?;
  anyhow::ensure!(inventory.profiles.iter().any(|p|p.id==id&&!p.servers.is_empty()),"Choose an existing nonempty Docker MCP profile");
  let value:serde_json::Value=serde_json::from_slice(raw)?;
  let rows=value.as_array().or_else(||value.get("profiles").and_then(|v|v.as_array())).context("Unsupported Docker profile format")?;
  let row=rows.iter().find(|p|p.get("id").and_then(|v|v.as_str())==Some(id)).context("Docker profile unavailable")?;
+ let profile=inventory.profiles.iter().find(|p|p.id==id).context("Docker profile unavailable")?;
+ anyhow::ensure!(profile.servers.iter().all(|v|v.name.as_deref().is_some_and(|n|!blocked_docker_server(n))&&v.kind!="unknown")&&!forbidden_docker_payload(row),"Docker engine socket or unreviewed server type is not allowed in a managed gateway");
  // Hash only the selected profile, never publish its configuration payload.
  Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(row)?)))
 }
-async fn docker_profile_digest(exe:&Path,context:&str,id:&str)->Result<String>{
+pub(crate) async fn docker_profile_digest(exe:&Path,context:&str,id:&str)->Result<String>{
  let raw=cli(exe,&["--context",context,"mcp","profile","list","--format","json"],256*1024,8).await?;
  profile_digest(&raw,id)
 }
@@ -173,7 +184,7 @@ pub async fn docker_change(op:DockerOperation,id:&str,server:&str)->Result<crate
   DockerOperation::Add=>{anyhow::ensure!(profile.is_some()&&!member,"Choose an existing profile and new server");vec!["--context",&context,"mcp","profile","server","add",id,"--server",&reference]},
   DockerOperation::Remove=>{anyhow::ensure!(member,"Server is not in this profile");vec!["--context",&context,"mcp","profile","server","remove",id,"--name",server]}
  };
- if !matches!(op,DockerOperation::Remove){anyhow::ensure!(docker_catalog().await?.iter().any(|v|v.id==server),"Server is absent from the actual configured Docker catalog");}
+ if !matches!(op,DockerOperation::Remove){anyhow::ensure!(!blocked_docker_server(server)&&docker_catalog().await?.iter().any(|v|v.id==server&&v.kind!="unknown"),"Server is absent from the configured catalog or requires separate privileged setup");}
  let _=cli(&exe,&args,256*1024,60).await?;let inventory=crate::recommended::docker_inventory_for(&exe,&context).await?;let exists=inventory.profiles.iter().any(|p|p.id==id&&p.servers.iter().any(|s|s.name.as_deref()==Some(server)));anyhow::ensure!(exists!=matches!(op,DockerOperation::Remove),"Docker profile membership did not match the requested change");Ok(inventory)
 }
 #[cfg(test)]mod tests{
@@ -224,3 +235,5 @@ impl Recipe{
   let draft=Draft{id,name:self.name().into(),port,source:SourceKind::Native{executable,cwd:directory.to_owned(),args,env,secret_env:BTreeMap::new()},auto_start:false};draft.validate()?;Ok(draft)
  }
 }
+
+#[cfg(test)]#[test]fn docker_socket_is_not_an_ordinary_catalog_grant(){assert!(blocked_docker_server("docker"));let raw=br#"[{"id":"a","servers":[{"type":"image","snapshot":{"server":{"name":"other","run":{"volumes":["/var/run/docker.sock:/var/run/docker.sock"]}}}}]}]"#;assert!(profile_digest(raw,"a").is_err());}

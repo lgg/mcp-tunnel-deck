@@ -10,11 +10,13 @@ use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
 struct SourceReview{revision:u64,draft_hash:String,review:String,settings:mcp_tunnel_deck::bridge::Settings,tools:std::collections::BTreeMap<String,String>}
+struct RouterInventoryReview{revision:u64,at:std::time::Instant,tools:std::collections::BTreeSet<String>}
+struct RouterReview{revision:u64,at:std::time::Instant,digest:String}
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
  ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,String,handoff_backend::Settings,String)>>,
- save_inflight:Mutex<Option<(u64,String)>>,router_installing:AtomicBool,source_operation:AtomicBool,source_review:Mutex<Option<SourceReview>>,
+ save_inflight:Mutex<Option<(u64,String)>>,router_installing:AtomicBool,source_operation:AtomicBool,source_review:Mutex<Option<SourceReview>>,router_review:Mutex<Option<RouterReview>>,router_inventory:Mutex<std::collections::BTreeMap<String,RouterInventoryReview>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
 impl Desktop{
@@ -108,7 +110,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "generate_route"=>{d.editable(&s)?;let id=format!("lan-route-{}",uuid::Uuid::new_v4().simple());let token=zeroize::Zeroizing::new(mcp_tunnel_deck::lan_forwarder::new_capability());DpapiVault::new(d.root.join("secrets")).put(&id,token.as_bytes())?;Ok(json!(id))},
  "route_url"=>{let reference:String=field(&p,"reference")?;let port:u16=field(&p,"port")?;let token=DpapiVault::new(d.root.join("secrets")).get(&reference)?;val(mcp_tunnel_deck::lan_forwarder::route_url(port,std::str::from_utf8(&token)?)?)},
  "gemini_config"=>val(mcp_tunnel_deck::tunnel_provider::gemini_config(&field(&p,"profile")?)?),
- "save_secret"=>{d.editable(&s)?;let reference:String=field(&p,"reference")?;let token=zeroize::Zeroizing::new(field::<String>(&p,"value")?);DpapiVault::new(d.root.join("secrets")).put(&reference,token.as_bytes())?;d.send(Action::SecretChanged(reference))},
+ "save_secret"=>{d.editable(&s)?;anyhow::ensure!(!d.source_operation.load(Ordering::Acquire)&&!d.router_installing.load(Ordering::Acquire),"Source review or installation in progress");*d.source_review.lock().map_err(|_|anyhow!("Source review unavailable"))?=None;*d.router_review.lock().map_err(|_|anyhow!("Router review unavailable"))?=None;d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?.clear();let reference:String=field(&p,"reference")?;let token=zeroize::Zeroizing::new(field::<String>(&p,"value")?);DpapiVault::new(d.root.join("secrets")).put(&reference,token.as_bytes())?;d.send(Action::SecretChanged(reference))},
  "save_tunnel_credentials"=>{d.editable(&s)?;if !field::<bool>(&p,"confirmed")?{bail!("Confirm tunnel credentials");}let id=zeroize::Zeroizing::new(field::<String>(&p,"id")?);let key=zeroize::Zeroizing::new(field::<String>(&p,"key")?);let (id_ref,key_ref)=DpapiVault::new(d.root.join("secrets")).put_tunnel_pair(id.as_bytes(),key.as_bytes())?;Ok(json!({"idRef":id_ref,"keyRef":key_ref}))},
  "relay_start"=>d.send(Action::RelayStart),"relay_stop"=>d.send(Action::RelayStop),"relay_pause"=>d.send(Action::RelayPause(field(&p,"paused")?)),"relay_cancel"=>d.send(Action::RelayCancel(id()?)),"relay_resolve"=>d.send(Action::RelayResolve(id()?)),
  "recommendations"=>val(recommended::load_extensions(&d.root.join("catalog"))?),
@@ -249,6 +251,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   let result:Result<Value>=async{
    use mcp_tunnel_deck::router::{Plan,BinaryReceipt,Selection};
    let s=d.snapshot()?;d.editable(&s)?;let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision&&!d.applying(&s),"Configuration changed; review router again");
+   anyhow::ensure!(!d.source_operation.swap(true,Ordering::AcqRel),"Source or router operation in progress");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.source_operation);
    let cfg=d.config(&s);let id:String=field(&payload,"id")?;anyhow::ensure!(id.starts_with("router-")&&id.len()<=80&&id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')),"Invalid router profile ID");
    let old=cfg.profiles.iter().find(|p|p.id==id);anyhow::ensure!(old.is_none_or(|p|p.router.is_some()),"Router profile ID is occupied");
    let binary:BinaryReceipt=field(&payload,"binary")?;let check=binary.clone();let root=d.root.clone();tauri::async_runtime::spawn_blocking(move||check.verify_registered(&root)).await??;
@@ -258,21 +261,35 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    let review=plan.review_digest(&id,revision)?;let mut profile=plan.clone().profile(id.clone(),old.map(|p|p.name.clone()).unwrap_or_else(||"MCP Router".into()))?;
    if let Some(old)=old{profile.auto_start=old.auto_start;profile.restart=old.restart;}
    let mut next=cfg.clone();next.profiles.retain(|p|p.id!=id);next.profiles.push(profile.clone());next.validate()?;
-   if op=="router_preview"{return Ok(json!({"review":review,"config":plan.render()?,"endpoint":plan.endpoint(),"sources":plan.sources,"impact":mcp_tunnel_deck::controller::preview_apply(&cfg,&next,&s)}));}
+   if op=="router_preview"{
+    let inventory=d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?;
+    for source in &plan.sources{
+     let prior=old.and_then(|p|p.router.as_ref()).and_then(|p|p.sources.iter().find(|prior|prior.selection.profile_id==source.selection.profile_id));
+     let unchanged=prior.is_some_and(|p|p.endpoint==source.endpoint&&p.secret_ref==source.secret_ref&&p.origin==source.origin&&p.authorized==source.authorized&&p.selection.namespace==source.selection.namespace&&source.selection.tools.is_subset(&p.selection.tools)&&(!source.selection.allow_write||p.selection.allow_write));
+     if !unchanged{anyhow::ensure!(inventory.get(&source.selection.profile_id).is_some_and(|v|v.revision==revision&&v.at.elapsed()<=Duration::from_secs(600)&&source.selection.tools.is_subset(&v.tools)),"Inspect each new or expanded source grant before reviewing the router");}
+    }
+    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during router review");
+    *d.router_review.lock().map_err(|_|anyhow!("Router review unavailable"))?=Some(RouterReview{revision,at:std::time::Instant::now(),digest:review.clone()});
+    return Ok(json!({"review":review,"config":plan.render()?,"endpoint":plan.endpoint(),"sources":plan.sources,"impact":mcp_tunnel_deck::controller::preview_apply(&cfg,&next,&s)}));
+   }
    anyhow::ensure!(field::<bool>(&payload,"confirmed")?&&field::<String>(&payload,"review")?==review,"Review exact router sources and permissions first");
+   {let mut stored=d.router_review.lock().map_err(|_|anyhow!("Router review unavailable"))?;anyhow::ensure!(stored.as_ref().is_some_and(|v|v.revision==revision&&v.digest==review&&v.at.elapsed()<=Duration::from_secs(600)),"Router review expired or changed");*stored=None;}
    let vault=DpapiVault::new(d.root.join("secrets"));if vault.get(&plan.ingress_secret).is_err(){anyhow::ensure!(old.is_none(),"Existing router credential unavailable; repair before applying");let token=zeroize::Zeroizing::new(format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple()));vault.put(&plan.ingress_secret,token.as_bytes())?;}
    mcp_tunnel_deck::router::prepare(&profile,&d.root,&vault).await?;
    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during router validation; review again");val(profile)
   }.await;return result.map_err(|e|e.to_string());
  }
  if op=="router_inspect_source"&&label==MAIN{
-  let result:Result<Value>=async{let s=d.snapshot()?;let cfg=d.config(&s);let id:String=field(&payload,"id")?;let p=cfg.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&p.router.is_none()).context("Choose a saved source")?;
+  let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s)&&!d.source_operation.swap(true,Ordering::AcqRel),"Configuration or source operation pending");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.source_operation);
+   let cfg=d.config(&s);let id:String=field(&payload,"id")?;let p=cfg.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&p.router.is_none()).context("Choose a saved source")?;
+   d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?.remove(&id);
    let secret=if p.probe_auth_secret.is_empty(){None}else{Some(DpapiVault::new(d.root.join("secrets")).get(&p.probe_auth_secret)?)};
    let token=secret.as_ref().map(|x|std::str::from_utf8(x)).transpose()?;
-   let(status,info)=discovery::probe_origin(&p.endpoint,p.origin,p.lan_authorized,true,token).await;
-   let info=info.context("Source MCP did not complete initialization and metadata inspection")?;
-   anyhow::ensure!(info.metadata_complete&&info.transport==discovery::TransportKind::Http,"Source requires complete Streamable HTTP metadata; use a verified bridge for legacy SSE");
-   Ok(json!({"id":id,"revision":s.config_revision,"status":status.key(),"tools":info.tools,"name":info.name,"endpoint":p.endpoint}))
+   let(name,tools)=discovery::inspect_router_tools(&p.endpoint,p.origin,p.lan_authorized,token).await?;
+   let now=d.snapshot()?;anyhow::ensure!(now.config_revision==s.config_revision&&!d.applying(&now),"Configuration changed during source inspection");
+   let mut inventory=d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?;inventory.retain(|_,v|v.revision==s.config_revision&&v.at.elapsed()<=Duration::from_secs(600));
+   inventory.insert(id.clone(),RouterInventoryReview{revision:s.config_revision,at:std::time::Instant::now(),tools:tools.iter().cloned().collect()});
+   Ok(json!({"id":id,"revision":s.config_revision,"status":"reachable","tools":tools,"name":name,"endpoint":p.endpoint}))
   }.await;return result.map_err(|e|e.to_string());
  }
  if op=="relay_schedule"&&label==MAIN{
@@ -479,7 +496,7 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
  let onboarding_done=setup_completed(&root);
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),source_operation:AtomicBool::new(false),source_review:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),source_operation:AtomicBool::new(false),source_review:Mutex::new(None),router_review:Mutex::new(None),router_inventory:Mutex::new(std::collections::BTreeMap::new()),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1000.,680.)?;

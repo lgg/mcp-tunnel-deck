@@ -455,3 +455,29 @@ mod lan_origin_tests {
 }
 
 #[cfg(test)]#[tokio::test]async fn router_remote_client_is_constructed_without_dns(){let u=validate_remote("https://nonexistent.example.com/mcp").unwrap();assert!(router_client(&u,Origin::Remote).await.is_ok());}
+
+/// Router review reads only tool metadata, with bounded pagination and exact names.
+/// Resource/prompt inventories are not requested because this router hides them.
+pub async fn inspect_router_tools(input:&str,origin:Origin,authorized:bool,token:Option<&str>)->Result<(String,Vec<String>)>{
+ let u=validate_origin(input,origin,authorized)?;
+ anyhow::ensure!(!u.path().trim_end_matches('/').ends_with("/sse"),"Legacy SSE requires a reviewed bridge");
+ anyhow::ensure!(token.is_none_or(|t|!t.is_empty()&&t.len()<=4096&&t.bytes().all(|b|b.is_ascii_graphic())),"Invalid source bearer credential");
+ let http=router_client(&u,origin).await?;
+ tokio::time::timeout(Duration::from_secs(15),async{
+  let mut config=StreamableHttpClientTransportConfig::with_uri(u.to_string());if let Some(token)=token{config=config.auth_header(token);}
+  let client=ClientInfo::default().serve(StreamableHttpClientTransport::with_client(http,config)).await.map_err(|_|anyhow::anyhow!("Source MCP initialization failed"))?;
+  let name=client.peer_info().context("Missing source identity")?.server_info.name.chars().take(128).collect();
+  let tools=async{
+   let mut names=std::collections::BTreeSet::new();let mut cursors=std::collections::BTreeSet::new();let mut cursor=None;
+   for _ in 0..10{
+    let page=client.list_tools(cursor.take().map(|cursor|rmcp::model::PaginatedRequestParam{cursor:Some(cursor)})).await.map_err(|_|anyhow::anyhow!("Source tools/list failed"))?;
+    for tool in page.tools{let name=tool.name.to_string();anyhow::ensure!(!name.is_empty()&&name.len()<=128&&!name.chars().any(char::is_control)&&names.insert(name),"Invalid or duplicate upstream tool name");}
+    anyhow::ensure!(names.len()<=1000,"Source tool inventory exceeds limit");
+    match page.next_cursor{None=>return Ok(names.into_iter().filter(|n|!crate::source_setup::management_tool(n)).collect::<Vec<_>>()),Some(next) if cursors.insert(next.clone())=>cursor=Some(next),_=>bail!("Repeated source page cursor")}
+   }
+   bail!("Source tool inventory exceeds page limit")
+  }.await;
+  let _=tokio::time::timeout(Duration::from_secs(2),client.cancel()).await;
+  Ok((name,tools?))
+ }).await?
+}

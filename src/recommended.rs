@@ -130,7 +130,7 @@ pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
  use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
  if !safe_identifier(id)||id.starts_with('-'){bail!("Invalid Docker profile ID");}
  let exe=docker_binary()?;let context=crate::source_setup::docker_context(&exe).await?;
- let inventory=docker_inventory_for(&exe,&context).await?;anyhow::ensure!(inventory.profiles.iter().any(|p|p.id==id),"Unknown Docker profile");
+ let _=crate::source_setup::docker_profile_digest(&exe,&context,id).await?;
  let mut cmd=tokio::process::Command::new(exe);crate::source_setup::docker_environment(&mut cmd);
  cmd.args(["--context",&context,"mcp","gateway","run","--profile",id,"--watch=false","--log-calls=false","--block-secrets=true"]).kill_on_drop(true);
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
