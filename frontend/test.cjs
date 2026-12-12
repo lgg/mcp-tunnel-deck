@@ -57,3 +57,5 @@ assert.equal(vm.runInContext('removablePlaceholder("x",["x"],[{id:"x",mode:"dire
 assert.equal(vm.runInContext('removablePlaceholder("x",["x"],[{id:"x",mode:"observe",origin:"local"},{id:"t",depends_on:["x"]}],[])',env),false);
 assert.equal(vm.runInContext('removablePlaceholder("x",["x"],[{id:"x",mode:"observe",origin:"local"}],[{id:"x",desired:true}])',env),false);
 assert.equal(vm.runInContext('(()=>{base={profiles:[{id:"x",mode:"observe",endpoint:"http://127.0.0.1:9020/mcp"}]};restoreSetup({step:2,id:"x",choice:"mobile-mcp",created:["x"],draft:{path:"D:/node/node.exe",adb:"D:/adb.exe",port:9040,restart:false,autoStart:true,stop:false}});return setupPath==="D:/node/node.exe"&&setupAdbPath==="D:/adb.exe"&&setupPort===9040&&!setupRestart&&setupAutostart&&!setupStop&&setupCreated.includes("x")})()',env),true);
+
+assert.equal(vm.runInContext('(()=>{restoreSetup({step:2,id:"x",choice:"mobile-mcp",draft:{endpoint:""}});return setupEndpoint})()',env),"http://127.0.0.1:9020/mcp");

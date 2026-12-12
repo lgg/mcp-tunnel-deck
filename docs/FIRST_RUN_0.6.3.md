@@ -1,4 +1,4 @@
-# Первый запуск / clean-install acceptance — v0.6.4+
+# Первый запуск / clean-install acceptance — v0.6.5+
 
 The filename is retained for existing documentation links.
 
