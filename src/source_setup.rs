@@ -1,6 +1,6 @@
 //! Generic explicitly reviewed source setup. Reuses the existing STDIO bridge
 //! and the existing owned supervisor; Docker retains ownership of its containers.
-use anyhow::{bail,Context,Result};
+use anyhow::{Context,Result};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},time::Duration};
@@ -16,7 +16,7 @@ pub fn validate_environment(env:&BTreeMap<String,String>,secrets:&BTreeMap<Strin
  for reference in secrets.values(){anyhow::ensure!(!reference.is_empty()&&reference.len()<=100&&reference.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')),"Invalid vault reference");}Ok(())
 }
 pub fn management_tool(name:&str)->bool{
- let n=name.to_ascii_lowercase().replace('-','_');
+ let n=name.to_ascii_lowercase().replace('-',"_");
  n.starts_with("admin_")||n.starts_with("proxy_")||matches!(n.as_str(),"add_backend"|"remove_backend"|"reload_config"|"search_tools"|"get_tool"|"call_tool"|"install_server"|"uninstall_server"|"enable_server"|"disable_server"|"manage_credentials"|"set_secret"|"get_secret"|"mcp_add"|"mcp_remove"|"mcp_find"|"mcp_config_set"|"mcp_config_get"|"mcp_exec"|"mcp_call"|"mcp_enable"|"mcp_disable"|"mcp_install"|"mcp_uninstall")
 }
 fn sensitive_argument(value:&str)->bool{let key=value.split('=').next().unwrap_or("").to_ascii_lowercase();matches!(key.as_str(),"--token"|"--api-key"|"--api_key"|"--password"|"--secret"|"--authorization"|"--credential"|"--access-token")||reqwest::Url::parse(value).is_ok_and(|u|matches!(u.scheme(),"http"|"https")&&(!u.username().is_empty()||u.password().is_some()||u.query().is_some()))}
