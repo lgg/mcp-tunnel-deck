@@ -124,3 +124,6 @@ assert.equal(vm.runInContext('routerSources({profiles:[{id:"a",origin:"local",en
 
 assert.equal(vm.runInContext('routerSources({profiles:[{id:"r",origin:"remote",endpoint:"https://mcp.example.com/mcp",lan_authorized:true},{id:"x",origin:"remote",endpoint:"https://mcp.example.com/mcp",lan_authorized:false}]}).map(p=>p.id).join(",")',env),"r");
 assert.equal(vm.runInContext('sourcePayload({id:"source-a",name:"A",port:"9050",kind:"native",executable:"C:/a.exe",cwd:"C:/work",args:"[\\\"--stdio\\\"]",env:"{}",secret_env:"{}",auto_start:false}).source.args[0]',env),"--stdio");
+
+assert.equal(vm.runInContext(`routeState({id:"a"},{profiles:[{id:"r",router:{sources:[{selection:{profile_id:"a"}}]}},{id:"t",tunnel:{},depends_on:["a"]}]}).kind`,env),"both");
+assert.equal(vm.runInContext(`pendingTunnelIds(["a"],[],[{id:"a",endpoint:"http://127.0.0.1:9050/mcp"},{id:"r",router:{sources:[{selection:{profile_id:"a"}}]}}]).length`,env),0);

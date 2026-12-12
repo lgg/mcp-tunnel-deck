@@ -67,3 +67,29 @@ Evidence: parsed the current frontend and test file in V8 (syntax only), EN/RU k
 Known review items: remote DNS currently resolved before router starts, so unavailable DNS can prevent aggregate initialization; assess fail-closed per-connection DNS and real upstream offline behavior. Docker context is validated at review but must be revalidated at start. Management-tool exclusions are exact known-name restrictions, not a proof of benign arbitrary tool behavior. SSE integration is not runtime-verified and requires compile/protocol tests. No changes to the existing release workflow or published tags.
 
 Issue progress remains conservatively **1/27 criteria completely verified**; the six new code commits implement substantial portions of the remaining 26, but do not constitute verified completion of those compound criteria.
+
+
+## Continuation from a929490 — current implementation evidence
+
+- `918e5c8`: per-connection reviewed public DNS resolution; Docker context and selected profile fingerprint revalidation before launch.
+- `2e6862a`: isolated exact-path authenticated router ingress; upstream admin inaccessible through the tunnel; independent internal token; runtime dependency and confirmation invalidation fixes.
+- `738546c`: mandatory actual pinned-binary integration fixture in the existing final Windows Cargo test gate (real STDIO bridge, two HTTP fixture backends, concurrent calls, exact tools, schema fidelity, authentication, separate sessions, offline backend and direct route independence).
+- `9526c7b`: five pinned recommended recipes including verified Screenshot ZIP, Windows MCP, Screencast, Chrome DevTools and Playwright; Explorer runtime/workspace selection.
+- `9f66ca5`: guarded remote HTTPS direct routing, Router/Direct/Both choices, independent route state and explicit dual-route approval.
+- `e420ab2`: reviewed in-place generic source edit/repair, preserve linked route identity and prevent narrowing existing router grants, full selected bridge tool schema digest checked at start.
+- `e9c88a7`: paginated exact tool inspection, revision/expiry/one-use router grants, known Docker engine/socket exclusions.
+- `81659fe`: keep private port reserved until child spawn; deterministic offline fixture and awaited task stop; 30-source/900-tool static regression and limit rejection.
+- `9747069`: [28-component catalog matrix](hybrid-router-48-catalog.md), four verified exact registry IDs, UI excludes prohibited and unknown Docker entries.
+- Final checkpoint: fixed three missing static localization references, added frontend route-choice regression cases.
+
+### Current gates (do not repeat implemented work)
+
+A: typed installer/receipt and runtime ownership, guarded ingress and route policy exist. Complete install repair/rollback/remove lifecycle and useful logs/autostart UX, then verify actual pinned binary, including no admin exposure, offline-at-start behavior, cancellation, and upstream 10-second health loop cost.
+
+B: optional Docker status/context/inventory/profile create/add/remove and launch review implemented. Catalog identity matrix complete as source research; actual Docker Toolkit operations and at least one real authorized registry entry remain unverified. Improve lifecycle recovery and official dependency guidance. Do not equate fixture HTTP backend with Docker Gateway.
+
+C/D: native/Docker/SSE generic setup, five pinned recipes, in-place source edit, explicit route choice and remote support implemented. Complete safe generic package lifecycle/rollback/uninstall, router lifecycle UI, route migration verification and final GUI tests. Do not silently remove old direct tunnels. Runtime dependency downloads and upstream recipe compatibility have not been executed.
+
+E/F: exact review grants, separate authentication, guarded routing and test source exist. Execute the real Windows pinned-router gate only after remaining code is complete. Confirm actual tunnel compatibility, schema/result fidelity, offline isolation, cancellation and resource behavior. Static 30-source test is not runtime load evidence. Update docs/version and publish only verified release. #40/#41 remain follow-up, physical/account acceptance #26 is separate.
+
+Evidence in this pass: V8 syntax parsing for app.js and test.cjs; EN/RU 900-key parity; 12 extracted payload/route/pending-tunnel assertions passed. Three missing translation references found and corrected. This is not a full Node/GUI or Rust test execution. Rust compiler and direct upstream binary download unavailable in this environment. No intermediate CI; no merge or release. Stable v0.7.2 unchanged. Compound criteria remain unverified until their required tests pass.
