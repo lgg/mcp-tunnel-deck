@@ -29,7 +29,7 @@ impl BinaryReceipt{
 pub struct Selection{pub profile_id:String,pub namespace:String,pub tools:BTreeSet<String>,#[serde(default)]pub allow_write:bool}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Source{pub selection:Selection,pub endpoint:String,pub secret_ref:String}
+pub struct Source{pub selection:Selection,pub endpoint:String,pub secret_ref:String,#[serde(default)]pub origin:Origin,#[serde(default)]pub authorized:bool}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Plan{pub binary:BinaryReceipt,pub port:u16,pub ingress_secret:String,pub sources:Vec<Source>}
@@ -40,11 +40,10 @@ fn safe_tool(s:&str)->bool{
  let name=s.to_ascii_lowercase().replace('-','_');
  !matches!(name.as_str(),"add_backend"|"remove_backend"|"reload_config"|"search_tools"|"get_tool"|"call_tool"|"install_server"|"uninstall_server"|"enable_server"|"disable_server"|"manage_credentials"|"set_secret"|"get_secret")&&!name.starts_with("proxy_")&&!name.starts_with("admin_")
 }
-fn endpoint(value:&str,port:u16)->Result<reqwest::Url>{
- let u=discovery::validate_endpoint(value)?;
- // First implementation deliberately accepts verified local Streamable HTTP
- // origins only. Remote/LAN and legacy SSE require the guarded adapter.
- anyhow::ensure!(u.scheme()=="http"&&matches!(u.host_str(),Some("127.0.0.1"|"[::1]"|"::1"))&&u.port_or_known_default()!=Some(port)&&!u.path().trim_end_matches('/').ends_with("/sse")&&!value.contains(['$','{','}'])&&value.len()<=2048,"Router source must be a nonrecursive local Streamable HTTP endpoint");
+fn endpoint(value:&str,port:u16,origin:Origin,authorized:bool)->Result<reqwest::Url>{
+ let u=discovery::validate_origin(value,origin,authorized)?;
+ // Only explicitly authorized LAN and literal local Streamable HTTP sources.
+ anyhow::ensure!((origin!=Origin::Local||(u.scheme()=="http"&&u.port_or_known_default()!=Some(port)))&&!u.path().trim_end_matches('/').ends_with("/sse")&&!value.contains(['$','{','}'])&&value.len()<=2048,"Router source must be a nonrecursive authorized Streamable HTTP endpoint");
  Ok(u)
 }
 impl Plan{
@@ -53,9 +52,9 @@ impl Plan{
   let mut sources=Vec::new();
   for selection in selections{
    let p=config.profiles.iter().find(|p|p.id==selection.profile_id).context("Router source profile no longer exists")?;
-   anyhow::ensure!(p.id!=id&&p.tunnel.is_none()&&p.router.is_none()&&p.origin==Origin::Local,"Router source must be a standalone local profile");
-   let url=endpoint(&p.endpoint,port)?;
-   sources.push(Source{selection,endpoint:url.to_string(),secret_ref:p.probe_auth_secret.clone()});
+   anyhow::ensure!(p.id!=id&&p.tunnel.is_none()&&p.router.is_none(),"Router source must be a standalone profile");
+   endpoint(&p.endpoint,port,p.origin,p.lan_authorized)?;
+   sources.push(Source{selection,endpoint:p.endpoint.clone(),secret_ref:p.probe_auth_secret.clone(),origin:p.origin,authorized:p.lan_authorized});
   }
   let plan=Self{binary,port,ingress_secret,sources};plan.validate()?;Ok(plan)
  }
@@ -64,7 +63,7 @@ impl Plan{
   anyhow::ensure!(self.port>=1024&&secret_ref(&self.ingress_secret)&&!self.sources.is_empty()&&self.sources.len()<=30,"Invalid router port, ingress reference or source count");
   let(mut ids,mut names,mut endpoints)=(BTreeSet::new(),BTreeSet::new(),BTreeSet::new());let mut total=0usize;
   for source in &self.sources{
-   let s=&source.selection;let url=endpoint(&source.endpoint,self.port)?;
+   let s=&source.selection;let url=endpoint(&source.endpoint,self.port,source.origin,source.authorized)?;
    anyhow::ensure!(!s.profile_id.is_empty()&&s.profile_id.len()<=80&&ids.insert(&s.profile_id)&&namespace(&s.namespace)&&names.insert(&s.namespace)&&endpoints.insert(url.to_string()),"Duplicate or invalid router source identity");
    anyhow::ensure!(source.secret_ref.is_empty()||(secret_ref(&source.secret_ref)&&!source.secret_ref.eq_ignore_ascii_case(&self.ingress_secret)),"Use distinct ingress and upstream credentials");
    anyhow::ensure!(!s.tools.is_empty()&&s.tools.len()<=100&&s.tools.iter().all(|t|safe_tool(t)&&s.namespace.len()+SEPARATOR.len()+t.len()<=64),"Review exact, client-compatible tool names; wildcard or management tools are not permitted");
@@ -82,7 +81,7 @@ impl Plan{
   }
   for s in &self.sources{
    let p=config.profiles.iter().find(|p|p.id==s.selection.profile_id).context("Router source removed; review its routes first")?;
-   anyhow::ensure!(p.id!=owner&&p.origin==Origin::Local&&p.tunnel.is_none()&&p.router.is_none()&&endpoint(&p.endpoint,self.port)?.as_str()==s.endpoint&&p.probe_auth_secret==s.secret_ref,"Router source changed; review and save its route together");
+   anyhow::ensure!(p.id!=owner&&p.origin==s.origin&&p.lan_authorized==s.authorized&&p.tunnel.is_none()&&p.router.is_none()&&endpoint(&p.endpoint,self.port,p.origin,p.lan_authorized)?==endpoint(&s.endpoint,self.port,s.origin,s.authorized)?&&p.probe_auth_secret==s.secret_ref,"Router source changed; review and save its route together");
   }
   Ok(())
  }
@@ -159,7 +158,7 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
  let vault=crate::vault::DpapiVault::new(root.join("secrets"));let ingress=read_token(&vault,&plan.ingress_secret)?;
  let mut guards=Vec::new();let mut routes=BTreeMap::new();let mut caps=BTreeMap::new();
  for source in &plan.sources{
-  let target=endpoint(&source.endpoint,plan.port)?;
+  let target=endpoint(&source.endpoint,plan.port,source.origin,source.authorized)?;
   let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(300)).build()?;
   let token=zeroize::Zeroizing::new(crate::lan_forwarder::new_capability());
   let upstream=if source.secret_ref.is_empty(){None}else{Some(read_token(&vault,&source.secret_ref)?)};
@@ -183,3 +182,5 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
  #[test]fn reject_cycles_stale_profiles_and_ports(){let mut c=Config::default();let p=plan().profile("router-one".into(),"Router".into()).unwrap();c.profiles.push(p);c.validate().unwrap();c.profiles[0].endpoint="http://127.0.0.1:9999/mcp".into();assert!(c.validate().is_err());c.profiles[0].endpoint="http://127.0.0.1:9010/mcp".into();let mut bad=plan();bad.sources[0].endpoint="http://127.0.0.1:9045/other".into();assert!(bad.validate().is_err());let mut bad=plan();bad.sources[0].secret_ref=bad.ingress_secret.clone();assert!(bad.validate().is_err());c.profiles.push(Profile{id:"other".into(),name:"Other".into(),endpoint:"http://127.0.0.1:9045/other".into(),..Default::default()});assert!(c.validate().is_err());}
  #[test]fn default_config_migrates_without_router(){let mut v=serde_json::to_value(Config::default()).unwrap();for p in v["profiles"].as_array_mut().unwrap(){p.as_object_mut().unwrap().remove("router");}let c:Config=serde_json::from_value(v).unwrap();assert!(c.profiles.iter().all(|p|p.router.is_none()));c.validate().unwrap();}
 }
+
+#[cfg(test)]#[test]fn lan_router_source_requires_explicit_authorization(){assert!(endpoint("http://192.168.10.2:9020/mcp",9045,Origin::Lan,false).is_err());assert!(endpoint("http://192.168.10.2:9020/mcp",9045,Origin::Lan,true).is_ok());assert!(endpoint("http://169.254.169.254:80/mcp",9045,Origin::Lan,true).is_err());assert!(endpoint("http://127.0.0.1:9045/",9045,Origin::Local,false).is_err());}

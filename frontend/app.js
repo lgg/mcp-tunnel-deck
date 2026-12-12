@@ -478,7 +478,7 @@ function welcomePage(){
 
 
 let routerDraft=null,routerBusy=false;
-function routerSources(config){return config.profiles.filter(p=>{if(p.tunnel||p.router||p.origin!=="local"||!p.endpoint)return false;try{return new URL(p.endpoint).pathname.split("/").filter(Boolean).at(-1)!=="sse"}catch{return false}})}
+function routerSources(config){return config.profiles.filter(p=>{if(p.tunnel||p.router||(p.origin!=="local"&&!(p.origin==="lan"&&p.lan_authorized))||!p.endpoint)return false;try{return new URL(p.endpoint).pathname.split("/").filter(Boolean).at(-1)!=="sse"}catch{return false}})}
 function routerInitial(existing=null){return {id:existing?.id||("router-"+crypto.randomUUID().replaceAll("-","")),binary:existing?.router.binary||null,port:existing?.router.port||9045,directory:"",sources:(existing?.router.sources||[]).map(s=>({profile_id:s.selection.profile_id,namespace:s.selection.namespace,tools:[...s.selection.tools],allow_write:s.selection.allow_write})),inventory:{},review:null}}
 function routerTouch(){if(routerDraft)routerDraft.review=null}
 function routerPayload(d){return {id:d.id,binary:clone(d.binary),port:Number(d.port),sources:d.sources.map(s=>({profile_id:s.profile_id,namespace:s.namespace,tools:[...s.tools].sort(),allow_write:!!s.allow_write})),revision}}

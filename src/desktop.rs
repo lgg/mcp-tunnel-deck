@@ -192,7 +192,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   }.await;return result.map_err(|e|e.to_string());
  }
  if op=="router_inspect_source"&&label==MAIN{
-  let result:Result<Value>=async{let s=d.snapshot()?;let cfg=d.config(&s);let id:String=field(&payload,"id")?;let p=cfg.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&p.router.is_none()&&p.origin==discovery::Origin::Local).context("Choose a saved local source")?;
+  let result:Result<Value>=async{let s=d.snapshot()?;let cfg=d.config(&s);let id:String=field(&payload,"id")?;let p=cfg.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&p.router.is_none()).context("Choose a saved source")?;
    let secret=if p.probe_auth_secret.is_empty(){None}else{Some(DpapiVault::new(d.root.join("secrets")).get(&p.probe_auth_secret)?)};
    let token=secret.as_ref().map(|x|std::str::from_utf8(x)).transpose()?;
    let(status,info)=discovery::probe_origin(&p.endpoint,p.origin,p.lan_authorized,true,token).await;
