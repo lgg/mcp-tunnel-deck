@@ -10,7 +10,7 @@ use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
- ready:AtomicU8,tray:AtomicBool,quitting:AtomicBool,
+ ready:AtomicU8,tray:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,handoff_backend::Settings,String)>>,
  save_inflight:Mutex<Option<(u64,Instant)>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,
@@ -109,7 +109,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "summary_cancel"=>{*d.preview.lock().map_err(|_|anyhow!("Preview lock unavailable"))?=None;Ok(Value::Null)},
  "summary_send"=>{d.editable(&s)?;if !field::<bool>(&p,"confirmed")?||s.handoff_busy{bail!("Review the exact summary input first");}let(id,settings,input)=d.preview.lock().map_err(|_|anyhow!("Preview lock unavailable"))?.take().context("No reviewed summary")?;d.send(Action::Summarize(id,settings,input))},
  "client_version"=>d.send(Action::CheckClientVersion),"client_check"=>d.send(Action::CheckClient),"client_install"=>d.send(Action::InstallClient),
- "app_check"=>d.send(Action::CheckApp),"app_stage"=>d.send(Action::StageApp),"app_apply"=>{if !field::<bool>(&p,"confirmed")?{bail!("Confirm update");}d.send(Action::ApplyStaged)},
+ "app_check"=>d.send(Action::CheckApp),"app_stage"=>d.send(Action::StageApp),"app_apply"=>{if d.drafts.load(Ordering::Acquire){bail!("Save or discard drafts before updating");}if !field::<bool>(&p,"confirmed")?{bail!("Confirm update");}d.send(Action::ApplyStaged)},
  "update_discard"=>d.send(Action::DiscardUpdateIntent),"export_diagnostics"=>d.send(Action::ExportDiagnostics),"doctor"=>d.send(Action::Doctor(id()?)),
  "open_https"=>open_https(&field::<String>(&p,"url")?),
  _=>bail!("Unknown operation")
@@ -120,6 +120,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
  let d=state.inner().clone();
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
+ if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
  if op=="window"{
   let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
   let _serial=d.transition.lock().await;
@@ -127,7 +128,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   let result:Result<()>=match action.as_str(){
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
     "drag" if label==MINI=>window.start_dragging().map_err(Into::into),
-    "quit"=>{if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
+    "quit"=>{if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){let _=show_main(app);Err(anyhow!("Save or discard the dashboard drafts first"))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
  tauri::async_runtime::spawn_blocking(move||data(&d,&label,&op,payload).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?
@@ -156,9 +157,9 @@ fn keep_on_screen(w:&WebviewWindow,preferred:Option<[i32;2]>)->Result<()>{
  }Ok(())
 }
 fn toggle_mini(app:&AppHandle,d:&Desktop)->Result<()>{
- let m=get(app,MINI)?;if m.is_visible()?{return show_main(app);}
+ let m=get(app,MINI)?;if m.is_visible()?{let before=m.outer_position()?;keep_on_screen(&m,None)?;if m.outer_position()?!=before{return Ok(());}return show_main(app);}
  if d.ready.load(Ordering::Acquire)&2==0{bail!("Mini View is still initializing");}
- let c=d.config(&d.snapshot()?);m.set_always_on_top(c.widget_always_on_top)?;keep_on_screen(&m,None)?;m.show()?;m.unminimize()?;
+ let c=d.config(&d.snapshot()?);m.set_always_on_top(c.widget_always_on_top)?;keep_on_screen(&m,None)?;m.show()?;m.unminimize()?;m.set_focus()?;
  if m.is_visible()?{get(app,MAIN)?.hide()?;get(app,PANEL)?.hide()?;}Ok(())
 }
 fn hide_all(app:&AppHandle,d:&Desktop)->Result<()>{
@@ -171,7 +172,7 @@ fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{
  keep_on_screen(&p,Some([x-size.width as i32/2,y]))?;p.show()?;p.set_focus()?;Ok(())
 }
 fn begin_exit(app:&AppHandle,d:&Shared,for_update:bool){
- if !for_update&&d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){return;}
+ if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true)){return;}
  if d.quitting.swap(true,Ordering::AcqRel){return;}
  let _=d.controller.tx.send(Action::Shutdown);
  let app=app.clone();let d=d.clone();
@@ -185,7 +186,7 @@ fn install_events(w:&WebviewWindow,d:&Shared){
   WindowEvent::CloseRequested{api,..}=>{
    if d.quitting.load(Ordering::Acquire){return;}api.prevent_close();
    let app=app.clone();let d=d.clone();let label=label.clone();
-   tauri::async_runtime::spawn(async move{let _serial=d.transition.lock().await;if label==MAIN{let close=d.snapshot().map(|s|d.config(&s).close_to_tray).unwrap_or(false);if close{let _=hide_all(&app,&d);}else{begin_exit(&app,&d,false);}}else if label==MINI{let _=show_main(&app);}else if let Ok(p)=get(&app,PANEL){let _=p.hide();}});
+   tauri::async_runtime::spawn(async move{let _serial=d.transition.lock().await;if label==MAIN{let close=d.snapshot().map(|s|d.config(&s).close_to_tray).unwrap_or(false);if close{let _=hide_all(&app,&d);}else if d.drafts.load(Ordering::Acquire){if let Ok(main)=get(&app,MAIN){let _=main.eval("document.getElementById('main-quit')?.click()");}}else{begin_exit(&app,&d,false);}}else if label==MINI{let _=show_main(&app);}else if let Ok(p)=get(&app,PANEL){let _=p.hide();}});
   },
   WindowEvent::Focused(false) if label==PANEL=>{let _=win.hide();},
   WindowEvent::Moved(pos) if label==MINI=>{if let Some(w)=&writer{if let Ok(bytes)=serde_json::to_vec(&[pos.x,pos.y]){w.submit(bytes);}}},
@@ -196,7 +197,7 @@ fn install_events(w:&WebviewWindow,d:&Shared){
 fn window(app:&tauri::App,label:&str,cache:&Path,main:bool,w:f64,h:f64)->Result<WebviewWindow>{
  let builder=WebviewWindowBuilder::new(app,label,WebviewUrl::App(format!("index.html?view={label}").into())).title(if main{"TunnelDeck"}else if label==MINI{"TunnelDeck Mini"}else{"TunnelDeck Tray"})
   .inner_size(w,h).visible(main).decorations(main).resizable(main).skip_taskbar(!main).always_on_top(!main)
-  .data_directory(cache.to_path_buf()).devtools(false).on_navigation(|url|{
+  .data_directory(cache.to_path_buf()).devtools(false).browser_accelerator_keys(false).on_navigation(|url|{
     matches!(url.scheme(),"http"|"https")&&url.host_str()==Some("tauri.localhost")||url.scheme()=="tauri"&&url.host_str()==Some("localhost")
   });
  let builder=if main{builder.min_inner_size(640.,460.)}else{builder};
@@ -220,7 +221,7 @@ fn monitor(app:AppHandle,d:Shared){
    }
    if d.autostart&&!auto_hidden&&ready==7&&d.tray.load(Ordering::Acquire){auto_hidden=true;let _=hide_all(&app,&d);}
    if let Ok(s)=d.snapshot(){if s.updates.exit_for_update{begin_exit(&app,&d,true);break;}}
-   if d.smoke&&!smoke_done&&ready==7&&resumed{
+   if d.smoke&&!smoke_done&&ready==7&&resumed&&d.snapshot().is_ok_and(|s|!s.startup_pending){
     smoke_done=true;let a=app.clone();let state=d.clone();
     tauri::async_runtime::spawn(async move{let result=smoke_cycle(&a,&state).await;if let Err(e)=result{let _=fs::write(state.root.join("native-shell-error.txt"),format!("Tauri smoke: {e:#}"));begin_exit(&a,&state,false);}});
    }
@@ -254,7 +255,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
 pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool)->Result<()>{
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch(config.clone(),root.clone(),true)?;
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke});
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1120.,760.)?;
