@@ -28,6 +28,8 @@ Open **Welcome**, choose or skip each of the five MCP adapters, follow its offic
 
 TunnelDeck brings local Model Context Protocol (MCP) services and their tunnel connections into a single control center. See what is running, distinguish local service health from tunnel readiness, start or stop managed processes, and investigate failures without juggling terminal windows.
 
+The Black Liquid Glass theme uses pointer-driven fading highlights, custom metallic SVG icons and bounded optical filters on supported WebView2 dialogs. Windows compositor blur is requested for translucent auxiliary windows where available; it is not external-window optical displacement. Reduced-motion/transparency preferences and unsupported effects fall back without blocking controls.
+
 The main dashboard, a compact always-on-top Mini View and a system tray panel give you three ways to manage the same infrastructure. Mini View and tray panel use separate Tauri webview windows. The mini is shown before the dashboard is hidden, and the power button requests normal controller shutdown. TunnelDeck is a bridge and diagnostic application, not an AI model or universal cloud connector.
 
 ## Features
@@ -35,7 +37,7 @@ The main dashboard, a compact always-on-top Mini View and a system tray panel gi
 | Area | What you can do |
 | --- | --- |
 | **Dashboard & tray** | Inspect status, start/stop/restart profiles, switch between the main window and native Mini View; use light or dark monochrome themes. |
-| **MCP discovery** | Inspect loopback HTTP/SSE endpoints, metadata and capabilities; add explicitly selected profiles. Optional authenticated probes and allowlisted STDIO-to-HTTP bridge. |
+| **MCP discovery** | Inspect loopback HTTP/SSE endpoints, metadata and capabilities; select a private LAN interface and check explicitly authorized URLs; add explicitly selected profiles. Optional authenticated probes and allowlisted STDIO-to-HTTP bridge. |
 | **Tunnel providers** | Use OpenAI tunnel-client, Cloudflare, ngrok or a custom adapter. Keep externally managed services separate from processes owned by TunnelDeck. |
 | **Recommended MCP** | Browse curated integrations, architecture-specific release assets, setup guides, prerequisites and local Docker MCP inventory. |
 | **Process management** | Configure executable/arguments, shell commands, working directories, environment, dependencies and bounded recovery. |
