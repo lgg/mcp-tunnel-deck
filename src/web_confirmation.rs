@@ -99,7 +99,7 @@ pub fn runtime_affected(config:&Config,id:&str)->BTreeSet<String>{
     affected
 }
 pub fn secret_affected(config:&Config,secret:&str)->BTreeSet<String>{
-    config.profiles.iter().filter(|p|p.probe_auth_secret==secret||p.secret_env.values().any(|id|id==secret)||p.tunnel.as_ref().is_some_and(|t|[t.provider_secret.as_str(),t.tunnel_id_secret.as_str(),t.api_key_secret.as_str(),t.lan_forward_secret.as_str(),t.remote_probe_secret.as_str()].contains(&secret))).map(|p|p.id.clone()).collect()
+    config.profiles.iter().filter(|p|p.probe_auth_secret.eq_ignore_ascii_case(secret)||p.secret_env.values().any(|id|id.eq_ignore_ascii_case(secret))||p.tunnel.as_ref().is_some_and(|t|[t.provider_secret.as_str(),t.tunnel_id_secret.as_str(),t.api_key_secret.as_str(),t.lan_forward_secret.as_str(),t.remote_probe_secret.as_str()].iter().any(|id|id.eq_ignore_ascii_case(secret)))).map(|p|p.id.clone()).collect()
 }
 #[cfg(test)]
 mod tests{

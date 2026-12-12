@@ -56,7 +56,7 @@ fn model(s:&Snapshot,c:&Config,cat:&Catalog)->Model{
  let status=match &s.gate{Gate::Disabled=>cat.get("disabled"),Gate::Allowed(_)=>cat.get("ip_allowed"),Gate::Mismatch(_)=>cat.get("ip_mismatch"),Gate::Unavailable=>cat.get("ip_unavailable")};
  Model{dark:c.dark,counts:[count.local,count.tunnels,count.waiting,count.offline],metrics:["widget_local","widget_tunnels","widget_waiting","widget_offline"].map(|k|cat.get(k).to_owned()),status:format!("{}: {status}",cat.get("ip_guard")),rows,actions:labels(cat)}
 }
-thread_local!{static MODEL:RefCell<Model>=RefCell::new(Model::default());static EVENTS:RefCell<Vec<Request>>=const{RefCell::new(Vec::new())};static DOWN:Cell<Option<(isize,Request)>>=const{Cell::new(None)};static SCROLL:Cell<usize>=const{Cell::new(0)};static KEY_FOCUS:Cell<Option<(isize,usize)>>=const{Cell::new(None)};}
+thread_local!{static MODEL:RefCell<Model>=RefCell::new(Model::default());static EVENTS:RefCell<Vec<Request>>=const{RefCell::new(Vec::new())};static DOWN:Cell<Option<(isize,Request)>>=const{Cell::new(None)};static DRAG:Cell<Option<(i32,i32,i32,i32)>>=const{Cell::new(None)};static SCROLL:Cell<usize>=const{Cell::new(0)};static KEY_FOCUS:Cell<Option<(isize,usize)>>=const{Cell::new(None)};}
 fn event(r:Request){EVENTS.with(|q|{if let Ok(mut q)=q.try_borrow_mut(){q.push(r);}})}
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().filter(|n|*n!=0).chain(Some(0)).collect()}
 fn xy(l:LPARAM)->(i32,i32){((l as u16 as i16) as i32,((l>>16) as u16 as i16) as i32)}
@@ -71,7 +71,7 @@ fn hit(kind:isize,x:i32,y:i32)->Option<Request>{buttons(kind).iter().find(|(r,_)
 fn next_focus(kind:isize,previous:Option<(isize,usize)>,back:bool)->usize{let len=buttons(kind).len();match previous{Some((k,i)) if k==kind&&i<len=>if back{(i+len-1)%len}else{(i+1)%len},_=>if back{len-1}else{0}}}
 fn clear_press(kind:isize){DOWN.with(|a|{if a.get().is_some_and(|(k,_)|k==kind){a.set(None);}});}
 fn clear_focus(kind:isize){KEY_FOCUS.with(|a|{if a.get().is_some_and(|(k,_)|k==kind){a.set(None);}});}
-unsafe fn cancel_press(hwnd:HWND){clear_press(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if GetCapture()==hwnd{ReleaseCapture();}}
+unsafe fn cancel_press(hwnd:HWND){clear_press(GetWindowLongPtrW(hwnd,GWLP_USERDATA));DRAG.with(|d|d.set(None));if GetCapture()==hwnd{ReleaseCapture();}}
 unsafe fn dpi(hwnd:HWND)->u32{GetDpiForWindow(hwnd).max(96)}
 unsafe fn rect(hwnd:HWND)->RECT{let mut r:RECT=std::mem::zeroed();GetWindowRect(hwnd,&mut r);r}
 unsafe fn resize_region(hwnd:HWND){let mut r:RECT=std::mem::zeroed();if GetClientRect(hwnd,&mut r)!=0{let radius=px(20,dpi(hwnd));let reg=CreateRoundRectRgn(0,0,r.right+1,r.bottom+1,radius,radius);if !reg.is_null()&&SetWindowRgn(hwnd,reg,1)==0{DeleteObject(reg);}}}
@@ -80,13 +80,13 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
  match msg{
   WM_ERASEBKGND=>1,
   WM_PAINT=>{paint(hwnd,kind);0},
-  WM_NCHITTEST if kind==MINI=>{let (sx,sy)=xy(l);let r=rect(hwnd);let d=dpi(hwnd);let (x,y)=(logical(sx-r.left,d),logical(sy-r.top,d));if (0..43).contains(&y)&&hit(kind,x,y).is_none(){HTCAPTION as LRESULT}else{HTCLIENT as LRESULT}},
-  WM_LBUTTONDOWN=>{let(x,y)=xy(l);let d=dpi(hwnd);let target=hit(kind,logical(x,d),logical(y,d));if target.is_some(){SetCapture(hwnd);}DOWN.with(|a|a.set(target.map(|r|(kind,r))));clear_focus(kind);InvalidateRect(hwnd,null(),0);0},
-  WM_LBUTTONUP=>{let(x,y)=xy(l);let d=dpi(hwnd);let up=hit(kind,logical(x,d),logical(y,d));let down=DOWN.with(|a|{let v=a.get();if v.is_some_and(|(k,_)|k==kind){a.set(None);v}else{None}});if GetCapture()==hwnd{ReleaseCapture();}if let Some(action)=up{if down==Some((kind,action)){event(action);}}0},
+  WM_NCHITTEST if kind==MINI=>HTCLIENT as LRESULT,
+  WM_LBUTTONDOWN=>{let(x,y)=xy(l);let d=dpi(hwnd);let target=hit(kind,logical(x,d),logical(y,d));if target.is_some(){SetCapture(hwnd);}else if kind==MINI&&(0..43).contains(&logical(y,d)){let r=rect(hwnd);DRAG.with(|v|v.set(Some((r.left+x,r.top+y,r.left,r.top))));SetCapture(hwnd);}DOWN.with(|a|a.set(target.map(|r|(kind,r))));clear_focus(kind);InvalidateRect(hwnd,null(),0);0},
+  WM_LBUTTONUP=>{let(x,y)=xy(l);let d=dpi(hwnd);let up=hit(kind,logical(x,d),logical(y,d));let dragged=DRAG.with(|v|v.take().is_some());if dragged{event(Request::SavePosition);}let down=DOWN.with(|a|{let v=a.get();if v.is_some_and(|(k,_)|k==kind){a.set(None);v}else{None}});if GetCapture()==hwnd{ReleaseCapture();}if let Some(action)=up{if down==Some((kind,action)){event(action);}}0},
   WM_CANCELMODE=>{cancel_press(hwnd);DefWindowProcW(hwnd,msg,w,l)},
-  WM_CAPTURECHANGED=>{clear_press(kind);DefWindowProcW(hwnd,msg,w,l)},
+  WM_CAPTURECHANGED=>{clear_press(kind);DRAG.with(|v|v.set(None));DefWindowProcW(hwnd,msg,w,l)},
   WM_SHOWWINDOW if w==0=>{cancel_press(hwnd);clear_focus(kind);DefWindowProcW(hwnd,msg,w,l)},
-  WM_MOUSEMOVE=>{let(x,y)=xy(l);let d=dpi(hwnd);if w&1==0{cancel_press(hwnd);}else if DOWN.with(|a|a.get().is_some_and(|(k,r)|k==kind&&hit(kind,logical(x,d),logical(y,d))!=Some(r))){clear_press(kind);}InvalidateRect(hwnd,null(),0);0},
+  WM_MOUSEMOVE=>{let(x,y)=xy(l);let d=dpi(hwnd);if w&1==0{cancel_press(hwnd);}else if kind==MINI&&GetCapture()==hwnd&&DRAG.with(|v|v.get().is_some()){if let Some((sx,sy,ox,oy))=DRAG.with(|v|v.get()){let r=rect(hwnd);SetWindowPos(hwnd,null_mut(),ox+r.left+x-sx,oy+r.top+y-sy,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);}}else if DOWN.with(|a|a.get().is_some_and(|(k,r)|k==kind&&hit(kind,logical(x,d),logical(y,d))!=Some(r))){clear_press(kind);}InvalidateRect(hwnd,null(),0);0},
   WM_MOUSEWHEEL if kind==PANEL=>{let delta=((w>>16) as u16 as i16) as i32;let max=MODEL.with(|m|m.try_borrow().map(|m|m.rows.len().saturating_sub(4)).unwrap_or(0));SCROLL.with(|s|s.set(if delta>0{s.get().saturating_sub(1)}else{(s.get()+1).min(max)}));InvalidateRect(hwnd,null(),0);0},
   WM_ACTIVATE=>{if w as u16==WA_INACTIVE as u16{cancel_press(hwnd);clear_focus(kind);InvalidateRect(hwnd,null(),0);if kind==PANEL{event(Request::PanelBlur);}}DefWindowProcW(hwnd,msg,w,l)},
   WM_KILLFOCUS=>{clear_focus(kind);InvalidateRect(hwnd,null(),0);DefWindowProcW(hwnd,msg,w,l)},
@@ -174,17 +174,17 @@ unsafe fn main_visible(hwnd:HWND)->bool{IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)
 unsafe fn show_main(main:HWND,_mini:HWND,_panel:HWND,ctx:&egui::Context,view:&AtomicU8){
  // Keep auxiliary controls reachable until the root thread has processed its asynchronous show.
  if ShowWindowAsync(main,if IsIconic(main)!=0{SW_RESTORE}else{SW_SHOW})!=0||main_visible(main){view.store(View::Restoring as u8,Ordering::Release);}
- ctx.request_repaint_of(egui::ViewportId::ROOT);
+ PostMessageW(main,WM_NULL,0,0);
 }
 unsafe fn toggle_mini(main:HWND,mini:HWND,panel:HWND,ctx:&egui::Context,view:&AtomicU8,saved:Option<[i32;2]>,top:bool){
  if IsWindowVisible(mini)!=0&&view.load(Ordering::Acquire)==View::Mini as u8{
   let r=rect(mini);let(_,_,on_screen)=work(POINT{x:r.left,y:r.top});
   if on_screen{show_main(main,mini,panel,ctx,view);return;}
  }
- if !place_mini(mini,saved,top){show_main(main,mini,panel,ctx,view);return;}ShowWindow(mini,SW_SHOW);UpdateWindow(mini);SetForegroundWindow(mini);
+ if !place_mini(mini,saved,top){show_main(main,mini,panel,ctx,view);return;}ShowWindow(mini,SW_SHOWNOACTIVATE);InvalidateRect(mini,null(),0);
  if IsWindowVisible(mini)!=0{if ShowWindowAsync(main,SW_HIDE)!=0{ShowWindow(panel,SW_HIDE);view.store(View::Mini as u8,Ordering::Release);}else{show_main(main,mini,panel,ctx,view);}}
 }
-unsafe fn toggle_panel(panel:HWND,x:i32,top:i32,bottom:i32){if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);}else if place_panel(panel,x,top,bottom){SCROLL.with(|s|s.set(0));ShowWindow(panel,SW_SHOW);UpdateWindow(panel);SetForegroundWindow(panel);}}
+unsafe fn toggle_panel(panel:HWND,x:i32,top:i32,bottom:i32){if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);}else if place_panel(panel,x,top,bottom){SCROLL.with(|s|s.set(0));ShowWindow(panel,SW_SHOW);InvalidateRect(panel,null(),0);}}
 unsafe fn button_point(hwnd:HWND,x:i32,y:i32)->LPARAM{let d=dpi(hwnd);((px(y,d) as isize)<<16)|(px(x,d) as isize&0xffff)}
 unsafe fn click(hwnd:HWND,x:i32,y:i32){let l=button_point(hwnd,x,y);PostMessageW(hwnd,WM_LBUTTONDOWN,1,l);PostMessageW(hwnd,WM_LBUTTONUP,0,l);}
 #[allow(clippy::too_many_arguments)]
@@ -227,7 +227,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
    Request::Start=>{let _=controller.send(Action::StartAll);},Request::Stop=>{let _=controller.send(Action::StopAll);},
    Request::SavePosition=>{saved=save_position(&root,mini);},
    Request::DisplayChange=>{if IsWindowVisible(mini)!=0{let r=rect(mini);place_mini(mini,Some([r.left,r.top]),config.widget_always_on_top);saved=save_position(&root,mini);}ShowWindow(panel,SW_HIDE);},
-   Request::Quit=>{let marker=root.join("gui-smoke-quit");let marked=smoke.load(Ordering::Acquire)==1&&mcp_tunnel_deck::config::atomic_write(&marker,b"native tray panel quit action").is_ok();let old_exit=exit.swap(true,Ordering::SeqCst);ShowWindowAsync(main,SW_RESTORE);if PostMessageW(main,WM_CLOSE,0,0)==0{exit.store(old_exit,Ordering::SeqCst);if marked{let _=std::fs::remove_file(marker);}}ctx.request_repaint_of(egui::ViewportId::ROOT);},
+   Request::Quit=>{let marker=root.join("gui-smoke-quit");let marked=smoke.load(Ordering::Acquire)==1&&mcp_tunnel_deck::config::atomic_write(&marker,b"native tray panel quit action").is_ok();let old_exit=exit.swap(true,Ordering::SeqCst);ShowWindowAsync(main,SW_RESTORE);if PostMessageW(main,WM_CLOSE,0,0)==0{exit.store(old_exit,Ordering::SeqCst);if marked{let _=std::fs::remove_file(marker);}}PostMessageW(main,WM_NULL,0,0);},
    Request::Shutdown=>{running=false;break;},
    Request::Smoke=>{if smoke_phase==0{smoke_phase=1;smoke_at=Instant::now();toggle_mini(main,mini,panel,&ctx,&view,saved,config.widget_always_on_top);}},
    Request::SmokeQuit=>{if smoke_phase==9&&smoke.load(Ordering::Acquire)==1{let r=rect(main);toggle_panel(panel,r.left+100,r.bottom,r.bottom);if IsWindowVisible(panel)!=0{click(panel,100,340);}}}
@@ -236,7 +236,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
   if view.load(Ordering::Acquire)==View::Restoring as u8&&main_visible(main){
    // Two or more observations spanning 100ms avoid dismissing the mini while an earlier Hide is queued.
    let since=restore_visible_since.get_or_insert_with(Instant::now);
-   if since.elapsed()>=Duration::from_millis(100){ShowWindow(mini,SW_HIDE);ShowWindow(panel,SW_HIDE);view.store(View::Main as u8,Ordering::Release);restore_visible_since=None;ctx.request_repaint_of(egui::ViewportId::ROOT);}
+   if since.elapsed()>=Duration::from_millis(100){ShowWindow(mini,SW_HIDE);ShowWindow(panel,SW_HIDE);view.store(View::Main as u8,Ordering::Release);restore_visible_since=None;PostMessageW(main,WM_NULL,0,0);}
   }else{restore_visible_since=None;}
   if refresh.elapsed()>=Duration::from_millis(500){
    refresh=Instant::now();if let Ok(s)=snapshot.try_lock(){if let Some(c)=&s.saved_config{latest_config=c.clone();}}
@@ -255,8 +255,8 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
    else{match smoke_phase{
     1 if IsWindowVisible(mini)!=0&&IsWindowVisible(main)==0=>{
      let r=rect(mini);let d=dpi(mini);let l=((r.top+px(18,d)) as u16 as isize)<<16|((r.left+px(70,d)) as u16 as isize);
-     if SendMessageW(mini,WM_NCHITTEST,0,l)!=HTCAPTION as LRESULT{smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{
-      SetWindowPos(mini,null_mut(),r.left-10,r.top+10,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);let actual=rect(mini);moved=Some([actual.left,actual.top]);if moved==Some([r.left,r.top]){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{PostMessageW(mini,WM_EXITSIZEMOVE,0,0);smoke_phase=2;}
+     if SendMessageW(mini,WM_NCHITTEST,0,l)!=HTCLIENT as LRESULT{smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{
+      SendMessageW(mini,WM_LBUTTONDOWN,1,button_point(mini,70,18));SendMessageW(mini,WM_MOUSEMOVE,1,button_point(mini,60,28));SendMessageW(mini,WM_LBUTTONUP,0,button_point(mini,70,18));let actual=rect(mini);moved=Some([actual.left,actual.top]);if moved==Some([r.left,r.top]){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{smoke_phase=2;}
      }},
     2 if moved.is_some()&&load_position(&root)==moved=>{
      // A canceled native press must not emit a Main request on a later release.
@@ -268,7 +268,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
     5 if IsWindowVisible(mini)!=0&&IsWindowVisible(main)==0=>{let r=rect(mini);toggle_panel(panel,r.left+100,r.bottom,r.bottom);smoke_phase=6;},
     6 if IsWindowVisible(panel)!=0=>{KEY_FOCUS.with(|a|a.set(None));for _ in 0..3{SendMessageW(panel,WM_KEYDOWN,VK_RIGHT as WPARAM,0);}SendMessageW(panel,WM_KEYDOWN,VK_RETURN as WPARAM,0);smoke_phase=7;},
     7 if IsWindowVisible(main)==0&&IsWindowVisible(mini)==0&&IsWindowVisible(panel)==0=>{event(Request::Main);smoke_phase=8;},
-    8 if main_visible(main)&&view.load(Ordering::Acquire)==View::Main as u8&&IsWindowVisible(mini)==0=>{smoke.store(1,Ordering::Release);smoke_phase=9;ctx.request_repaint_of(egui::ViewportId::ROOT);},
+    8 if main_visible(main)&&view.load(Ordering::Acquire)==View::Main as u8&&IsWindowVisible(mini)==0=>{smoke.store(1,Ordering::Release);smoke_phase=9;PostMessageW(main,WM_NULL,0,0);},
     _=>{}
    }}
   }
