@@ -158,6 +158,10 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  let d=state.inner().clone();
  #[cfg(windows)]
  if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
+ if op=="relay_schedule"&&label==MAIN{
+   let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm the exact scheduled task");}let (tx,rx)=tokio::sync::oneshot::channel();d.send(Action::RelaySchedule(field(&payload,"kind")?,field(&payload,"target")?,field(&payload,"key")?,field(&payload,"delay")?,tx))?;let job=tokio::time::timeout(Duration::from_secs(10),rx).await.context("Task acknowledgement timed out; inspect the queue before retrying")??.map_err(anyhow::Error::msg)?;val(job)}.await;return result.map_err(|e|e.to_string());
+ }
+ if op=="probe_endpoint"&&label==MAIN{let endpoint:String=field(&payload,"endpoint").map_err(|e|e.to_string())?;discovery::validate_endpoint(&endpoint).map_err(|e|e.to_string())?;let (status,_)=discovery::probe_outcome(&endpoint,false).await;return Ok(json!({"status":status.key()}));}
  if op=="provider_latest"&&label==MAIN{let kind:String=field(&payload,"kind").map_err(|e|e.to_string())?;let result:Result<Value>=async{let tag=mcp_tunnel_deck::updates::public_provider_release(&kind).await?;val(tag)}.await;return result.map_err(|e|e.to_string());}
  if op=="provider_version"&&label==MAIN{
   let result:Result<Value>=async{let kind:String=field(&payload,"kind")?;let path:PathBuf=field(&payload,"path")?;let binary=mcp_tunnel_deck::platform::validate_provider_executable(&kind,&path)?;if kind=="custom"{return val(json!({"path":binary,"version":null}));}if !field::<bool>(&payload,"confirmed")?{bail!("Confirm executing the selected client for version inspection");}let version=mcp_tunnel_deck::platform::provider_version(&kind,&binary).await?;val(json!({"path":binary,"version":version}))}.await;return result.map_err(|e|e.to_string());

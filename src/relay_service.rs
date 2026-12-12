@@ -79,6 +79,14 @@ impl RelayRuntime{
     }
     pub fn alive(&self)->bool{self.shared.alive.load(Ordering::Acquire)&&!self.server.is_finished()&&!self.worker.is_finished()}
     pub(crate) fn set_authorization(&self,authorization:Authorization){if let Ok(mut a)=self.shared.authorization.lock(){*a=authorization;}}
+    pub(crate) fn schedule_local(&self,kind:&str,target:&str,key:&str,delay:i64)->Result<relay::Job>{
+        self.shared.check_schedule()?;
+        match kind{
+            "probe" if target.is_empty()=>self.shared.with_queue(|q|q.schedule("probe","","",key,delay,5,relay::now())),
+            "chat"=>{if !self.shared.config.chat_enabled{anyhow::bail!("Chat scheduling disabled locally");}let approved=self.shared.config.targets.get(target).context("Unknown local target alias")?;let fp=approved.fingerprint()?;self.shared.with_queue(|q|q.schedule("chat",target,&fp,key,delay,approved.max_per_day,relay::now()))},
+            _=>anyhow::bail!("Unknown task kind")
+        }
+    }
     pub fn jobs(&self)->Result<Vec<relay::Job>>{self.shared.with_queue(|q|q.list(100))}
     pub fn paused(&self)->Result<bool>{self.shared.with_queue(|q|q.paused())}
     pub fn pause(&self,value:bool)->Result<()>{self.shared.with_queue(|q|q.set_paused(value))}
