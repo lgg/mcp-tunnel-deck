@@ -152,19 +152,31 @@ fn public_ip(ip:IpAddr)->bool{
         IpAddr::V6(v)=>{let s=v.segments();(s[0]&0xe000)==0x2000&&s[0]!=0x2002&&!(s[0]==0x2001&&(s[1]<0x0200||s[1]==0xdb8))&&s[0]!=0x3fff},
     }
 }
-async fn remote_addresses(u:&reqwest::Url)->Result<Vec<std::net::SocketAddr>>{
-    let host=u.host_str().context("Missing remote hostname")?;
+async fn remote_addresses(host:&str)->Result<Vec<std::net::SocketAddr>>{
     let addresses:Vec<_>=tokio::time::timeout(Duration::from_secs(3),tokio::net::lookup_host((host,443))).await??.take(33).collect();
     if addresses.is_empty()||addresses.len()>32||addresses.iter().any(|a|!public_ip(a.ip())){bail!("Remote DNS must resolve only to public addresses");}
     Ok(addresses)
 }
 async fn remote_client(u:&reqwest::Url)->Result<reqwest::Client>{
- let addresses=remote_addresses(u).await?;let host=u.host_str().context("Missing remote hostname")?;
+ let host=u.host_str().context("Missing remote hostname")?;let addresses=remote_addresses(host).await?;
  Ok(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(host,&addresses).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(8)).build()?)
+}
+// Resolve on connection, not aggregate startup. Every resolution is checked as
+// a whole and passed directly to the connector; no unchecked second lookup.
+struct PublicResolver{host:String}
+impl reqwest::dns::Resolve for PublicResolver{
+ fn resolve(&self,name:reqwest::dns::Name)->reqwest::dns::Resolving{
+  let host=self.host.clone();let exact=name.as_str()==host;
+  Box::pin(async move{
+   if !exact{return Err(Box::new(std::io::Error::other("Unreviewed DNS hostname")) as Box<dyn std::error::Error+Send+Sync>);}
+   let addresses=remote_addresses(&host).await.map_err(|_|Box::new(std::io::Error::other("Public MCP DNS unavailable or prohibited")) as Box<dyn std::error::Error+Send+Sync>)?;
+   Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+  })
+ }
 }
 pub(crate) async fn router_client(u:&reqwest::Url,origin:Origin)->Result<reqwest::Client>{
  let builder=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(300));
- if origin==Origin::Remote{let addresses=remote_addresses(u).await?;let host=u.host_str().context("Missing remote hostname")?;return Ok(builder.resolve_to_addrs(host,&addresses).build()?);}
+ if origin==Origin::Remote{let checked=validate_remote(u.as_str())?;let host=checked.host_str().context("Missing remote hostname")?.to_owned();return Ok(builder.dns_resolver(std::sync::Arc::new(PublicResolver{host})).build()?);}
  Ok(builder.build()?)
 }
 pub async fn probe_remote(input:&str,token:Option<&str>)->ProbeStatus{
@@ -441,3 +453,5 @@ mod lan_origin_tests {
  #[test]fn ipv4_host_bits_follow_actual_prefix(){let mut i=LanInterface{id:"fixture".into(),name:"fixture".into(),address:"192.168.10.8".parse().unwrap(),prefix:23};let ok=|i:&LanInterface,ip:&str|i.allows(ip.parse().unwrap());assert!(ok(&i,"192.168.10.255"));assert!(ok(&i,"192.168.11.0"));assert!(!ok(&i,"192.168.10.0"));assert!(!ok(&i,"192.168.11.255"));i.prefix=28;assert!(!ok(&i,"192.168.10.15"));assert!(ok(&i,"192.168.10.14"));i.prefix=31;assert!(ok(&i,"192.168.10.9"));}
  #[test]fn dedup_preserves_explicit_port(){let i=LanInterface{id:"fixture".into(),name:"fixture".into(),address:"192.168.10.8".parse().unwrap(),prefix:24};let a="http://192.168.10.20:80/mcp".to_owned();let b="http://192.168.10.20:080/mcp".to_owned();assert_eq!(lan_targets(&i,&[a.clone(),b]).unwrap(),vec![a]);}
 }
+
+#[cfg(test)]#[tokio::test]async fn router_remote_client_is_constructed_without_dns(){let u=validate_remote("https://nonexistent.example.com/mcp").unwrap();assert!(router_client(&u,Origin::Remote).await.is_ok());}

@@ -93,12 +93,13 @@ pub(crate) fn docker_binary()->Result<PathBuf>{
  #[cfg(windows)]if let Some(root)=std::env::var_os("ProgramFiles"){candidates.push(PathBuf::from(root).join("Docker").join("Docker").join("resources").join("bin").join(filename));}
  candidates.into_iter().find(|p|crate::sessions::plain_file(p)).context("Docker CLI not detected")
 }
-pub async fn docker_inventory()->Result<DockerInventory>{
+pub async fn docker_inventory()->Result<DockerInventory>{let exe=docker_binary()?;let context=crate::source_setup::docker_context(&exe).await?;docker_inventory_for(&exe,&context).await}
+pub(crate) async fn docker_inventory_for(exe:&std::path::Path,context:&str)->Result<DockerInventory>{
  use tokio::io::AsyncReadExt;
  use anyhow::Context;
- let exe=docker_binary()?;
  let mut cmd=tokio::process::Command::new(exe);
- cmd.args(["mcp","profile","list","--format","json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+ crate::source_setup::docker_environment(&mut cmd);
+ cmd.args(["--context",context,"mcp","profile","list","--format","json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
  #[cfg(windows)]cmd.creation_flags(0x08000000);
  let mut wrapped=crate::owned_process::command(cmd,true);
  let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Cannot start Docker CLI")?;
@@ -128,9 +129,10 @@ pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
  use rmcp::{ServiceExt,model::ClientInfo,transport::TokioChildProcess};
  use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
  if !safe_identifier(id)||id.starts_with('-'){bail!("Invalid Docker profile ID");}
- let exe=docker_binary()?;
- let mut cmd=tokio::process::Command::new(exe);
- cmd.args(["mcp","gateway","run","--profile",id]).kill_on_drop(true);
+ let exe=docker_binary()?;let context=crate::source_setup::docker_context(&exe).await?;
+ let inventory=docker_inventory_for(&exe,&context).await?;anyhow::ensure!(inventory.profiles.iter().any(|p|p.id==id),"Unknown Docker profile");
+ let mut cmd=tokio::process::Command::new(exe);crate::source_setup::docker_environment(&mut cmd);
+ cmd.args(["--context",&context,"mcp","gateway","run","--profile",id,"--watch=false","--log-calls=false","--block-secrets=true"]).kill_on_drop(true);
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}

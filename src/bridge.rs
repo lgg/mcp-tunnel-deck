@@ -30,6 +30,7 @@ pub struct Settings{
  #[serde(default)]pub owner_profile:Option<String>,
  #[serde(default)]pub executable_sha256:Option<String>,
  #[serde(default)]pub network:Option<NetworkSource>,
+ #[serde(default)]pub docker:Option<crate::source_setup::DockerBinding>,
 }
 impl Settings{
  pub fn validate(&self)->Result<()>{
@@ -44,6 +45,7 @@ impl Settings{
   if self.env.len()>32||self.env.iter().any(|(k,v)|k.is_empty()||k.contains(['=','\0'])||v.len()>32768||v.contains('\0')){bail!("Invalid bridge environment");}
   if self.owner_profile.is_some(){crate::source_setup::validate_environment(&self.env,&self.secret_env)?;}else if !self.secret_env.is_empty(){bail!("Legacy bridge may not carry generic secret references");}
   if let Some(id)=&self.owner_profile{anyhow::ensure!(self.managed_config&&crate::source_setup::valid_id(id)&&(self.network.is_some()||self.executable_sha256.as_ref().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid managed bridge owner or executable digest");}
+  if let Some(binding)=&self.docker{binding.validate()?;anyhow::ensure!(self.owner_profile.is_some()&&self.network.is_none()&&self.args==binding.args()&&self.env.len()==1&&self.env.get("DOCKER_CONTEXT")==Some(&binding.context)&&self.secret_env.is_empty(),"Docker settings differ from reviewed binding");}
   self.ip.validate()
  }
  pub fn load(path:&Path)->Result<Self>{if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
@@ -117,6 +119,7 @@ async fn open_client(settings:&Settings,vault:Option<&dyn SecretProvider>)->Resu
   let token=token.as_ref().map(|t|std::str::from_utf8(t)).transpose()?;
   return tokio::time::timeout(Duration::from_secs(15),crate::discovery::open_legacy_sse(u,http,token)).await?;
  }
+ if let Some(binding)=&settings.docker{binding.verify(&settings.executable).await?;}
  let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
  configure_child(&mut cmd,settings,vault)?;
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);

@@ -178,7 +178,7 @@ pub fn stdio_settings_with_adb(kind:&str,runtime:&Path,root:&Path,port:u16,allow
  };
  env.insert("PATH".into(),fresh_child_path(preferred)?);
  let cwd=root.join("adapter-runtime").join(kind);crate::platform::secure_private_directory(&cwd)?;
- let settings=crate::bridge::Settings{executable:runtime,args,cwd,port,env,allowed_tools:allowed,token_secret_ref:"preview-token".into(),allow_unauthenticated_local:false,ip,managed_config:true,secret_env:BTreeMap::new(),owner_profile:None,executable_sha256:None,network:None};
+ let settings=crate::bridge::Settings{executable:runtime,args,cwd,port,env,allowed_tools:allowed,token_secret_ref:"preview-token".into(),allow_unauthenticated_local:false,ip,managed_config:true,secret_env:BTreeMap::new(),owner_profile:None,executable_sha256:None,network:None,docker:None};
  settings.validate()?;Ok(settings)
 }
 pub async fn validate_stdio_runtime(kind:&str,runtime:&Path)->Result<()>{
