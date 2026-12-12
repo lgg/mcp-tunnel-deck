@@ -644,5 +644,16 @@
   "begin_tunnels_ui": "Настроить туннели",
   "complete_local_ui": "MCP готов — продолжить",
   "chatgpt_settings_ui": "Открыть настройки ChatGPT",
-  "next_tunnel_ui": "Следующий туннель"
+  "next_tunnel_ui": "Следующий туннель",
+  "adapter_endpoint_conflict_ui": "Этот адрес уже назначен другому профилю. Выберите его явно или измените его адрес перед добавлением адаптера.",
+  "runtime_selected_ui": "Выбран путь к среде — проверьте его",
+  "runtime_detected_unverified_ui": "NPX найден — версия не проверена",
+  "node_includes_npx_ui": "Установите актуальный Node.js LTS для Windows (MSI) с npm: NPX входит в комплект. После установки повторите проверку версий; отдельно устанавливать NPX обычно не нужно.",
+  "adb_install_hint_ui": "Распакуйте Android platform-tools, добавьте папку в пользовательский PATH или в Android SDK, затем обновите обнаружение. Включите отладку по USB и подтвердите разрешение на устройстве.",
+  "setup_adapter_progress_ui": "Встроенные MCP настроены или пропущены:",
+  "adb_path_ui": "Путь к adb.exe (если не найден автоматически)",
+  "running_processes_ui": "Запущенные отслеживаемые процессы:",
+  "tunnels_running_ui": "туннелей",
+  "setup_skipped_count_ui": "Пропущено MCP:",
+  "use_detected_client_ui": "Использовать найденный tunnel-client"
 }

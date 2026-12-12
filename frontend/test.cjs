@@ -27,9 +27,17 @@ assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(Object.keys(pages))'
 assert.equal(vm.runInContext('Object.keys(pages)[0]',env),"welcome");
 assert.equal(vm.runInContext('Object.keys(pages).at(-1)',env),"settings");
 assert.equal(vm.runInContext('builtins.length',env),5);
+assert.equal(vm.runInContext('adapterMatch([{id:"custom",endpoint:"http://127.0.0.1:9010/mcp"}],{id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp"})',env),"conflict");
+assert.equal(vm.runInContext('adapterMatch([{id:"browser-neo",endpoint:"http://127.0.0.1:9011/mcp"}],{id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp"}).id',env),"browser-neo");
+assert.equal(vm.runInContext('adapterMatch([{id:"browser-neo",tunnel:{}}],{id:"browser-neo"})',env),"conflict");
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(runningCounts([{pid:42,state:"running",healthy:false},{pid:43,state:"running",provider:"OpenAI"},{state:"external",healthy:true},{pid:44,state:"backoff"}]))',env)),[1,1]);
+assert.equal(vm.runInContext('(()=>{S={entries:[{id:"browser-neo",pid:42,desired:true}],records:[{endpoint:"http://127.0.0.1:9010/mcp",origin:"local",secret:"",fresh:true,status:"reachable"}]};setupChoice="browser-neo";const p={id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"observe"};return wizardLocalReady(p)})()',env),false);
+assert.equal(vm.runInContext('wizardLocalReady({id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"direct",browser_watch:true})',env),true);
+assert.equal(vm.runInContext('(()=>{resetRuntime({id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",mode:"direct",executable:"D:/BrowserOS/browseros.exe"},"browser-neo");return setupPath})()',env),"D:/BrowserOS/browseros.exe");
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(pendingTunnelIds(["a","b","c"],["b"],[{id:"a",endpoint:"http://127.0.0.1:8000/mcp"},{id:"b",endpoint:"http://127.0.0.1:8001/mcp"}]))',env)),["a"]);
 assert.equal(vm.runInContext('connectionGroups([{id:"a"},{id:"t",tunnel:{},depends_on:["a"]},{id:"u",tunnel:{},depends_on:["x"]}]).groups[0].tunnels[0].id',env),"t");
 assert.equal(vm.runInContext('connectionGroups([{id:"a"},{id:"u",tunnel:{},depends_on:["x"]}]).unlinked[0].id',env),"u");
 assert.equal(vm.runInContext('JSON.stringify(setupProgress()).includes("credentials")',env),false);
+assert.equal(vm.runInContext('(()=>{resetRuntime({id:"mobile-mcp",endpoint:"http://127.0.0.1:9020/mcp",mode:"direct",executable:"D:/node/node.exe",env:{ADB_PATH:"D:/platform-tools/adb.exe"}},"mobile-mcp");return setupAdbPath})()',env),"D:/platform-tools/adb.exe");
 for(const k of [...new Set(src.match(/["'][a-z][a-z0-9_]*_ui["']/g)||[])].map(k=>k.slice(1,-1)))assert.ok(en[k]&&ru[k],k);
 console.log("Frontend helpers, five adapters, locale parity and setup state assertions passed");

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.4 — Streamlined clean Windows setup
+
+- Welcome now resolves the newest matching BrowserOS Neo x64 installer from official stable release assets, including namespaced tags and four-part versions. Ambiguous assets fall back to the official release page.
+- Fresh runtime detection and Node/npm/NPX version checks work after installing prerequisites without restarting TunnelDeck. Preserve the selected installed runtime when reopening managed setup.
+- Configure Android platform-tools with a selected absolute adb.exe path, and use that same validated path for device checks and managed launch/bridge configuration.
+- Add official links for all five adapters, complete the recommended catalog, and prevent accidental reuse of unrelated profiles on matching endpoints.
+- Resume MCP process control from the tunnel step; expose a detected tunnel-client directly in Welcome. Show tracked running process counts separately from verified MCP and tunnel readiness.
+- Keep explicit opt-in forced MCP shutdown off by default. Ordinary tunnel stop continues to preserve the associated MCP.
+- Add regression assertions and rendered control checks; verify the exact portable build before publishing. Physical device and live account validation remain separate.
+
 ## v0.6.3 — Clean-install workflow and MCP/tunnel pairs
 
 - Start from an empty configuration on a fresh install; Welcome guides five selectable MCPs first, then one linked tunnel at a time. Persist non-secret progress across restarts and allow skipping either stage.

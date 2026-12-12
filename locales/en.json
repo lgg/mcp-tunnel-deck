@@ -644,5 +644,16 @@
   "begin_tunnels_ui": "Configure tunnels",
   "complete_local_ui": "MCP ready — continue",
   "chatgpt_settings_ui": "Open ChatGPT settings",
-  "next_tunnel_ui": "Next tunnel"
+  "next_tunnel_ui": "Next tunnel",
+  "adapter_endpoint_conflict_ui": "This endpoint is already assigned to another profile. Select that profile explicitly or change its endpoint before adding this adapter.",
+  "runtime_selected_ui": "Custom runtime path selected — check it",
+  "runtime_detected_unverified_ui": "NPX detected — version not checked",
+  "node_includes_npx_ui": "Install the current supported Node.js LTS Windows MSI with npm enabled; NPX is included. Check versions again after setup; no separate NPX installation is normally needed.",
+  "adb_install_hint_ui": "Extract Android platform-tools, add its folder to the user PATH or place it under the Android SDK, then refresh detection. Enable USB debugging and accept the device authorization prompt.",
+  "setup_adapter_progress_ui": "Built-in MCPs configured or skipped:",
+  "adb_path_ui": "ADB executable (optional if detected)",
+  "running_processes_ui": "Running tracked processes:",
+  "tunnels_running_ui": "tunnels",
+  "setup_skipped_count_ui": "MCP adapters skipped:",
+  "use_detected_client_ui": "Use detected tunnel-client"
 }

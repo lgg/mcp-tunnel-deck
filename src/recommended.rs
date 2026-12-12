@@ -149,6 +149,7 @@ pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
 pub fn asset_repo(id:&str)->Option<&'static str>{match id{"browser-neo"=>Some("browseros-ai/BrowserOS"),"github"=>Some("github/github-mcp-server"),"docker-gateway"=>Some("docker/mcp-gateway"),_=>None}}
 #[derive(Deserialize)]struct AssetRelease{draft:bool,prerelease:bool,tag_name:String,assets:Vec<ReleaseAsset>}
 #[derive(Deserialize)]struct ReleaseAsset{name:String,browser_download_url:String,size:u64}
+fn browser_asset_version(name:&str)->Option<[u32;4]>{let version=name.strip_prefix("browseros_neo_v")?.split_once('_')?.0;let parts:Vec<u32>=version.split('.').map(str::parse::<u32>).collect::<std::result::Result<_,_>>().ok()?;if !(3..=4).contains(&parts.len()){return None;}let mut out=[0;4];out[..parts.len()].copy_from_slice(&parts);Some(out)}
 fn select_asset(repo:&str,release:&AssetRelease,arch:&str)->Result<Option<String>>{
  if release.draft||release.prerelease||release.tag_name.is_empty(){bail!("Not a stable release");}
  let markers:&[&str]=match arch{"x86_64"=>&["x64","amd64","x86_64"],"aarch64"=>&["arm64","aarch64"],_=>return Ok(None)};
@@ -156,15 +157,15 @@ fn select_asset(repo:&str,release:&AssetRelease,arch:&str)->Result<Option<String
  let mut candidates=Vec::new();
  for a in &release.assets{
   let n=a.name.to_ascii_lowercase();
-  if a.size==0||a.size>1024*1024*1024||!n.ends_with(".exe")||!n.contains("win")||!markers.iter().any(|m|n.contains(m))||other.iter().any(|m|n.contains(m))||n.contains("debug"){continue;}
+  if a.size==0||a.size>1024*1024*1024||!n.ends_with(".exe")||!(n.contains("win")||(repo=="browseros-ai/BrowserOS"&&n.starts_with("browseros_neo_")&&n.ends_with("_installer.exe")))||!markers.iter().any(|m|n.contains(m))||other.iter().any(|m|n.contains(m))||n.contains("debug"){continue;}
   let url=reqwest::Url::parse(&a.browser_download_url)?;
-  if !safe_identifier(&release.tag_name)||!safe_identifier(&a.name){continue;}
+  if !release.tag_name.split('/').all(|segment|safe_identifier(segment)&&segment!="."&&segment!="..")||!safe_identifier(&a.name){continue;}
   let expected=format!("/{repo}/releases/download/{}/{}",release.tag_name,a.name);
   if url.scheme()!="https"||url.host_str()!=Some("github.com")||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||url.port_or_known_default()!=Some(443)||url.path()!=expected{continue;}
-  candidates.push(url.to_string());
+  candidates.push((url.to_string(),browser_asset_version(&n)));
  }
- if candidates.len()>1{bail!("Multiple matching Windows assets; choose from the official release page");}
- Ok(candidates.pop())
+ if candidates.len()>1{if repo!="browseros-ai/BrowserOS"||candidates.iter().any(|(_,v)|v.is_none()){return Ok(None);}candidates.sort_by_key(|(_,v)|*v);if candidates[candidates.len()-1].1==candidates[candidates.len()-2].1{return Ok(None);}}
+ Ok(candidates.pop().map(|(url,_)|url))
 }
 pub async fn resolve_windows_asset(id:&str)->Result<Option<String>>{
  let repo=asset_repo(id).ok_or_else(||anyhow::anyhow!("No curated native release repository"))?;
@@ -175,6 +176,11 @@ pub async fn resolve_windows_asset(id:&str)->Result<Option<String>>{
 }
 #[cfg(test)]mod asset_tests{
  use super::*;
+ #[test]fn browser_asset_names_and_namespaced_tags(){
+ let mut release:AssetRelease=serde_json::from_value(serde_json::json!({"draft":false,"prerelease":false,"tag_name":"browserclaw/v0.52.0","assets":[{"name":"BrowserOS_neo_v0.52.1.1_x64_installer.exe","browser_download_url":"https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.52.0/BrowserOS_neo_v0.52.1.1_x64_installer.exe","size":10}]})).unwrap();
+ assert!(select_asset("browseros-ai/BrowserOS",&release,"x86_64").unwrap().is_some());
+ release.assets.push(ReleaseAsset{name:"BrowserOS_neo_v0.52.1_x64_installer.exe".into(),browser_download_url:"https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.52.0/BrowserOS_neo_v0.52.1_x64_installer.exe".into(),size:10});assert!(select_asset("browseros-ai/BrowserOS",&release,"x86_64").unwrap().unwrap().ends_with("v0.52.1.1_x64_installer.exe"));assert_eq!(browser_asset_version("browseros_neo_v1.2.3_x64_installer.exe"),Some([1,2,3,0]));
+ }
  #[test]fn architecture_and_origin_must_match(){
  let mut release:AssetRelease=serde_json::from_value(serde_json::json!({"draft":false,"prerelease":false,"tag_name":"v1","assets":[{"name":"app-windows-x64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-x64.exe","size":10},{"name":"app-windows-arm64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-arm64.exe","size":10}]})).unwrap();
  assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().unwrap().ends_with("x64.exe"));

@@ -35,8 +35,69 @@
       ],
       "endpoint": "http://127.0.0.1:9020/mcp",
       "transport": "http",
-      "command": "npx -y @mobilenext/mobile-mcp@latest --listen 9020",
-      "hint": "Review bind address and authentication before launch; never expose device control to the LAN.",
+      "command": "npx -y @mobilenext/mobile-mcp@1.0.21 --listen 127.0.0.1:9020",
+      "hint": "Welcome uses a pinned package and loopback HTTP; install Node.js LTS (npm/NPX) and Android platform-tools.",
+      "windows_download": ""
+    },
+    {
+      "id": "android-us-all",
+      "name": "Android MCP — us-all",
+      "category": "Mobile",
+      "source": "https://github.com/us-all/android-mcp-server",
+      "windows": "Node.js 22+ with npm/NPX, ADB. Welcome configures authenticated loopback HTTP with writes and shell disabled.",
+      "macos": "Install Node.js and ADB; follow upstream setup.",
+      "linux": "Install Node.js and ADB; follow upstream setup.",
+      "prerequisites": [
+        "node",
+        "npx",
+        "adb"
+      ],
+      "endpoint": "http://127.0.0.1:9041/mcp",
+      "transport": "http",
+      "command": "",
+      "hint": "Use Welcome to configure the pinned package, authentication and local port.",
+      "install": "https://github.com/us-all/android-mcp-server",
+      "releases": "https://github.com/us-all/android-mcp-server/releases",
+      "windows_download": ""
+    },
+    {
+      "id": "android-minhalvp",
+      "name": "Android MCP — minhalvp",
+      "category": "Mobile",
+      "source": "https://github.com/minhalvp/android-mcp-server",
+      "windows": "Install uv/uvx and ADB. Welcome creates an authenticated STDIO bridge with selected tools.",
+      "macos": "Install uv and ADB; follow upstream setup.",
+      "linux": "Install uv and ADB; follow upstream setup.",
+      "prerequisites": [
+        "uvx",
+        "adb"
+      ],
+      "endpoint": "",
+      "transport": "stdio",
+      "command": "uvx mcp-server-android==0.3.1",
+      "hint": "No public endpoint or unauthenticated bridge; review tool permissions.",
+      "install": "https://github.com/minhalvp/android-mcp-server",
+      "releases": "https://github.com/minhalvp/android-mcp-server/releases",
+      "windows_download": ""
+    },
+    {
+      "id": "desktop-commander",
+      "name": "Desktop Commander MCP",
+      "category": "Development",
+      "source": "https://github.com/wonderwhy-er/DesktopCommanderMCP",
+      "windows": "Node.js 22.12+ with npm/NPX; use the authenticated STDIO bridge in Welcome.",
+      "macos": "Install Node.js and review upstream documentation.",
+      "linux": "Install Node.js and review upstream documentation.",
+      "prerequisites": [
+        "node",
+        "npx"
+      ],
+      "endpoint": "",
+      "transport": "stdio",
+      "command": "npx -y @wonderwhy-er/desktop-commander@0.3.6 --no-onboarding",
+      "hint": "Explicitly allow only trusted tools; desktop tools may execute commands and modify files.",
+      "install": "https://github.com/wonderwhy-er/DesktopCommanderMCP",
+      "releases": "https://github.com/wonderwhy-er/DesktopCommanderMCP/releases",
       "windows_download": ""
     },
     {
