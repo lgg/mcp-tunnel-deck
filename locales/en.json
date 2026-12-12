@@ -898,5 +898,18 @@
   "route_migration_hint_ui": "The configured route is not proof of cloud availability. Verify the new route and confirm it in your web client before optionally stopping the old tunnel. Existing routes are never automatically removed.",
   "source_edit_ui": "Review / edit source",
   "source_tool_readonly_ui": "Upstream declares read-only",
-  "source_tool_write_ui": "May perform actions; review permissions"
+  "source_tool_write_ui": "May perform actions; review permissions",
+  "hybrid_history_ui": "Previous configurations",
+  "hybrid_history_hint_ui": "Restore as a draft and review permissions again. No automatic launch or dependency downgrade.",
+  "hybrid_history_empty_ui": "No previous launch configurations",
+  "hybrid_restore_ui": "Review previous version",
+  "hybrid_remove_ui": "Remove profile",
+  "hybrid_remove_linked_ui": "Detach linked routes first",
+  "hybrid_remove_confirm_ui": "Remove this saved profile and stop its owned process. External binaries, shared packages and credentials are not deleted.",
+  "migration_title_ui": "Migrate direct tunnels to Router",
+  "migration_hint_ui": "Verify the new shared route in the selected web client first. Stop the old tunnel and disable its autostart only after explicit approval. The old configuration remains available.",
+  "migration_retire_ui": "Stop old direct tunnel",
+  "migration_confirm_ui": "I verified this shared route in the selected web client. Stop only the old tunnel and disable its autostart.",
+  "migration_verify_ui": "Start and verify the shared tunnel, then confirm the selected web client within ten minutes.",
+  "migration_rollback_ui": "Start old route again"
 }

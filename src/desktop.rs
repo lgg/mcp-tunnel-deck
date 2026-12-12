@@ -241,6 +241,16 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    val(profile)
   }.await;return result.map_err(|e|e.to_string());
  }
+ if op=="retire_direct"&&label==MAIN{
+  let result:Result<Value>=async{
+   let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s)&&field::<bool>(&payload,"confirmed")?,"Confirm retirement of the exact old route");
+   let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision,"Configuration changed; review migration again");
+   let (tx,rx)=tokio::sync::oneshot::channel();
+   d.send(Action::RetireDirect{direct:field(&payload,"direct")?,shared:field(&payload,"shared")?,consumer:field(&payload,"consumer")?,revision,reply:tx})?;
+   tokio::time::timeout(Duration::from_secs(15),rx).await.context("Migration acknowledgement timed out; inspect status without retrying")??.map_err(anyhow::Error::msg)?;
+   Ok(json!({"completed":true}))
+  }.await;return result.map_err(|e|e.to_string());
+ }
  if matches!(op.as_str(),"hybrid_history"|"hybrid_restore")&&label==MAIN{
   let result:Result<Value>=async{
    let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s),"Configuration save pending");
