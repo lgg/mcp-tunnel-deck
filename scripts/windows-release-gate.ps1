@@ -149,7 +149,7 @@ switch ($Phase) {
 
         # Real packaged GUI launch under a shared-writable executable directory.
         $shared=Join-Path $env:CI_FIXTURE_ROOT ('Shared launch '+[Guid]::NewGuid().ToString('N'))
-        $local=Join-Path $env:CI_FIXTURE_ROOT 'fallback-local'
+        $local=Join-Path $env:CI_FIXTURE_ROOT 'local'
         Ensure-PrivateDirectory $local (Safe-PrivateAcl)
         Expand-Archive "dist/out/TunnelDeck-$env:RELEASE_TAG-windows-x64.zip" $shared
         $acl=[IO.Directory]::GetAccessControl($shared)

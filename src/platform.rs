@@ -115,6 +115,7 @@ function ProtectItem($path,[bool]$dir) {
   }
 }
 AssertParent $p
+if ($mode -eq 'probe') { exit 0 }
 if (![System.IO.Directory]::Exists($p)) { [System.IO.Directory]::CreateDirectory($p,(PrivateAcl $true)) | Out-Null }
 ProtectItem $p $true
 if ($mode -eq 'tree') {
@@ -211,7 +212,7 @@ fn workspace_key(portable:&Path)->Result<String>{
  let canonical=portable.canonicalize()?;
  let mut digest=Sha256::new();
  for unit in canonical.as_os_str().encode_wide(){digest.update(unit.to_le_bytes());}
- Ok(format!("{:x}",digest.finalize()))
+ Ok(format!("{:x}",digest.finalize())[..32].to_owned())
 }
 #[cfg(windows)]
 fn present(path:&Path)->Result<bool>{match std::fs::symlink_metadata(path){Ok(_)=>Ok(true),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.into())}}
@@ -226,7 +227,8 @@ fn storage_at(portable:&Path,local:&Path)->Result<StorageLayout>{
  let workspace=base.join(workspace_key(portable)?);
  let legacy=portable.join("data");
  if !present(&workspace)?{
-  match secure_private_directory(&legacy){
+  // Check only the parent before looking at an existing untrusted legacy tree.
+  match apply_private_acl(&legacy,"probe").and_then(|_|secure_private_directory(&legacy)){
    Ok(())=>return Ok(StorageLayout{workspace:portable.to_path_buf(),fallback:false,legacy_data:false}),
    Err(e) if e.downcast_ref::<SharedParent>().is_some()=>{},
    Err(e)=>return Err(e),
@@ -235,7 +237,7 @@ fn storage_at(portable:&Path,local:&Path)->Result<StorageLayout>{
  secure_private_directory(&base).context("Secure per-user storage base")?;
  secure_private_directory(&workspace).context("Secure per-launch-directory storage")?;
  secure_private_directory(&workspace.join("data")).context("Secure per-user app data")?;
- Ok(StorageLayout{workspace,fallback:true,legacy_data:present(&legacy)?})
+ Ok(StorageLayout{workspace,fallback:true,legacy_data:present(&legacy).unwrap_or(true)})
 }
 #[cfg(windows)]
 pub fn storage_for(portable:&Path)->Result<StorageLayout>{
@@ -263,13 +265,17 @@ mod storage_tests{
   let legacy=app.join("data");std::fs::create_dir(&legacy).unwrap();std::fs::write(legacy.join("config.json"),b"legacy-untrusted").unwrap();
   let layout=storage_at(&app,&local).unwrap();assert!(layout.fallback&&layout.legacy_data);assert_ne!(layout.data(),legacy);
   assert!(!layout.data().join("config.json").exists());
-  std::fs::write(layout.data().join("fixture"),b"private").unwrap();
-  assert_eq!(storage_at(&app,&local).unwrap().data(),layout.data());
+  use crate::vault::{DpapiVault,SecretProvider};
+  let mut config=crate::config::Config::default();config.dark=false;config.save(&layout.data().join("config.json")).unwrap();
+  DpapiVault::new(layout.data().join("secrets")).put("fixture",b"private").unwrap();
+  let again=storage_at(&app,&local).unwrap();assert_eq!(again.data(),layout.data());
+  assert!(!crate::config::Config::load(&again.data().join("config.json")).unwrap().dark);
+  assert_eq!(DpapiVault::new(again.data().join("secrets")).get("fixture").unwrap().as_slice(),b"private");
   assert_eq!(std::fs::read(legacy.join("config.json")).unwrap(),b"legacy-untrusted");
   secure_private_directory(&app).unwrap();
   assert_eq!(storage_at(&app,&local).unwrap().data(),layout.data());
   let other=tmp.path().join("other");secure_private_directory(&other).unwrap();share(&other);
-  assert_ne!(storage_at(&other,&local).unwrap().data(),layout.data());
+  let separate=storage_at(&other,&local).unwrap();assert_ne!(separate.data(),layout.data());assert!(separate.fallback&&!separate.legacy_data);assert!(!other.join("data").exists());
  }
  #[test]fn private_launch_preserves_existing_layout(){
   let tmp=tempfile::tempdir().unwrap();let app=tmp.path().join("app");secure_private_directory(&app).unwrap();

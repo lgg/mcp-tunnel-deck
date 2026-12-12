@@ -110,7 +110,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "summary_send"=>{d.editable(&s)?;if !field::<bool>(&p,"confirmed")?||s.handoff_busy{bail!("Review the exact summary input first");}let(id,settings,input)=d.preview.lock().map_err(|_|anyhow!("Preview lock unavailable"))?.take().context("No reviewed summary")?;d.send(Action::Summarize(id,settings,input))},
  "client_version"=>d.send(Action::CheckClientVersion),"client_check"=>d.send(Action::CheckClient),"client_install"=>d.send(Action::InstallClient),
  "app_check"=>d.send(Action::CheckApp),"app_stage"=>{if d.relocated{bail!("Manual update required for relocated storage");}d.send(Action::StageApp)},"app_apply"=>{if d.relocated{bail!("Manual update required for relocated storage");}if d.drafts.load(Ordering::Acquire){bail!("Save or discard drafts before updating");}if !field::<bool>(&p,"confirmed")?{bail!("Confirm update");}d.send(Action::ApplyStaged)},
- "update_discard"=>d.send(Action::DiscardUpdateIntent),"export_diagnostics"=>d.send(Action::ExportDiagnostics),"doctor"=>d.send(Action::Doctor(id()?)),
+ "update_discard"=>{if d.relocated{bail!("Manual update recovery required for relocated storage");}d.send(Action::DiscardUpdateIntent)},"export_diagnostics"=>d.send(Action::ExportDiagnostics),"doctor"=>d.send(Action::Doctor(id()?)),
  "open_https"=>open_https(&field::<String>(&p,"url")?),
  _=>bail!("Unknown operation")
  }

@@ -13,7 +13,7 @@
 
 The release workflow tests Rust units and mock loopback MCP/health peers, builds the Windows executable, executes its self-check in a clean extracted folder and launches the GUI briefly. A mock success is not a real BrowserOS, Mobile MCP, OpenAI tunnel or VPN acceptance result. Record real results separately: actual tunnel readiness, stop/start/restart, reboot and tray, missing npx/ADB, IP changes and sleep/resume, multiple monitors and DPI, EN/RU layout, idle CPU and memory separate from children, updater/rollback, Relay probe and dry-run. Verify that raw keys, chat messages and child output are absent from diagnostic exports.
 
-Streamable HTTP and legacy SSE use explicit loopback URLs and distinguish auth-required, unsupported, unknown, timeout and unreachable states. The app protects its data and logs with current-user/System ACLs; unsafe shared writable parents, junctions and multiply linked files fail closed. Use a private local NTFS folder and preserve existing data before migration. Real-machine measurements and live interoperability remain manual acceptance in #26. A portable DPAPI vault is tied to the current Windows user; it is not a cross-machine export format. #12 remains roadmap.
+Streamable HTTP and legacy SSE use explicit loopback URLs and distinguish auth-required, unsupported, unknown, timeout and unreachable states. The app protects its data and logs with current-user/System ACLs; shared writable executable parents select a separate private per-user workspace in v0.6.1. Junctions and multiply linked files remain rejected for trusted data. Preserve and review existing data before any manual migration. Real-machine measurements and live interoperability remain manual acceptance in #26. A portable DPAPI vault is tied to the current Windows user; it is not a cross-machine export format. #12 remains roadmap.
 
 ## New catalog and checkpoint checks
 
@@ -22,7 +22,7 @@ Streamable HTTP and legacy SSE use explicit loopback URLs and distinguish auth-r
 
 ## Dedicated Windows release runner
 
-Run the runner in an interactive Windows desktop session (not Session 0) with the repository-specific label `mcp-tunnel-deck-runner-ci`, x64 MSVC Rust/Cargo and Git. The release gate uses disposable private directories and default/no live profiles; never point test fixtures at your production MCP configuration. Windows PowerShell 5.1 and built-in .NET ACL APIs are used without depending on the PowerShell Security module inherited from PowerShell 7. The publication stage uses GitHub API and the checked artifact, not Linux tools or a second compilation. The repository token is scoped by job. If publication fails, rerun only the failed publication job.
+The release gate uses GitHub-hosted Windows x64 (windows-2022), an interactive desktop session (not Session 0), x64 MSVC Rust/Cargo and Git. The release gate uses disposable private directories and default/no live profiles; never point test fixtures at your production MCP configuration. Windows PowerShell 5.1 and built-in .NET ACL APIs are used without depending on the PowerShell Security module inherited from PowerShell 7. The publication stage uses GitHub API and the checked artifact, not Linux tools or a second compilation. The repository token is scoped by job. If publication fails, rerun only the failed publication job.
 
 The Windows gate is implemented in `scripts/windows-release-gate.ps1`. It validates all release script syntax, checks the open PR and source SHA, and only then creates a private fixture root. Cargo's integration test targets produce the ordinary executable for packaging. No build is repeated in publication. The runner user needs Rust/Cargo on PATH or in `%USERPROFILE%\.cargo\bin` and a working x64 MSVC build environment. The workflow never installs system dependencies or changes the runner account.
 
@@ -49,3 +49,10 @@ Repeat the physical checklist in [Windows shell](windows-shell.md) on the previo
 ## v0.6.0 Tauri migration
 
 Validate clean/migrated startup, portable cache isolation, all dashboard sections, manual and automatic MCP checks, saved drafts, web confirmations, vault, Relay, sessions, provider setup, updater and all native window transitions. No WGPU or DirectX command-line override is required. See [Windows desktop](windows-shell.md). Record physical results in #26.
+
+## v0.6.1 shared-parent startup
+
+- Launch from a normal private directory: verify existing adjacent data, DPAPI, automatic updater and GUI behavior.
+- Launch the exact ZIP from a directory allowing Authenticated Users to modify it: verify the main window, mini, tray and Exit, active private data location and manual-update notice. Restart at the same path and verify settings and DPAPI remain accessible. Do not automatically import adjacent untrusted data.
+- Keep the original application directory and private fallback directory backed up before migrating. Manual replacement at the same executable path reuses fallback data; copying the executable to a different directory intentionally selects a different workspace. Moving the original legacy folder into a private directory allows explicit review and recovery.
+- Confirm the original failing machine can start without administrator rights; record the actual Windows build and path type in #26.
