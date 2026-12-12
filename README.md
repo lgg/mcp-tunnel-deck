@@ -94,7 +94,7 @@ Release automation runs on GitHub-hosted Windows x64 (`windows-2022`). One relea
 
 ## Support & contributions
 
-Report reproducible bugs in [GitHub Issues](https://github.com/lgg/mcp-tunnel-deck/issues), including your Windows version, TunnelDeck version and renderer. Do not attach credentials, private URLs or vault files. For suspected security issues, contact the maintainer privately rather than publishing secrets. Contributions should include regression tests and keep platform-specific changes scoped. No license file is currently published; public visibility alone does not grant an open-source license.
+Report reproducible bugs in [GitHub Issues](https://github.com/lgg/mcp-tunnel-deck/issues), including your Windows version, TunnelDeck version and the precise startup stage if relevant. Do not attach credentials, private URLs or vault files. For suspected security issues, contact the maintainer privately rather than publishing secrets. Contributions should include regression tests and keep platform-specific changes scoped. No license file is currently published; public visibility alone does not grant an open-source license.
 
 ## Documentation
 

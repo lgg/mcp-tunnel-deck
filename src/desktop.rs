@@ -123,11 +123,11 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
  if op=="window"{
   let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
+  if action=="drag"&&label==MINI{return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
   let _serial=d.transition.lock().await;
   let app=window.app_handle();
   let result:Result<()>=match action.as_str(){
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
-    "drag" if label==MINI=>window.start_dragging().map_err(Into::into),
     "quit"=>{if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){let _=show_main(app);Err(anyhow!("Save or discard the dashboard drafts first"))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
@@ -135,6 +135,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
 }
 fn get(app:&AppHandle,label:&str)->Result<WebviewWindow>{app.get_webview_window(label).with_context(||format!("Window {label} unavailable"))}
 fn show_main(app:&AppHandle)->Result<()>{
+ let d=app.state::<Shared>();if d.ready.load(Ordering::Acquire)&1==0{bail!("Dashboard is still initializing");}
  let w=get(app,MAIN)?;w.show()?;w.unminimize()?;w.set_focus()?;
  if w.is_visible()?{if let Some(m)=app.get_webview_window(MINI){m.hide()?;}if let Some(p)=app.get_webview_window(PANEL){p.hide()?;}}
  Ok(())
@@ -196,10 +197,10 @@ fn install_events(w:&WebviewWindow,d:&Shared){
 }
 fn window(app:&tauri::App,label:&str,cache:&Path,main:bool,w:f64,h:f64)->Result<WebviewWindow>{
  let builder=WebviewWindowBuilder::new(app,label,WebviewUrl::App(format!("index.html?view={label}").into())).title(if main{"TunnelDeck"}else if label==MINI{"TunnelDeck Mini"}else{"TunnelDeck Tray"})
-  .inner_size(w,h).visible(main).decorations(main).resizable(main).skip_taskbar(!main).always_on_top(!main)
-  .data_directory(cache.to_path_buf()).devtools(false).browser_accelerator_keys(false).on_navigation(|url|{
+  .inner_size(w,h).visible(main).decorations(main).resizable(main).skip_taskbar(!main).always_on_top(!main).focused(main)
+  .data_directory(cache.to_path_buf()).devtools(false).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_navigation(|url|{
     matches!(url.scheme(),"http"|"https")&&url.host_str()==Some("tauri.localhost")||url.scheme()=="tauri"&&url.host_str()==Some("localhost")
-  });
+  }).on_page_load(|w,payload|{if matches!(payload.event(),tauri::webview::PageLoadEvent::Started){let mask=match w.label(){MAIN=>1,MINI=>2,_=>4};w.state::<Shared>().ready.fetch_and(!mask,Ordering::AcqRel);}});
  let builder=if main{builder.min_inner_size(640.,460.)}else{builder};
  Ok(builder.build()?)
 }

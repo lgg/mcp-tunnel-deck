@@ -95,6 +95,7 @@ switch ($Phase) {
         # The integration targets require Cargo to compile the normal executable as well.
         # The feature only enables the standalone test peer. No second cargo build.
         node --check frontend/app.js; Require-Native 'Frontend syntax'
+        node frontend/test.cjs; Require-Native 'Frontend regression tests'
         cargo test --locked --target x86_64-pc-windows-msvc --release --all-targets --features test-fixtures
         Require-Native 'Cargo build and tests'
         if (!(Test-Path -LiteralPath (App-Binary) -PathType Leaf)) { throw 'Cargo did not produce the application executable' }
