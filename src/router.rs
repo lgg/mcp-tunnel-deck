@@ -37,8 +37,7 @@ fn secret_ref(s:&str)->bool{!s.is_empty()&&s.len()<=100&&s.bytes().all(|b|b.is_a
 fn namespace(s:&str)->bool{!s.is_empty()&&s.len()<=20&&s.as_bytes()[0].is_ascii_lowercase()&&s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit())&&!matches!(s,"proxy"|"admin"|"router"|"ingress")}
 fn safe_tool(s:&str)->bool{
  if s.is_empty()||s.len()>62||!s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-')){return false;}
- let name=s.to_ascii_lowercase().replace('-','_');
- !matches!(name.as_str(),"add_backend"|"remove_backend"|"reload_config"|"search_tools"|"get_tool"|"call_tool"|"install_server"|"uninstall_server"|"enable_server"|"disable_server"|"manage_credentials"|"set_secret"|"get_secret")&&!name.starts_with("proxy_")&&!name.starts_with("admin_")
+ !crate::source_setup::management_tool(s)
 }
 fn endpoint(value:&str,port:u16,origin:Origin,authorized:bool)->Result<reqwest::Url>{
  let u=discovery::validate_origin(value,origin,authorized)?;
@@ -178,7 +177,7 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
  fn plan()->Plan{Plan::build(&Config::default(),"router-one",binary(),9045,"router-ingress".into(),vec![selection()]).unwrap()}
  #[test]fn render_is_exact_and_fail_closed(){let p=plan();let text=p.render().unwrap();let parsed:toml::Value=toml::from_str(&text).unwrap();assert_eq!(parsed["proxy"]["listen"]["host"].as_str(),Some("127.0.0.1"));assert_eq!(parsed["proxy"]["separator"].as_str(),Some("__"));assert_eq!(parsed["auth"]["scoped_tokens"][0]["allow_tools"][0].as_str(),Some("browser__read_page"));assert_eq!(parsed["auth"]["scoped_tokens"][0]["token"].as_str(),Some("${TUNNELDECK_ROUTER_INGRESS_TOKEN}"));assert!(parsed["security"].get("admin_token").is_none());assert_eq!(parsed["backends"][0]["read_only_only"].as_bool(),Some(true));assert!(!text.contains("router-ingress"));assert!(parsed["backends"][0].get("retry").is_none());}
  #[test]fn ingress_environment_cannot_be_shadowed(){let mut p=plan();p.sources[0].selection.namespace="ingress".into();assert!(p.validate().is_err());}
- #[test]fn reject_wildcard_empty_and_admin(){for name in ["*","read*","re:.*","admin_add","call_tool","install_server"]{let mut p=plan();p.sources[0].selection.tools=BTreeSet::from([name.into()]);assert!(p.render().is_err(),"{name}");}let mut p=plan();p.sources[0].selection.tools.clear();assert!(p.render().is_err());}
+ #[test]fn reject_wildcard_empty_and_admin(){for name in ["*","read*","re:.*","admin_add","call_tool","install_server","mcp-add","mcp_config_set","mcp-exec"]{let mut p=plan();p.sources[0].selection.tools=BTreeSet::from([name.into()]);assert!(p.render().is_err(),"{name}");}let mut p=plan();p.sources[0].selection.tools.clear();assert!(p.render().is_err());}
  #[test]fn reject_cycles_stale_profiles_and_ports(){let mut c=Config::default();let p=plan().profile("router-one".into(),"Router".into()).unwrap();c.profiles.push(p);c.validate().unwrap();c.profiles[0].endpoint="http://127.0.0.1:9999/mcp".into();assert!(c.validate().is_err());c.profiles[0].endpoint="http://127.0.0.1:9010/mcp".into();let mut bad=plan();bad.sources[0].endpoint="http://127.0.0.1:9045/other".into();assert!(bad.validate().is_err());let mut bad=plan();bad.sources[0].secret_ref=bad.ingress_secret.clone();assert!(bad.validate().is_err());c.profiles.push(Profile{id:"other".into(),name:"Other".into(),endpoint:"http://127.0.0.1:9045/other".into(),..Default::default()});assert!(c.validate().is_err());}
  #[test]fn default_config_migrates_without_router(){let mut v=serde_json::to_value(Config::default()).unwrap();for p in v["profiles"].as_array_mut().unwrap(){p.as_object_mut().unwrap().remove("router");}let c:Config=serde_json::from_value(v).unwrap();assert!(c.profiles.iter().all(|p|p.router.is_none()));c.validate().unwrap();}
 }

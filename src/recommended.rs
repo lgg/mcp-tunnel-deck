@@ -56,11 +56,11 @@ pub fn prerequisite_on_path(name:&str)->bool{
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn catalog_valid(){let c=bundled().unwrap();assert!(c.len()>=8);assert!(c.iter().any(|r|r.id=="docker-hub"&&r.endpoint.is_empty()));}#[test]fn rejects_paths(){assert!(!prerequisite_on_path("../bad"));}}
 
-#[derive(Clone,Debug,Default)]
+#[derive(Clone,Debug,Default,serde::Serialize)]
 pub struct DockerInventory{pub profiles:Vec<DockerProfile>}
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,serde::Serialize)]
 pub struct DockerProfile{pub id:String,pub servers:Vec<DockerServer>}
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,serde::Serialize)]
 pub struct DockerServer{pub name:Option<String>,pub kind:String}
 impl DockerInventory{
  pub fn parse(bytes:&[u8])->Result<Self>{

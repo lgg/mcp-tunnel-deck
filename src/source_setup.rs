@@ -7,13 +7,17 @@ use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},time::Duration};
 use crate::{bridge::Settings,config::{Config,Profile,LaunchMode},vault::SecretProvider,gate::IpPolicy};
 pub fn valid_id(s:&str)->bool{!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))}
 fn env_key(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')}
-fn sensitive(s:&str)->bool{let s=s.to_ascii_uppercase();["TOKEN","SECRET","PASSWORD","API_KEY","AUTHORIZATION","CREDENTIAL","PRIVATE_KEY"].iter().any(|p|s.contains(p))}
+fn sensitive(s:&str)->bool{let s=s.to_ascii_uppercase();["TOKEN","SECRET","PASSWORD","API_KEY","AUTHORIZATION","CREDENTIAL","PRIVATE_KEY"].iter().any(|p|s.contains(*p))}
 pub fn executable_digest(path:&Path)->Result<String>{anyhow::ensure!(crate::sessions::plain_file(path)&&std::fs::metadata(path)?.len()<=512*1024*1024,"Invalid or oversized source executable");crate::updates::digest_file(path)}
 pub fn validate_environment(env:&BTreeMap<String,String>,secrets:&BTreeMap<String,String>)->Result<()>{
  anyhow::ensure!(env.len()+secrets.len()<=64,"Too many environment entries");let mut seen=BTreeSet::new();
  for key in env.keys().chain(secrets.keys()){anyhow::ensure!(env_key(key)&&seen.insert(key.to_ascii_uppercase()),"Invalid or duplicate environment name");}
  for(key,value)in env{anyhow::ensure!(!sensitive(key)&&value.len()<=32768&&!value.contains('\0'),"Use a vault reference for sensitive environment values");}
  for reference in secrets.values(){anyhow::ensure!(!reference.is_empty()&&reference.len()<=100&&reference.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')),"Invalid vault reference");}Ok(())
+}
+pub fn management_tool(name:&str)->bool{
+ let n=name.to_ascii_lowercase().replace('-','_');
+ n.starts_with("admin_")||n.starts_with("proxy_")||matches!(n.as_str(),"add_backend"|"remove_backend"|"reload_config"|"search_tools"|"get_tool"|"call_tool"|"install_server"|"uninstall_server"|"enable_server"|"disable_server"|"manage_credentials"|"set_secret"|"get_secret"|"mcp_add"|"mcp_remove"|"mcp_find"|"mcp_config_set"|"mcp_config_get"|"mcp_exec"|"mcp_call"|"mcp_enable"|"mcp_disable"|"mcp_install"|"mcp_uninstall")
 }
 fn sensitive_argument(value:&str)->bool{let key=value.split('=').next().unwrap_or("").to_ascii_lowercase();matches!(key.as_str(),"--token"|"--api-key"|"--api_key"|"--password"|"--secret"|"--authorization"|"--credential"|"--access-token")||reqwest::Url::parse(value).is_ok_and(|u|matches!(u.scheme(),"http"|"https")&&(!u.username().is_empty()||u.password().is_some()||u.query().is_some()))}
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -108,7 +112,7 @@ fn catalog_names(raw:&[u8])->Result<Vec<CatalogServer>>{
 }
 pub async fn docker_catalog()->Result<Vec<CatalogServer>>{let exe=crate::recommended::docker_binary()?;let context=docker_context(&exe).await?;let raw=cli(&exe,&["--context",&context,"mcp","catalog","server","ls",CATALOG,"--format","json"],16*1024*1024,20).await?;catalog_names(&raw)}
 #[derive(Clone,Copy,Deserialize)]#[serde(rename_all="snake_case")]pub enum DockerOperation{Create,Add,Remove}
-pub async fn docker_change(op:DockerOperation,id:&str,server:&str)->Result<()>{
+pub async fn docker_change(op:DockerOperation,id:&str,server:&str)->Result<crate::recommended::DockerInventory>{
  anyhow::ensure!(crate::recommended::safe_identifier(id)&&crate::recommended::safe_identifier(server),"Invalid Docker profile or catalog ID");
  let exe=crate::recommended::docker_binary()?;let context=docker_context(&exe).await?;let inventory=crate::recommended::docker_inventory().await?;
  let profile=inventory.profiles.iter().find(|p|p.id==id);let member=profile.is_some_and(|p|p.servers.iter().any(|s|s.name.as_deref()==Some(server)));
@@ -119,7 +123,7 @@ pub async fn docker_change(op:DockerOperation,id:&str,server:&str)->Result<()>{
   DockerOperation::Remove=>{anyhow::ensure!(member,"Server is not in this profile");vec!["--context",&context,"mcp","profile","server","remove",id,"--name",server]}
  };
  if !matches!(op,DockerOperation::Remove){anyhow::ensure!(docker_catalog().await?.iter().any(|v|v.id==server),"Server is absent from the actual configured Docker catalog");}
- let _=cli(&exe,&args,256*1024,60).await?;let inventory=crate::recommended::docker_inventory().await?;let exists=inventory.profiles.iter().any(|p|p.id==id&&p.servers.iter().any(|s|s.name.as_deref()==Some(server)));anyhow::ensure!(exists!=matches!(op,DockerOperation::Remove),"Docker profile membership did not match the requested change");Ok(())
+ let _=cli(&exe,&args,256*1024,60).await?;let inventory=crate::recommended::docker_inventory().await?;let exists=inventory.profiles.iter().any(|p|p.id==id&&p.servers.iter().any(|s|s.name.as_deref()==Some(server)));anyhow::ensure!(exists!=matches!(op,DockerOperation::Remove),"Docker profile membership did not match the requested change");Ok(inventory)
 }
 #[cfg(test)]mod tests{
  use super::*;

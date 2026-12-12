@@ -168,7 +168,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="pick_directory"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_directory(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
  #[cfg(windows)]
  if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
- if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status")&&label==MAIN{
+ if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status"|"docker_profiles_now")&&label==MAIN{
   let result:Result<Value>=async{
    use mcp_tunnel_deck::source_setup::{self,Draft};
    use std::collections::BTreeSet;
@@ -178,6 +178,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    let _reset=Reset(&d.source_operation);
    if op=="docker_status"{return val(source_setup::docker_status().await);}
    if op=="docker_catalog"{return val(source_setup::docker_catalog().await?);}
+   if op=="docker_profiles_now"{return val(mcp_tunnel_deck::recommended::docker_inventory().await?.profiles);}
    let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision,"Configuration changed; review again");
    anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm exact source or Docker operation");
    let cfg=d.config(&s);let vault=DpapiVault::new(d.root.join("secrets"));
@@ -187,15 +188,15 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
     // may use it. A changed allowlist must be explicitly reviewed afterwards.
     anyhow::ensure!(!cfg.profiles.iter().any(|p|p.env.get("TUNNELDECK_DOCKER_PROFILE")==Some(&id)),"Remove the managed source after reviewing its routes before changing this Docker profile");
     anyhow::ensure!(!s.docker_probe_busy,"A Docker metadata probe is active");
-    source_setup::docker_change(field(&payload,"operation")?,&id,&server).await?;
-    d.send(Action::DockerInventory)?;return Ok(json!({"completed":true}));
+    let inventory=source_setup::docker_change(field(&payload,"operation")?,&id,&server).await?;
+    return Ok(json!({"completed":true,"profiles":inventory.profiles}));
    }
    let draft:Draft=field(&payload,"draft")?;draft.validate_links(&cfg)?;
    let raw=serde_json::to_vec(&draft)?;use sha2::{Digest,Sha256};let draft_hash=format!("{:x}",Sha256::digest(&raw));
    if op=="source_preview"{
     *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=None;
     let settings=draft.settings(&d.root,cfg.ip.clone(),BTreeSet::from(["preview-only".into()])).await?;
-    let tools=mcp_tunnel_deck::bridge::preview_with_vault(&settings,Some(&vault)).await?;
+    let tools=mcp_tunnel_deck::bridge::preview_with_vault(&settings,Some(&vault)).await?.into_iter().filter(|name|!source_setup::management_tool(name)).collect::<Vec<_>>();
     let reviewed=tools.iter().cloned().collect::<BTreeSet<_>>();
     anyhow::ensure!(!reviewed.is_empty()&&reviewed.len()==tools.len()&&reviewed.len()<=1000,"Invalid or duplicate upstream tool inventory");
     let review=draft.digest(revision,&settings,&reviewed)?;
