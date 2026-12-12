@@ -1,6 +1,6 @@
 name: Windows x64 Portable release
 # Final v0.8.0 verification: exact PR #49, real pinned router protocol, Windows GUI and portable release.
-# Corrected Rust string normalization after failed release gate 49039511336; verify the new revision once.
+# Verify corrected Rust string normalization and router entry point after release gate 49040113556.
 
 on:
   workflow_dispatch:
