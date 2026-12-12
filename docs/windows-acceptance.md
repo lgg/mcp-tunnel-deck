@@ -56,3 +56,7 @@ Validate clean/migrated startup, portable cache isolation, all dashboard section
 - Launch the exact ZIP from a directory allowing Authenticated Users to modify it: verify the main window, mini, tray and Exit, active private data location and manual-update notice. Restart at the same path and verify settings and DPAPI remain accessible. Do not automatically import adjacent untrusted data.
 - Keep the original application directory and private fallback directory backed up before migrating. Manual replacement at the same executable path reuses fallback data; copying the executable to a different directory intentionally selects a different workspace. Moving the original legacy folder into a private directory allows explicit review and recovery.
 - Confirm the original failing machine can start without administrator rights; record the actual Windows build and path type in #26.
+
+## v0.6.2 UX acceptance
+
+Follow [the screen-by-screen UX roadmap](UX_REDESIGN_0.6.2.md). Verify both themes and EN/RU at minimum size, default size, maximized and different DPI; explicitly test real provider setup, mini transparency and mouse drag, storage Copy/Open, profile save/discard and no persistent startup message. Keep existing shared-parent and update checks.

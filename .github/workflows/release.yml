@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify v0.6.1 portable Windows release, including shared-parent startup and private storage reuse.
+# Verify v0.6.2 responsive desktop, onboarding and transparent auxiliary windows on the exact Portable release.
 
 on:
   workflow_dispatch:

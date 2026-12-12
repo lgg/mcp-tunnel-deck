@@ -1,14 +1,7 @@
 # Implementation status
 
-Current stable release: [v0.6.0](https://github.com/lgg/mcp-tunnel-deck/releases/tag/v0.6.0), merged PR #32, commit `5e954fc888fb976dbdd6c26009c2a9826f378408`. [Windows release gate 48920012520](https://github.com/lgg/mcp-tunnel-deck/actions/runs/48920012520) succeeded: 150 Rust tests, seven frontend assertions, packaged Tauri window cycles and four updater transaction scenarios. v0.6.1 is a candidate until its exact Windows gate completes.
+Current stable release: [v0.6.1](https://github.com/lgg/mcp-tunnel-deck/releases/tag/v0.6.1), PR #33, merge `12413649297b3312f48f40d6c6a1001d7d6bb26a`. [CI 48922527722](https://github.com/lgg/mcp-tunnel-deck/actions/runs/48922527722) passed 153 Rust tests, seven frontend assertions, shared-parent GUI launch/relaunch and four updater transaction scenarios. The exact verified ZIP was published and staging branches cleaned.
 
-The previous v0.5.0 release included audit A01–A08 and native-shell reliability work; v0.6.0 replaced the native shell with Tauri. Public token-free updates and Rust core functionality remain. The original freeze stack is unknown. Physical desktop acceptance and actual external providers remain #26; roadmap implementation acceptance remains #28; other platforms #12. See [native shell](windows-shell.md) and [CHANGELOG](../CHANGELOG.md).
+v0.6.0 introduced Tauri/WebView2 instead of egui/WGPU; v0.6.1 fixed the reported shared-parent ACL rejection by using sticky private LocalAppData storage, preserving trusted portable layouts and restricting executable auto-replacement to private directories. The user subsequently confirmed physical startup and no mini freeze in their observed test, but reported layout and usability problems.
 
-Post-release repository maintenance corrects branch-list enumeration and separates branch cleanup from the build. No change to the published binary or tag is required.
-
-## v0.6.0 (published)
-
-The interface moves to Tauri 2 with local bundled assets and three distinct windows, using HomeRun as the architecture reference. The existing Rust core, DPAPI, data schema, IPC controller actions and update transaction remain. Application-level eframe/WGPU/DirectX 12 dependencies are removed. A new locked Windows portable gate is required. Physical startup and mini regression acceptance remain in #26.
-
-
-v0.6.0 was published as stable after [CI 48920012520](https://github.com/lgg/mcp-tunnel-deck/actions/runs/48920012520), PR #32, merge 5e954fc888fb976dbdd6c26009c2a9826f378408: 150 Rust tests, seven frontend assertions, packaged Tauri window cycles and four updater scenarios. The physical report then identified an ACL startup rejection (shared writable parent), not a renderer problem. v0.6.1 adds private per-user storage fallback and shared-parent regression gates; pending final verification. See [Windows shell](windows-shell.md) for storage and manual-update boundaries.
+v0.6.2 candidate implements the [UX roadmap](UX_REDESIGN_0.6.2.md) and extends the final gate with actual compact/standard WebView2 layout checks. Publication remains contingent on that exact CI. Physical/live acceptance #26, roadmap acceptance #28, other platforms #12 remain separate. See [CHANGELOG](../CHANGELOG.md) for historical changes.

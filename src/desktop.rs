@@ -10,7 +10,7 @@ use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
- ready:AtomicU8,tray:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,
+ ready:AtomicU8,tray:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,handoff_backend::Settings,String)>>,
  save_inflight:Mutex<Option<(u64,Instant)>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
@@ -29,7 +29,7 @@ fn entry_state(state:mcp_tunnel_deck::supervisor::State)->&'static str{use mcp_t
 fn view(s:&Snapshot,c:&Config,full:bool)->Value{
  let rows:Vec<_>=s.entries.iter().map(|e|{
   let health=if e.provider.is_some(){e.tunnel_ready}else{e.reachable};
-  let mut v=json!({"id":e.id,"name":e.name,"state":entry_state(e.state),"desired":e.desired,"healthy":health,"provider":e.provider.map(|p|p.label()),"mcp":e.mcp_status.map(|p|p.key())});
+  let mut v=json!({"id":e.id,"name":e.name,"state":entry_state(e.state),"desired":e.desired,"mode":e.mode,"healthy":health,"provider":e.provider.map(|p|p.label()),"mcp":e.mcp_status.map(|p|p.key())});
   let marks:Vec<_>=Consumer::ALL.iter().map(|v|{let mark=s.web_confirmations.as_ref().and_then(|store|store.get(&e.id,*v));json!({"consumer":v,"label":v.label(),"docs":v.docs(),"guidance":v.guidance(),"checked":mark.is_some(),"at":mark.map(|m|m.confirmed_at),"stale":mark.and_then(|m|m.stale).map(|r|r.key())})}).collect();v["confirmations"]=json!(marks);
   if full{v["pid"]=json!(e.pid);v["endpoint"]=json!(e.endpoint);v["detail"]=json!(e.detail);v["failures"]=json!(e.failures);}
   v
@@ -63,6 +63,20 @@ fn open_https(input:&str)->Result<Value>{
  #[cfg(not(windows))]bail!("This release supports Windows only");
  #[allow(unreachable_code)]Ok(Value::Null)
 }
+fn setup_completed(root:&Path)->bool{let path=root.join("onboarding-v1");mcp_tunnel_deck::sessions::plain_file_for_ui(&path)&&fs::metadata(&path).is_ok_and(|m|m.len()==4)&&fs::read(&path).is_ok_and(|b|b.as_slice()==b"done")}
+fn open_storage(path:&Path)->Result<Value>{
+ #[cfg(windows)]{
+  use std::os::windows::ffi::OsStrExt;
+  use windows_sys::Win32::UI::{Shell::ShellExecuteW,WindowsAndMessaging::SW_SHOWNORMAL};
+  let verb:Vec<u16>="open".encode_utf16().chain(Some(0)).collect();
+  let dir:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
+  anyhow::ensure!(mcp_tunnel_deck::sessions::plain_directory_for_ui(path),"Storage directory is not available");
+  let r=unsafe{ShellExecuteW(std::ptr::null_mut(),verb.as_ptr(),dir.as_ptr(),std::ptr::null(),std::ptr::null(),SW_SHOWNORMAL)};
+  anyhow::ensure!(r as isize>32,"Could not open storage folder");
+ }
+ #[cfg(not(windows))]bail!("Windows Explorer is unavailable");
+ #[allow(unreachable_code)]Ok(Value::Null)
+}
 fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  let main=label==MAIN;
  if !main&&!matches!(op,"snapshot"|"catalog"|"start_all"|"stop_all"){bail!("This operation is available only in the main window");}
@@ -70,7 +84,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  let session=||field::<String>(&p,"session");
  let store=sessions::SessionStore::new(&d.root);
  match op{
- "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});}Ok(v)},
+ "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});v["setupSuggested"]=json!(!d.onboarding_done.load(Ordering::Acquire)&&!d.autostart&&d.post_update.is_none());v["smoke"]=json!(d.smoke);}Ok(v)},
  "catalog"=>{let locale=if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale};let catalog=Catalog::load_portable(&locale,&d.portable,&d.root).or_else(|_|Catalog::builtin("en"))?;Ok(json!({"strings":catalog.dictionary(),"locales":mcp_tunnel_deck::i18n::available_portable(&d.portable,&d.root),"system":mcp_tunnel_deck::platform::system_locale()}))},
  "start_all"=>d.send(Action::StartAll),"stop_all"=>d.send(Action::StopAll),"restart_all"=>d.send(Action::RestartAll),
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"restart"=>d.send(Action::Restart(id()?)),
@@ -112,6 +126,11 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "app_check"=>d.send(Action::CheckApp),"app_stage"=>{if d.relocated{bail!("Manual update required for relocated storage");}d.send(Action::StageApp)},"app_apply"=>{if d.relocated{bail!("Manual update required for relocated storage");}if d.drafts.load(Ordering::Acquire){bail!("Save or discard drafts before updating");}if !field::<bool>(&p,"confirmed")?{bail!("Confirm update");}d.send(Action::ApplyStaged)},
  "update_discard"=>{if d.relocated{bail!("Manual update recovery required for relocated storage");}d.send(Action::DiscardUpdateIntent)},"export_diagnostics"=>d.send(Action::ExportDiagnostics),"doctor"=>d.send(Action::Doctor(id()?)),
  "open_https"=>open_https(&field::<String>(&p,"url")?),
+ "open_storage"=>open_storage(&d.root),
+ "onboarding_finish"=>{mcp_tunnel_deck::config::atomic_write(&d.root.join("onboarding-v1"),b"done")?;d.onboarding_done.store(true,Ordering::Release);Ok(Value::Null)},
+ "setup_client_ready"=>{c.tunnel_client.binary(&d.portable)?;Ok(Value::Null)},
+ "smoke_catalog" if d.smoke=>{let locale=field::<String>(&p,"locale")?;anyhow::ensure!(matches!(locale.as_str(),"en"|"ru"),"Invalid smoke locale");val(Catalog::builtin(&locale)?.dictionary())},
+ "smoke_layout_report" if d.smoke=>{let pass=field::<String>(&p,"pass")?;anyhow::ensure!(matches!(pass.as_str(),"compact"|"standard"),"Invalid smoke pass");let error=field::<String>(&p,"error")?;let width=field::<u32>(&p,"width")?;let count=field::<u32>(&p,"count")?;if !error.is_empty(){mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),error.chars().take(2000).collect::<String>().as_bytes())?;bail!("Frontend layout smoke failed");}anyhow::ensure!(count==31&&if pass=="compact"{width>=630&&width<=760}else{width>=900},"Incomplete or incorrectly sized layout smoke");mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("layout-smoke-{pass}.txt")),format!("{count} rendered views, viewport {width}px").as_bytes())?;Ok(Value::Null)},
  _=>bail!("Unknown operation")
  }
 }
@@ -119,6 +138,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
 async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,payload:Value)->Result<Value,String>{
  let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
  let d=state.inner().clone();
+ if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
  if op=="window"{
@@ -128,6 +148,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   let app=window.app_handle();
   let result:Result<()>=match action.as_str(){
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
+    "compact" if label==MAIN=>(||{window.unmaximize()?;window.set_size(tauri::LogicalSize::new(860.,600.))?;keep_on_screen(&window,None)})(),
     "quit"=>{if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){let _=show_main(app);Err(anyhow!("Save or discard the dashboard drafts first"))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
@@ -201,7 +222,7 @@ fn window(app:&tauri::App,label:&str,cache:&Path,main:bool,w:f64,h:f64)->Result<
   .data_directory(cache.to_path_buf()).devtools(false).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_navigation(|url|{
     matches!(url.scheme(),"http"|"https")&&url.host_str()==Some("tauri.localhost")||url.scheme()=="tauri"&&url.host_str()==Some("localhost")
   }).on_page_load(|w,payload|{if matches!(payload.event(),tauri::webview::PageLoadEvent::Started){let mask=match w.label(){MAIN=>1,MINI=>2,_=>4};w.state::<Shared>().ready.fetch_and(!mask,Ordering::AcqRel);}});
- let builder=if main{builder.min_inner_size(640.,460.)}else{builder};
+ let builder=if main{builder.min_inner_size(640.,460.)}else{builder.transparent(true).shadow(false)};
  Ok(builder.build()?)
 }
 fn monitor(app:AppHandle,d:Shared){
@@ -237,18 +258,33 @@ async fn wait_for(mut condition:impl FnMut()->Result<bool>)->Result<()>{
 fn click(w:&WebviewWindow,id:&str)->Result<()>{w.eval(format!("document.getElementById({})?.click()",serde_json::to_string(id)?))?;Ok(())}
 async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
  let main=get(app,MAIN)?;let mini=get(app,MINI)?;let panel=get(app,PANEL)?;
+ // Exercise the real packaged frontend at two logical widths, in both locales/themes.
+ // Clear markers from an earlier start of the same disposable fixture.
+ for file in ["layout-smoke-compact.txt","layout-smoke-standard.txt","layout-smoke-error.txt","layout-smoke-mini.txt","layout-smoke-tray-panel.txt"]{let path=d.root.join(file);if path.exists(){fs::remove_file(path)?;}}
+ for (pass,width,height,locale,dark) in [("compact",660.,520.,"ru",true),("standard",1000.,680.,"en",false)]{
+  main.unmaximize()?;main.set_size(tauri::LogicalSize::new(width,height))?;keep_on_screen(&main,None)?;
+  tokio::time::sleep(Duration::from_millis(300)).await;
+  main.eval(format!("runLayoutSmoke({},{},{})",serde_json::to_string(pass)?,serde_json::to_string(locale)?,dark))?;
+  let marker=d.root.join(format!("layout-smoke-{pass}.txt"));let error=d.root.join("layout-smoke-error.txt");
+  let start=Instant::now();
+  loop{if error.is_file(){bail!("Layout smoke {pass}: {}",fs::read_to_string(error)?);}if marker.is_file(){break;}if start.elapsed()>Duration::from_secs(22){bail!("Layout smoke {pass} did not complete");}tokio::time::sleep(Duration::from_millis(100)).await;}
+ }
+ anyhow::ensure!(d.onboarding_done.load(Ordering::Acquire)&&setup_completed(&d.root),"Onboarding completion was not persisted");
+
  for cycle in 0..3{
   click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
+  if cycle==0{mini.eval("runAuxLayoutSmoke()")?;wait_for(||{if d.root.join("layout-smoke-error.txt").is_file(){bail!("Mini layout: {}",fs::read_to_string(d.root.join("layout-smoke-error.txt"))?);}Ok(d.root.join("layout-smoke-mini.txt").is_file())}).await?;}
   let before=mini.outer_position()?;mini.set_position(PhysicalPosition::new(before.x-5,before.y+5))?;
   tokio::time::sleep(Duration::from_millis(180)).await;
   click(&mini,"mini-open")?;wait_for(||Ok(main.is_visible()?&&!mini.is_visible()?)).await?;
   panel_near(app,500,500,520)?;wait_for(||Ok(panel.is_visible()?)).await?;
+  if cycle==0{panel.eval("runAuxLayoutSmoke()")?;wait_for(||{if d.root.join("layout-smoke-error.txt").is_file(){bail!("Tray layout: {}",fs::read_to_string(d.root.join("layout-smoke-error.txt"))?);}Ok(d.root.join("layout-smoke-tray-panel.txt").is_file())}).await?;}
   click(&panel,"tray-hide")?;wait_for(||Ok(!main.is_visible()?&&!mini.is_visible()?&&!panel.is_visible()?)).await?;
   show_main(app)?;wait_for(||Ok(main.is_visible()?)).await?;
   fs::write(d.root.join("native-shell-smoke-phase.txt"),format!("{}",cycle+1))?;
  }
  anyhow::ensure!(load_position(&d.root.join("widget-position.json")).is_some(),"Mini position not persisted");
- fs::write(d.root.join("gui-smoke-ok"),"three Tauri frontend button cycles; frontend ready; moved mini; tray panel; restore")?;
+ fs::write(d.root.join("gui-smoke-ok"),"compact RU/dark and standard EN/light layout passes; onboarding persisted; three Tauri frontend button cycles; moved mini; tray panel; restore")?;
  click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
  click(&mini,"mini-quit")?;Ok(())
 }
@@ -256,14 +292,15 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
 pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool,relocated:bool,legacy_data:bool)->Result<()>{
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
+ let onboarding_done=setup_completed(&root);
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
-  let main=window(app,MAIN,&cache,true,1120.,760.)?;
+  let main=window(app,MAIN,&cache,true,1000.,680.)?;
   if let Ok(bytes)=fs::read(setup.root.join("window.json")){if bytes.len()<1024{if let Ok(b)=serde_json::from_slice::<[f64;4]>(&bytes){if b.iter().all(|v|v.is_finite())&&(640.0..5000.0).contains(&b[2])&&(460.0..5000.0).contains(&b[3]){let _=main.set_size(tauri::LogicalSize::new(b[2],b[3]));let _=main.set_position(tauri::LogicalPosition::new(b[0],b[1]));let _=keep_on_screen(&main,None);}}}}
   install_events(&main,&setup);
-  let mini=window(app,MINI,&cache,false,350.,124.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
-  let panel=window(app,PANEL,&cache,false,350.,390.)?;install_events(&panel,&setup);
+  let mini=window(app,MINI,&cache,false,320.,126.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
+  let panel=window(app,PANEL,&cache,false,340.,390.)?;install_events(&panel,&setup);
   let icon=tauri::image::Image::new_owned(icon_rgba(),32,32);
   match TrayIconBuilder::with_id("tunneldeck").icon(icon).tooltip("TunnelDeck").on_tray_icon_event(|tray,event|{
    if let TrayIconEvent::Click{button:MouseButton::Left|MouseButton::Right,button_state:MouseButtonState::Up,rect,..}=event{
@@ -281,3 +318,6 @@ fn icon_rgba()->Vec<u8>{let mut out=Vec::with_capacity(4096);for y in 0..32{for 
  #[test]fn negative_monitor_coordinates(){assert_eq!(clamp_axis(-1500,350,-1920,1920,12),-1500);assert_eq!(clamp_axis(-2500,350,-1920,1920,12),-1908);}
  #[test]fn mini_snapshot_does_not_expose_config(){let v=view(&Snapshot::default(),&Config::default(),false);assert!(v.get("config").is_none());assert!(v.get("records").is_none());}
 }
+
+#[cfg(test)]
+#[test]fn onboarding_requires_explicit_persistent_marker(){let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("onboarding-v1");assert!(!setup_completed(tmp.path()));fs::write(&path,b"bad").unwrap();assert!(!setup_completed(tmp.path()));mcp_tunnel_deck::config::atomic_write(&path,b"done").unwrap();assert!(setup_completed(tmp.path()));}

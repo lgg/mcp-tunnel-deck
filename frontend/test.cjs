@@ -11,4 +11,16 @@ assert.equal(vm.runInContext('norm("http://127.0.0.1:8080/mcp")',env),"http://12
 assert.equal(vm.runInContext('(()=>{let p={lan_authorized:true,tunnel:{external_route_ack:true}};resetRoute(p);return !p.lan_authorized&&!p.tunnel.external_route_ack})()',env),true);
 assert.equal(vm.runInContext('(()=>{const a={},b={};return ownerId(a)===ownerId(a)&&ownerId(a)!==ownerId(b)})()',env),true);
 assert.equal(vm.runInContext('(()=>{invalid.set("config:1:args","[");invalid.set("session:2:args","[");clearInvalid("config");return invalid.has("session:2:args")&&!invalid.has("config:1:args")})()',env),true);
-console.log("7 frontend helper assertions passed");
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(metricCounts([{healthy:true},{provider:"OpenAI",healthy:true},{healthy:false,state:"external",mcp:"probe_timeout"},{healthy:false,state:"external",mcp:"unreachable"},{state:"waiting"},{state:"stopped"},{state:"external"}]))',env)),[1,1,3,2]);
+assert.equal(vm.runInContext('isManaged({mode:"observe"})',env),false);
+assert.equal(vm.runInContext('isManaged({mode:"direct"})',env),true);
+assert.equal(vm.runInContext('(()=>{dict={runtime_ready:"Localized"};return readableMessage("Update verified; requested profiles will start through the IP gate")})()',env),"Localized");
+const en=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"../locales/en.json"),"utf8"));
+const ru=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"../locales/ru.json"),"utf8"));
+assert.deepEqual(Object.keys(en).sort(),Object.keys(ru).sort());
+for(const key of ["welcome","setup_step_mcp","setup_step_test","setup_step_tunnel","setup_step_web","setup_step_finish","storage_copy","storage_open","metric_mcp","metric_tunnels","metric_attention","metric_offline","compact_window_ui"])assert.ok(en[key]&&ru[key],key);
+assert.equal(vm.runInContext('entryTone({healthy:false,mcp:"probe_timeout"})',env),null);
+assert.equal(vm.runInContext('entryTone({provider:"OpenAI",healthy:false,mcp:"probe_timeout"})',env),false);
+assert.equal(vm.runInContext('entryStatus({mode:"observe",state:"external"})',env),"health_unknown");
+assert.equal(vm.runInContext('entryStatus({provider:"OpenAI",healthy:true,state:"running"})',env),"provider_ready");
+console.log("28 frontend helper, locale and status assertions passed");
