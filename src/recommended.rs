@@ -156,14 +156,14 @@ fn select_asset(repo:&str,release:&AssetRelease,arch:&str)->Result<Option<String
  let mut candidates=Vec::new();
  for a in &release.assets{
   let n=a.name.to_ascii_lowercase();
-  if a.size==0||a.size>1024*1024*1024||!n.ends_with(".exe")||!n.contains("win")||!markers.iter().any(|m|n.contains(m))||other.iter().any(|m|n.contains(m))||n.contains("debug"){continue;}
+  if a.size==0||a.size>1024*1024*1024||!n.ends_with(".exe")||!(n.contains("win")||(repo=="browseros-ai/BrowserOS"&&n.starts_with("browseros_neo_")&&n.ends_with("_installer.exe")))||!markers.iter().any(|m|n.contains(m))||other.iter().any(|m|n.contains(m))||n.contains("debug"){continue;}
   let url=reqwest::Url::parse(&a.browser_download_url)?;
-  if !safe_identifier(&release.tag_name)||!safe_identifier(&a.name){continue;}
+  if !release.tag_name.split('/').all(|segment|safe_identifier(segment)&&segment!="."&&segment!="..")||!safe_identifier(&a.name){continue;}
   let expected=format!("/{repo}/releases/download/{}/{}",release.tag_name,a.name);
   if url.scheme()!="https"||url.host_str()!=Some("github.com")||!url.username().is_empty()||url.password().is_some()||url.query().is_some()||url.fragment().is_some()||url.port_or_known_default()!=Some(443)||url.path()!=expected{continue;}
   candidates.push(url.to_string());
  }
- if candidates.len()>1{bail!("Multiple matching Windows assets; choose from the official release page");}
+ if candidates.len()>1{return Ok(None);}
  Ok(candidates.pop())
 }
 pub async fn resolve_windows_asset(id:&str)->Result<Option<String>>{
@@ -175,6 +175,11 @@ pub async fn resolve_windows_asset(id:&str)->Result<Option<String>>{
 }
 #[cfg(test)]mod asset_tests{
  use super::*;
+ #[test]fn browser_asset_names_and_namespaced_tags(){
+ let mut release:AssetRelease=serde_json::from_value(serde_json::json!({"draft":false,"prerelease":false,"tag_name":"browserclaw/v0.52.0","assets":[{"name":"BrowserOS_neo_v0.52.1.1_x64_installer.exe","browser_download_url":"https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.52.0/BrowserOS_neo_v0.52.1.1_x64_installer.exe","size":10}]})).unwrap();
+ assert!(select_asset("browseros-ai/BrowserOS",&release,"x86_64").unwrap().is_some());
+ release.assets.push(ReleaseAsset{name:"BrowserOS_neo_v0.52.1_x64_installer.exe".into(),browser_download_url:"https://github.com/browseros-ai/BrowserOS/releases/download/browserclaw/v0.52.0/BrowserOS_neo_v0.52.1_x64_installer.exe".into(),size:10});assert!(select_asset("browseros-ai/BrowserOS",&release,"x86_64").unwrap().is_none());
+ }
  #[test]fn architecture_and_origin_must_match(){
  let mut release:AssetRelease=serde_json::from_value(serde_json::json!({"draft":false,"prerelease":false,"tag_name":"v1","assets":[{"name":"app-windows-x64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-x64.exe","size":10},{"name":"app-windows-arm64.exe","browser_download_url":"https://github.com/github/github-mcp-server/releases/download/v1/app-windows-arm64.exe","size":10}]})).unwrap();
  assert!(select_asset("github/github-mcp-server",&release,"x86_64").unwrap().unwrap().ends_with("x64.exe"));

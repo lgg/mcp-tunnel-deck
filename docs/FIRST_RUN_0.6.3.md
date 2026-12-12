@@ -16,3 +16,7 @@
 ## Live acceptance boundary
 
 CI fixtures cannot prove successful installation on every clean Windows PC, an actual USB-connected phone, every upstream package release, or OpenAI account access. Perform the above procedure on a real machine with an authorized device and account. Missing prerequisites and failed checks must remain visible and actionable; do not mark a skipped or unreachable service healthy.
+
+## Follow-up hardening
+
+The BrowserOS download action resolves an unambiguous architecture-specific GitHub installer or opens the official latest release for manual selection. Rechecking Node/NPX refreshes runtime discovery first, including newly installed Windows PATH entries; Node LTS includes npm and NPX. A built-in BrowserOS setup requires explicit process monitoring before completion. A different profile at the same endpoint is not silently repurposed. The final STDIO profile save independently validates the selected runtime, including NPX for Desktop Commander.

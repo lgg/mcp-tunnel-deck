@@ -99,7 +99,8 @@ fn find_in_dirs(dirs:&[std::path::PathBuf],names:&[&str])->Option<std::path::Pat
 }
 fn runtime_dirs()->(Vec<std::path::PathBuf>,Vec<std::path::PathBuf>){
  use std::path::PathBuf;
- let mut dirs:Vec<PathBuf>=std::env::var_os("PATH").map(|v|std::env::split_paths(&v).take(256).collect()).unwrap_or_default();
+ let inherited:Vec<PathBuf>=std::env::var_os("PATH").map(|v|std::env::split_paths(&v).take(256).collect()).unwrap_or_default();
+ let mut dirs=Vec::new();
  let mut browsers=Vec::new();
  #[cfg(windows)]{use winreg::{RegKey,enums::{HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE,KEY_READ,KEY_WOW64_32KEY,KEY_WOW64_64KEY}};for (hive,key) in [(HKEY_LOCAL_MACHINE,"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),(HKEY_CURRENT_USER,"Environment")]{if let Ok(k)=RegKey::predef(hive).open_subkey(key){if let Ok(path)=k.get_value::<String,_>("Path"){for path in std::env::split_paths(&path){let raw=path.to_string_lossy();let mut expanded=raw.to_string();for var in ["USERPROFILE","LOCALAPPDATA","APPDATA","SystemRoot","ProgramFiles","ProgramFiles(x86)"]{if let Ok(value)=std::env::var(var){expanded=expanded.replace(&format!("%{var}%"),&value);}}dirs.push(PathBuf::from(expanded));}}}}for hive in [HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE]{for flag in [KEY_READ|KEY_WOW64_64KEY,KEY_READ|KEY_WOW64_32KEY]{for name in ["browseros.exe","browseros-neo.exe","browseros_neo.exe","browserclaw.exe","node.exe"]{let key=format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{name}");if let Ok(k)=RegKey::predef(hive).open_subkey_with_flags(key,flag){if let Ok(value)=k.get_value::<String,_>(""){if let Some(dir)=PathBuf::from(value.trim_matches('"')).parent(){dirs.push(dir.to_path_buf());browsers.push(dir.to_path_buf());}}}}}}}
  if let Some(home)=std::env::var_os("USERPROFILE").map(PathBuf::from){dirs.push(home.join(".local/bin"));dirs.push(home.join(".cargo/bin"));}
@@ -109,6 +110,7 @@ fn runtime_dirs()->(Vec<std::path::PathBuf>,Vec<std::path::PathBuf>){
   for sub in ["BrowserOS/Application","BrowserOS Neo/Application","Programs/BrowserOS/Application","Programs/BrowserOS Neo/Application","BrowserOS","Programs/BrowserOS"]{browsers.push(root.join(sub));}
  }}
  for key in ["ANDROID_HOME","ANDROID_SDK_ROOT"]{if let Some(root)=std::env::var_os(key).map(PathBuf::from){dirs.push(root.join("platform-tools"));}}
+ dirs.extend(inherited);
  browsers.extend(dirs.iter().cloned());
  (dirs,browsers)
 }
@@ -176,10 +178,8 @@ pub fn stdio_settings(kind:&str,runtime:&Path,root:&Path,port:u16,allowed:std::c
  settings.validate()?;Ok(settings)
 }
 pub async fn validate_stdio_runtime(kind:&str,runtime:&Path)->Result<()>{
- let path=candidate(runtime).context("Runtime not found")?;let mut cmd=tokio::process::Command::new(&path);cmd.arg("--version");
- let output=crate::tunnel::bounded_output(cmd,2048,std::time::Duration::from_secs(8)).await?;if !output.status.success(){bail!("Runtime version check failed");}
- if kind=="desktop-commander"{let version=semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v'))?;if version<semver::Version::new(22,12,0){bail!("Desktop Commander requires Node.js 22.12 or newer");}}
- Ok(())
+ if !matches!(kind,"android-minhalvp"|"desktop-commander"){bail!("Unsupported stdio adapter");}
+ prerequisite_versions(kind,runtime).await?;Ok(())
 }
 
 fn fresh_child_path(mut preferred:Vec<std::path::PathBuf>)->Result<String>{
@@ -205,6 +205,7 @@ async fn checked_version(path:&Path,args:&[&str])->Result<String>{
  let value=String::from_utf8_lossy(&out.stdout);let text=value.lines().next().unwrap_or("").trim();if text.len()>100||text.is_empty()||text.chars().any(char::is_control){bail!("Unrecognized version output");}Ok(text.to_string())
 }
 pub async fn prerequisite_versions(kind:&str,path:&Path)->Result<PrerequisiteVersions>{
+ if !matches!(kind,"mobile-mcp"|"android-us-all"|"android-minhalvp"|"desktop-commander"){bail!("Unsupported adapter");}
  let path=candidate(path).context("Selected runtime is not installed")?;let mut result=PrerequisiteVersions{node:None,npx:None,uvx:None};
  if kind=="android-minhalvp"{
   if !path.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("uvx.exe")){bail!("Select uvx.exe");}
