@@ -805,5 +805,9 @@
   "lan_saved_endpoints_ui": "Use saved LAN endpoints",
   "lan_scan_invalid_ui": "Choose an interface and enter 1–32 explicit MCP URLs with port and path.",
   "lan_authorize_scan_ui": "Confirm these are trusted MCP endpoints you are authorized to check. Only protocol handshake/metadata, no tool execution.",
-  "lan_save_profile_ui": "Save this explicitly authorized LAN endpoint as an observation-only profile? TunnelDeck will not control the remote process."
+  "lan_save_profile_ui": "Save this explicitly authorized LAN endpoint as an observation-only profile? TunnelDeck will not control the remote process.",
+  "action_process_done_ui": "Process state confirmed",
+  "alternative_endpoint_ui": "Check /mcp endpoint",
+  "alternative_endpoint_confirm_ui": "This endpoint answered the MCP handshake. Use the verified address?",
+  "alternative_endpoint_linked_ui": "This profile has linked tunnels. Review their endpoints in Profiles before changing the address."
 }

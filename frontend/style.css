@@ -166,3 +166,5 @@ body.light .app-dialog{background:rgba(249,249,250,.84)}
 @media(prefers-reduced-transparency:reduce){.app-dialog,.app-dialog.td-refractive,.mini,.tray{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;background:var(--panel)!important}}
 
 #scan-lan,#scan-local{min-width:110px}.field>textarea{min-height:84px;resize:vertical}
+
+button[data-feedback="success"]{border-color:var(--good,#4acb9a);box-shadow:inset 0 0 0 1px #4acb9a66;}button[data-feedback="success"]:not(.pending) .button-label{color:inherit}button[data-feedback="error"]{border-color:var(--bad,#ed7474)}

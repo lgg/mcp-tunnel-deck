@@ -52,6 +52,6 @@ function applyLens(){timer=0;if(!modal?.isConnected||!modal.open||transparency.m
 function scheduleLens(delay){clearTimeout(timer);timer=setTimeout(applyLens,delay)}
 function openDialog(dialog){closeDialog();modal=dialog;if(!supported||transparency.matches)return;observer=new ResizeObserver(()=>{clearLens();scheduleLens(180)});observer.observe(dialog);scheduleLens(220)}
 transparency.addEventListener("change",()=>{if(modal?.open)openDialog(modal)});
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&modal?.open)scheduleLens(180)});
-window.TunnelGlass={openDialog,closeDialog,stop};
+document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(timer);clearLens()}else if(modal?.open)scheduleLens(180)});
+window.TunnelGlass={openDialog,closeDialog,stop,capabilities:()=>({pointer:fine.matches&&!motion.matches&&!document.hidden,refraction:supported&&!transparency.matches})};
 })();
