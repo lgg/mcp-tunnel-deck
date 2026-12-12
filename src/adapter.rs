@@ -85,3 +85,63 @@ impl LaunchAdapterV1 for Adapter{
   let raw=std::fs::read_to_string(&path).unwrap().replace("schema = 1","schema = 2");std::fs::write(&path,raw).unwrap();assert!(Adapter::load(&path).is_err());
  }
 }
+
+pub const MOBILE_PACKAGE:&str="@mobilenext/mobile-mcp@1.0.4";
+#[derive(Clone,Debug,serde::Serialize)]
+pub struct RuntimeCandidates{
+ pub browser:Option<std::path::PathBuf>,pub node:Option<std::path::PathBuf>,pub npx:Option<std::path::PathBuf>,pub adb:Option<std::path::PathBuf>,pub client:Option<std::path::PathBuf>,
+}
+fn candidate(path:&Path)->Option<std::path::PathBuf>{
+ if !path.is_absolute()||!crate::sessions::plain_file(path){return None;}path.canonicalize().ok()
+}
+fn find_in_dirs(dirs:&[std::path::PathBuf],names:&[&str])->Option<std::path::PathBuf>{
+ dirs.iter().filter(|d|d.is_absolute()).flat_map(|d|names.iter().map(move|name|d.join(name))).find_map(|p|candidate(&p))
+}
+pub fn runtime_candidates()->RuntimeCandidates{
+ use std::path::PathBuf;
+ let mut dirs:Vec<PathBuf>=std::env::var_os("PATH").map(|v|std::env::split_paths(&v).take(256).collect()).unwrap_or_default();
+ let mut browsers=Vec::new();
+ for key in ["LOCALAPPDATA","ProgramFiles","ProgramFiles(x86)"]{if let Some(root)=std::env::var_os(key).map(PathBuf::from){
+  dirs.push(root.join("nodejs"));dirs.push(root.join("Android/Sdk/platform-tools"));dirs.push(root.join("Programs/nodejs"));
+  for sub in ["BrowserOS/Application","BrowserOS Neo/Application","Programs/BrowserOS/Application","Programs/BrowserOS Neo/Application","BrowserOS","Programs/BrowserOS"]{browsers.push(root.join(sub));}
+ }}
+ for key in ["ANDROID_HOME","ANDROID_SDK_ROOT"]{if let Some(root)=std::env::var_os(key).map(PathBuf::from){dirs.push(root.join("platform-tools"));}}
+ browsers.extend(dirs.iter().cloned());
+ let node=find_in_dirs(&dirs,&["node.exe"]);let npx=node.as_ref().and_then(|p|p.parent()).and_then(|p|candidate(&p.join("node_modules/npm/bin/npx-cli.js")));
+ RuntimeCandidates{browser:find_in_dirs(&browsers,&["browseros.exe","browseros-neo.exe"]),node,npx,adb:find_in_dirs(&dirs,&["adb.exe"]),client:find_in_dirs(&dirs,&["tunnel-client.exe"])}
+}
+/// Resolve a real Node/npm pair without invoking a shell or accepting arbitrary package arguments.
+pub async fn mobile_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool)->Result<Profile>{
+ if port<1024{bail!("Mobile MCP port must be 1024–65535");}
+ if p.tunnel.is_some()||p.origin!=crate::discovery::Origin::Local{bail!("Choose a local MCP profile");}
+ let node=candidate(node).context("Select an existing absolute Node.js executable")?;
+ if !node.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("node.exe")){bail!("Select node.exe");}
+ let npx=candidate(&node.parent().context("Node.js directory missing")?.join("node_modules/npm/bin/npx-cli.js")).context("npm/NPX is missing beside Node.js")?;
+ let mut cmd=tokio::process::Command::new(&node);cmd.arg("--version");
+ let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(5)).await?;
+ let version=semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v')).context("Unrecognized Node.js version")?;
+ if !output.status.success()||version.major<20{bail!("Mobile MCP requires Node.js 20 or newer");}
+ let endpoint=format!("http://127.0.0.1:{port}/mcp");
+ // Never silently change credentials or dependency references on an existing profile.
+ p.endpoint=endpoint;p.mode=LaunchMode::Direct;p.executable=node.to_string_lossy().into_owned();
+ p.args=vec![npx.to_string_lossy().into_owned(),"-y".into(),MOBILE_PACKAGE.into(),"--listen".into(),format!("127.0.0.1:{port}")];
+ p.shell_command.clear();p.cwd=None;p.hide_console=true;p.restart=restart;p.auto_start=auto_start;
+ p.env.insert("MOBILEMCP_DISABLE_TELEMETRY".into(),"1".into());
+ p.validate()?;Ok(p)
+}
+pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Result<Profile>{
+ if p.tunnel.is_some()||p.origin!=crate::discovery::Origin::Local{bail!("Choose a local MCP profile");}
+ let exe=candidate(exe).context("Select the installed BrowserOS executable")?;
+ if !exe.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("exe")){bail!("Select a Windows executable");}
+ p.mode=LaunchMode::Direct;p.executable=exe.to_string_lossy().into_owned();p.args.clear();p.shell_command.clear();p.cwd=None;p.hide_console=false;p.restart=restart;p.auto_start=auto_start;p.validate()?;Ok(p)
+}
+#[cfg(test)]mod runtime_tests{
+ use super::*;
+ #[test]fn candidates_ignore_relative_paths_and_missing_files(){
+  let d=tempfile::tempdir().unwrap();let file=d.path().join("node.exe");std::fs::write(&file,b"fixture").unwrap();
+  assert!(find_in_dirs(&[d.path().to_path_buf()],&["node.exe"]).is_some());
+  assert!(find_in_dirs(&[".".into()],&["node.exe"]).is_none());
+  assert!(find_in_dirs(&[d.path().to_path_buf()],&["missing.exe"]).is_none());
+ }
+ #[test]fn mobile_package_is_pinned(){assert_eq!(MOBILE_PACKAGE,"@mobilenext/mobile-mcp@1.0.4");}
+}

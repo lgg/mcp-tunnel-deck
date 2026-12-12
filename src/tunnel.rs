@@ -161,7 +161,7 @@ pub(crate) async fn health_openai(binding:&Binding)->Result<bool>{
 }
 /// Collect a bounded amount of output concurrently. The child is owned by this
 /// future and killed on timeout, cancellation or excessive output.
-async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Duration)->Result<std::process::Output>{
+pub(crate) async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Duration)->Result<std::process::Output>{
     use tokio::io::AsyncReadExt;
     use std::process::Stdio;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);

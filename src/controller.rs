@@ -109,6 +109,24 @@ fn display_only(previous:&Config,next:&Config)->bool{
  let mut allowed=previous.clone();allowed.locale=next.locale.clone();allowed.dark=next.dark;allowed.widget_always_on_top=next.widget_always_on_top;allowed.close_to_tray=next.close_to_tray;allowed.start_with_windows=next.start_with_windows;allowed.mcp_checks=next.mcp_checks.clone();
  match (serde_json::to_value(allowed),serde_json::to_value(next)){(Ok(a),Ok(b))=>a==b,_=>false}
 }
+// Permit local additions and edits of inactive, unreferenced local profiles without
+// destroying unrelated owned processes. Global settings and existing LAN routes still use the idle gate.
+fn local_delta(previous:&Config,next:&Config,all:&BTreeMap<String,Supervisor>)->Option<Config>{
+ let mut same=previous.clone();same.profiles=next.profiles.clone();
+ if serde_json::to_value(same).ok()!=serde_json::to_value(next).ok(){return None;}
+ let mut delta=next.clone();delta.profiles.clear();
+ for old in &previous.profiles{
+  let new=next.profiles.iter().find(|p|p.id==old.id)?;
+  if serde_json::to_value(old).ok()==serde_json::to_value(new).ok(){continue;}
+  if old.origin!=discovery::Origin::Local||new.origin!=discovery::Origin::Local||all.get(&old.id).is_none_or(|s|s.desired||s.pid().is_some())||previous.profiles.iter().any(|p|p.depends_on.contains(&old.id)){return None;}
+  delta.profiles.push(new.clone());
+ }
+ for p in &next.profiles{if !previous.profiles.iter().any(|v|v.id==p.id){if p.origin!=discovery::Origin::Local{return None;}delta.profiles.push(p.clone());}}
+ if delta.profiles.is_empty(){return None;}Some(delta)
+}
+fn client_install_allowed(config:&Config,all:&BTreeMap<String,Supervisor>)->bool{
+ !config.profiles.iter().any(|p|p.tunnel.as_ref().is_some_and(|t|t.provider.is_default())&&p.mode==LaunchMode::Direct&&all.get(&p.id).is_some_and(|s|s.desired||s.pid().is_some()))
+}
 fn save_config(previous:&Config,next:&Config,root:&Path)->anyhow::Result<()>{
     next.validate()?;
     let changed=previous.start_with_windows!=next.start_with_windows;
@@ -212,6 +230,20 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         else if display_only(&config,&next){match save_config(&config,&next,&root){Ok(())=>{
                             if config.mcp_checks!=next.mcp_checks{check_clock.reset();network_at=None;if !next.mcp_checks.enabled{draft_checks.clear();}if !next.mcp_checks.enabled&&checks.disable_auto(){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}}
                             config=next;config_revision=config_revision.wrapping_add(1);message="Display preferences saved without stopping workloads".into();},Err(e)=>message=format!("Configuration not saved: {e}")}}
+                        else if let Some(delta)=local_delta(&config,&next,&all).filter(|_|!docker_probe_busy&&runner_active.is_none()&&doctor_task.is_none()&&!handoff_busy){
+                            match save_config(&config,&next,&root){
+                             Ok(())=>{
+                              config_checks(&mut checks,&config,&next,&draft_checks);draft_checks.clear();draft_keys.clear();
+                              if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}
+                              let keys=next.profiles.iter().filter_map(ProbeKey::of).collect();if checks.retain_keys(&keys){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}
+                              let (new,mut extra)=make_supervisors(&delta,&portable,&vault).await;
+                              for (id,s) in new{health.remove(&id);tunnel_health.remove(&id);all.insert(id,s);}
+                              forwards.append(&mut extra);config=next;config_revision=config_revision.wrapping_add(1);generation=generation.wrapping_add(1);health_pending=false;health_time=None;gate_pending=false;network_at=None;
+                              // Keep the previous network baseline so a simultaneous route change still revokes LAN authority.
+                              message="Configuration saved".into();
+                             },Err(e)=>message=format!("Configuration not saved: {e}")
+                            }
+                        }
                         else if !idle(&all,relay_desired,&relay)||docker_probe_busy||runner_active.is_some()||doctor_task.is_some()||handoff_busy{message="Stop managed profiles and Relay before changing configuration".into();}
                         else{match save_config(&config,&next,&root){
                             Ok(())=>{config_checks(&mut checks,&config,&next,&draft_checks);draft_checks.clear();if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}if config.mcp_checks!=next.mcp_checks{check_clock.reset();network_at=None;}if !next.mcp_checks.enabled&&checks.disable_auto(){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}config=next;network_hint=Some(mcp_health::route_hint(&config.profiles));network_at=None;draft_keys.clear();let keys=config.profiles.iter().filter_map(ProbeKey::of).collect();if checks.retain_keys(&keys){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);drain_forwarders(&mut forwards).await;(all,forwards)=make_supervisors(&config,&portable,&vault).await;health.clear();tunnel_health.clear();gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;running_gate_time=None;health_time=None;gate_pending=false;health_pending=false;relay_desired=config.relay_enabled;relay_error.clear();message="Configuration saved".into();}
@@ -283,9 +315,9 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(Action::CheckClient)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();tokio::spawn(async move{let _=tx.send(ResultEvent::ClientCheck(updates::latest(updates::CLIENT_REPO,None).await));});}}
                     Some(Action::CheckClientVersion)=>{if !update.busy{update.busy=true;let tx=results_tx.clone();let path=config.tunnel_client.binary(&portable);tokio::spawn(async move{let r=match path{Ok(p)=>tunnel::version(&p).await,Err(e)=>Err(e)};let _=tx.send(ResultEvent::Version(r));});}}
                     Some(Action::InstallClient)=>{
-                        if !update.busy&&idle(&all,relay_desired,&relay)&&!docker_probe_busy&&runner_active.is_none()&&doctor_task.is_none()&&config.tunnel_client.mode==tunnel::ClientMode::Managed{
-                            if let Some(release)=update.latest_client.clone(){update.busy=true;let tx=results_tx.clone();let portable=portable.clone();tokio::spawn(async move{let result=updates::install_client(&portable,&release).await.map(|_|release.tag_name);let _=tx.send(ResultEvent::ClientInstall(result));});}
-                        }else{update.message="Select managed client mode and stop all workloads before installation".into();}
+                        if !update.busy&&client_install_allowed(&config,&all)&&!docker_probe_busy&&runner_active.is_none()&&doctor_task.is_none()&&!handoff_busy{
+                            if let Some(release)=update.latest_client.clone(){update.busy=true;let tx=results_tx.clone();let portable=portable.clone();tokio::spawn(async move{let result=updates::install_client(&portable,&release).await.map(|_|release.tag_name);let _=tx.send(ResultEvent::ClientInstall(result));});}else{update.message="Check client releases before installation".into();}
+                        }else{update.message="Stop managed OpenAI tunnels and active diagnostic/runner jobs before installing the client".into();}
                     }
                     Some(Action::CheckApp)=>{if !update.busy{update.busy=true;staged=None;update.staged=false;update.staged_version.clear();update.latest_app=None;let tx=results_tx.clone();tokio::spawn(async move{
                         let result=updates::latest(updates::APP_REPO,None).await;
@@ -351,7 +383,18 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                     Some(ResultEvent::ClientCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Official client release {}",v.tag_name);update.latest_client=Some(v);},Err(e)=>update.message=e.to_string()}},
                     Some(ResultEvent::Version(r))=>{update.busy=false;match r{Ok(v)=>update.version=v,Err(e)=>update.message=e.to_string()}},
                     Some(ResultEvent::ClientInstall(r))=>{update.busy=false;match r{
-                        Ok(tag)=>{let mut next=config.clone();next.tunnel_client.managed_version=tag.clone();match save_config(&config,&next,&root){Ok(())=>{if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);drain_forwarders(&mut forwards).await;(all,forwards)=make_supervisors(&config,&portable,&vault).await;health.clear();tunnel_health.clear();health_pending=false;gate_pending=false;health_time=None;gate_time=None;running_gate_time=None;gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};update.version=tag;update.message="Managed client installed; previous versions retained".into();},Err(e)=>update.message=e.to_string()}},
+                        Ok(tag)=>{
+                         let mut next=config.clone();next.tunnel_client.mode=tunnel::ClientMode::Managed;next.tunnel_client.managed_version=tag.clone();
+                         // Only OpenAI managed tunnel supervisors depend on this client; leave local MCPs and other providers alone.
+                         if !client_install_allowed(&config,&all){update.message="Stop managed OpenAI tunnels before activating the installed client".into();}
+                         else{match save_config(&config,&next,&root){Ok(())=>{
+                          if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}
+                          let mut delta=next.clone();delta.profiles.retain(|p|p.mode==LaunchMode::Direct&&p.tunnel.as_ref().is_some_and(|t|t.provider.is_default()));
+                          for p in &delta.profiles{if let Some(forward)=forwards.remove(&p.id){forward.close().await;}health.remove(&p.id);tunnel_health.remove(&p.id);}
+                          let (new,mut extra)=make_supervisors(&delta,&portable,&vault).await;all.extend(new);forwards.append(&mut extra);
+                          config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);health_pending=false;gate_pending=false;health_time=None;update.version=tag;update.message="Managed client installed; previous versions retained".into();
+                         },Err(e)=>update.message=e.to_string()}}
+                        },
                         Err(e)=>update.message=e.to_string()
                     }},
                     Some(ResultEvent::AppCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Application release {}",v.tag_name);update.latest_app=Some(v);},Err(e)=>update.message=format!("Public release check failed: {e}")}},
@@ -469,4 +512,20 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
  assert!(permitted_storage_action(false,&Some(Action::CheckApp)));
  assert!(permitted_storage_action(false,&Some(Action::InstallClient)));
  assert!(permitted_storage_action(false,&Some(Action::Shutdown)));
+}
+
+#[cfg(test)]mod workflow_delta_tests{
+ use super::*;
+ #[test]fn new_local_tunnel_and_inactive_profile_change_preserve_other_supervisors(){
+  let old=Config::default();let mut all=old.profiles.iter().map(|p|(p.id.clone(),Supervisor::new(p.clone()))).collect::<BTreeMap<_,_>>();
+  let mut next=old.clone();next.profiles.push(tunnel::new_binding(&next,Some("browser-neo")).unwrap());assert_eq!(local_delta(&old,&next,&all).unwrap().profiles.len(),1);
+  next.profiles[1].name="Edited".into();assert_eq!(local_delta(&old,&next,&all).unwrap().profiles.len(),2);
+  all.get_mut("mobile-mcp").unwrap().desired=true;assert!(local_delta(&old,&next,&all).is_none());
+  next.profiles[1]=old.profiles[1].clone();next.ip.enabled=!next.ip.enabled;assert!(local_delta(&old,&next,&all).is_none());
+ }
+ #[test]fn installing_client_does_not_require_stopping_local_mcp(){
+  let mut c=Config::default();let mut all=c.profiles.iter().map(|p|(p.id.clone(),Supervisor::new(p.clone()))).collect::<BTreeMap<_,_>>();
+  all.get_mut("mobile-mcp").unwrap().desired=true;assert!(client_install_allowed(&c,&all));
+  let mut p=tunnel::new_binding(&c,Some("mobile-mcp")).unwrap();p.mode=LaunchMode::Direct;let mut s=Supervisor::new(p.clone());s.desired=true;all.insert(p.id.clone(),s);c.profiles.push(p);assert!(!client_install_allowed(&c,&all));
+ }
 }

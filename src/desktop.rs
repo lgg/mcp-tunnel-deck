@@ -30,7 +30,7 @@ fn view(s:&Snapshot,c:&Config,full:bool)->Value{
  let rows:Vec<_>=s.entries.iter().map(|e|{
   let health=if e.provider.is_some(){e.tunnel_ready}else{e.reachable};
   let mut v=json!({"id":e.id,"name":e.name,"state":entry_state(e.state),"desired":e.desired,"mode":e.mode,"healthy":health,"provider":e.provider.map(|p|p.label()),"mcp":e.mcp_status.map(|p|p.key())});
-  let marks:Vec<_>=Consumer::ALL.iter().map(|v|{let mark=s.web_confirmations.as_ref().and_then(|store|store.get(&e.id,*v));json!({"consumer":v,"label":v.label(),"docs":v.docs(),"guidance":v.guidance(),"checked":mark.is_some(),"at":mark.map(|m|m.confirmed_at),"stale":mark.and_then(|m|m.stale).map(|r|r.key())})}).collect();v["confirmations"]=json!(marks);
+  let marks:Vec<_>=Consumer::ALL.iter().map(|v|{let mark=s.web_confirmations.as_ref().and_then(|store|store.get(&e.id,*v));json!({"consumer":v,"label":v.label(),"docs":v.docs(),"guidance":v.guidance(),"checked":mark.is_some(),"at":mark.map(|m|m.confirmed_at),"stale":mark.and_then(|m|m.stale).map(|r|r.key())})}).collect();v["confirmations"]=json!(marks);if full{v["localMcp"]=json!(e.reachable);v["tunnelReady"]=json!(e.tunnel_ready);v["dependencies"]=json!(c.profiles.iter().find(|p|p.id==e.id).map(|p|p.depends_on.clone()).unwrap_or_default());}
   if full{v["pid"]=json!(e.pid);v["endpoint"]=json!(e.endpoint);v["detail"]=json!(e.detail);v["failures"]=json!(e.failures);}
   v
  }).collect();
@@ -103,6 +103,9 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "save_secret"=>{d.editable(&s)?;let reference:String=field(&p,"reference")?;let token=zeroize::Zeroizing::new(field::<String>(&p,"value")?);DpapiVault::new(d.root.join("secrets")).put(&reference,token.as_bytes())?;d.send(Action::SecretChanged(reference))},
  "relay_start"=>d.send(Action::RelayStart),"relay_stop"=>d.send(Action::RelayStop),"relay_pause"=>d.send(Action::RelayPause(field(&p,"paused")?)),"relay_cancel"=>d.send(Action::RelayCancel(id()?)),"relay_resolve"=>d.send(Action::RelayResolve(id()?)),
  "recommendations"=>val(recommended::load_extensions(&d.root.join("catalog"))?),
+ "runtime_candidates"=>val(mcp_tunnel_deck::adapter::runtime_candidates()),
+ "adapter_catalog"=>val(mcp_tunnel_deck::adapter::portable_adapters(&d.portable,&d.root)?.iter().map(|a|json!({"id":a.id,"name":a.name,"endpoint":a.endpoint,"prerequisites":a.prerequisites,"hint":a.setup_hint})).collect::<Vec<_>>()),
+ "browser_profile"=>{d.editable(&s)?;if !field::<bool>(&p,"confirmed")?{bail!("Confirm executable ownership");}val(mcp_tunnel_deck::adapter::browser_profile(field(&p,"profile")?,&field::<PathBuf>(&p,"path")?,field(&p,"restart")?,field(&p,"autoStart")?)?)},
  "adapters"=>{let mut rows=Vec::new();for a in mcp_tunnel_deck::adapter::portable_adapters(&d.portable,&d.root)?{rows.push(a.profile()?);}val(rows)},
  "resolve_asset"=>{let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;val(runtime.block_on(recommended::resolve_windows_asset(&id()?))?)},
  "docker_inventory"=>d.send(Action::DockerInventory),"docker_probe"=>{if !field::<bool>(&p,"confirmed")?{bail!("Confirm the Docker probe");}d.send(Action::DockerProbe(id()?))},
@@ -138,6 +141,10 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
 async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,payload:Value)->Result<Value,String>{
  let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
  let d=state.inner().clone();
+ if op=="mobile_profile"&&label==MAIN{
+  let result=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm npm package execution");}let profile=mcp_tunnel_deck::adapter::mobile_profile(field(&payload,"profile")?,&field::<PathBuf>(&payload,"node")?,field(&payload,"port")?,field(&payload,"restart")?,field(&payload,"autoStart")?).await?;val(profile)}.await;
+  return result.map_err(|e|e.to_string());
+ }
  if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
