@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify the exact portable Windows release on GitHub-hosted runners.
+# Verify the exact portable Windows release on GitHub-hosted runners; corrected cleanup script.
 
 on:
   workflow_dispatch:
