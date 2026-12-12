@@ -27,3 +27,7 @@ Native buttons capture and release mouse input, cancel stale presses on cancella
 Root restoration is now acknowledged only after the actual root is visible for at least 100ms; native controls stay available during the asynchronous transition, and failed close requests do not hide them. Redraws are driven by changed status data and native messages. Profile JSON editing drafts retain invalid input across collapsed editors, page and language changes, block config saves and updates until fixed/discarded, and follow the correct profile after another profile is removed. Form widths are constrained on narrower windows. These changes remain source-only until verified by Windows CI.
 
 The release candidate uses charcoal (not pure black) desktop surfaces. Application replacement is disabled while session/runner drafts or profile configuration edits remain unsaved. Changes to checkpoint content invalidate prior runner confirmation and summary preview. Client installation is blocked until configuration edits are saved or discarded.
+
+## v0.4.1 regression follow-up
+
+A real v0.4.0 freeze was reported despite passing the synthetic native smoke. Replace non-client modal drag with captured client mouse input; no synchronous foreground activation or cross-thread egui repaint calls. The smoke exercises actual captured drag messages, canceled presses, restore and tray quit. Physical Windows input, GPU and display behavior still require #26. If the main renderer fails on a particular GPU, use `--renderer glow` and report the renderer and Windows build.

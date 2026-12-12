@@ -86,7 +86,7 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
   WM_CANCELMODE=>{cancel_press(hwnd);DefWindowProcW(hwnd,msg,w,l)},
   WM_CAPTURECHANGED=>{clear_press(kind);DRAG.with(|v|v.set(None));DefWindowProcW(hwnd,msg,w,l)},
   WM_SHOWWINDOW if w==0=>{cancel_press(hwnd);clear_focus(kind);DefWindowProcW(hwnd,msg,w,l)},
-  WM_MOUSEMOVE=>{let(x,y)=xy(l);let d=dpi(hwnd);if w&1==0{cancel_press(hwnd);}else if kind==MINI&&GetCapture()==hwnd&&DRAG.with(|v|v.get().is_some()){if let Some((sx,sy,ox,oy))=DRAG.with(|v|v.get()){let r=rect(hwnd);SetWindowPos(hwnd,null_mut(),ox+r.left+x-sx,oy+r.top+y-sy,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);}}else if DOWN.with(|a|a.get().is_some_and(|(k,r)|k==kind&&hit(kind,logical(x,d),logical(y,d))!=Some(r))){clear_press(kind);}InvalidateRect(hwnd,null(),0);0},
+  WM_MOUSEMOVE=>{let(x,y)=xy(l);let d=dpi(hwnd);if w&1==0{cancel_press(hwnd);}else if kind==MINI&&DRAG.with(|v|v.get().is_some()){if let Some((sx,sy,ox,oy))=DRAG.with(|v|v.get()){let r=rect(hwnd);SetWindowPos(hwnd,null_mut(),ox+r.left+x-sx,oy+r.top+y-sy,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);}}else if DOWN.with(|a|a.get().is_some_and(|(k,r)|k==kind&&hit(kind,logical(x,d),logical(y,d))!=Some(r))){clear_press(kind);}InvalidateRect(hwnd,null(),0);0},
   WM_MOUSEWHEEL if kind==PANEL=>{let delta=((w>>16) as u16 as i16) as i32;let max=MODEL.with(|m|m.try_borrow().map(|m|m.rows.len().saturating_sub(4)).unwrap_or(0));SCROLL.with(|s|s.set(if delta>0{s.get().saturating_sub(1)}else{(s.get()+1).min(max)}));InvalidateRect(hwnd,null(),0);0},
   WM_ACTIVATE=>{if w as u16==WA_INACTIVE as u16{cancel_press(hwnd);clear_focus(kind);InvalidateRect(hwnd,null(),0);if kind==PANEL{event(Request::PanelBlur);}}DefWindowProcW(hwnd,msg,w,l)},
   WM_KILLFOCUS=>{clear_focus(kind);InvalidateRect(hwnd,null(),0);DefWindowProcW(hwnd,msg,w,l)},
@@ -249,7 +249,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
    }
    if changed{if IsWindowVisible(mini)!=0{InvalidateRect(mini,null(),0);}if IsWindowVisible(panel)!=0{InvalidateRect(panel,null(),0);}}
   }
-  // Real hidden-root regression: native message delivery, drag hit test, main recovery and tray panel actions.
+  // Real hidden-root regression: native message delivery, captured drag, main recovery and tray panel actions.
   if smoke_phase>0&&smoke_phase<9{
    if smoke_at.elapsed()>Duration::from_secs(25){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}
    else{match smoke_phase{

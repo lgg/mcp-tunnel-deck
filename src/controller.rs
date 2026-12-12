@@ -283,12 +283,12 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                             if let Some(release)=update.latest_client.clone(){update.busy=true;let tx=results_tx.clone();let portable=portable.clone();tokio::spawn(async move{let result=updates::install_client(&portable,&release).await.map(|_|release.tag_name);let _=tx.send(ResultEvent::ClientInstall(result));});}
                         }else{update.message="Select managed client mode and stop all workloads before installation".into();}
                     }
-                    Some(Action::CheckApp)=>{if !update.busy{update.busy=true;staged=None;update.staged=false;update.staged_version.clear();update.latest_app=None;let tx=results_tx.clone();let root=root.clone();let id=config.github_token_secret.clone();tokio::spawn(async move{
-                        let result=async{let key=DpapiVault::new(root.join("secrets")).get(&id).map_err(|_|anyhow::anyhow!("Save a GitHub read token in the configured secret before checking private releases"))?;updates::latest(updates::APP_REPO,Some(std::str::from_utf8(&key)?)).await}.await;
+                    Some(Action::CheckApp)=>{if !update.busy{update.busy=true;staged=None;update.staged=false;update.staged_version.clear();update.latest_app=None;let tx=results_tx.clone();tokio::spawn(async move{
+                        let result=updates::latest(updates::APP_REPO,None).await;
                         let _=tx.send(ResultEvent::AppCheck(result));
                     });}}
-                    Some(Action::StageApp)=>{if !update.busy{if let Some(release)=update.latest_app.clone(){update.busy=true;staged=None;update.staged=false;update.staged_version.clear();let tx=results_tx.clone();let root=root.clone();let portable=portable.clone();let id=config.github_token_secret.clone();tokio::spawn(async move{
-                        let result=async{let key=DpapiVault::new(root.join("secrets")).get(&id)?;let (path,digest)=updates::stage_app(&portable,&release,std::str::from_utf8(&key)?).await?;Ok((release.tag_name,path,digest))}.await;
+                    Some(Action::StageApp)=>{if !update.busy{if let Some(release)=update.latest_app.clone(){update.busy=true;staged=None;update.staged=false;update.staged_version.clear();let tx=results_tx.clone();let portable=portable.clone();tokio::spawn(async move{
+                        let result=async{let (path,digest)=updates::stage_app(&portable,&release,None).await?;Ok((release.tag_name,path,digest))}.await;
                         let _=tx.send(ResultEvent::AppStage(result));
                     });}}}
                     Some(Action::ApplyStaged)=>{
@@ -350,7 +350,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         Ok(tag)=>{let mut next=config.clone();next.tunnel_client.managed_version=tag.clone();match save_config(&config,&next,&root){Ok(())=>{if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);drain_forwarders(&mut forwards).await;(all,forwards)=make_supervisors(&config,&portable,&vault).await;health.clear();tunnel_health.clear();health_pending=false;gate_pending=false;health_time=None;gate_time=None;running_gate_time=None;gate=if config.ip.enabled{Gate::Unavailable}else{Gate::Disabled};update.version=tag;update.message="Managed client installed; previous versions retained".into();},Err(e)=>update.message=e.to_string()}},
                         Err(e)=>update.message=e.to_string()
                     }},
-                    Some(ResultEvent::AppCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Application release {}",v.tag_name);update.latest_app=Some(v);},Err(e)=>update.message=format!("Private release check failed: {e}")}},
+                    Some(ResultEvent::AppCheck(r))=>{update.busy=false;match r{Ok(v)=>{update.message=format!("Application release {}",v.tag_name);update.latest_app=Some(v);},Err(e)=>update.message=format!("Public release check failed: {e}")}},
                     Some(ResultEvent::AppStage(r))=>{update.busy=false;match r{Ok((tag,path,digest))=>{update.staged_version=tag.clone();staged=Some((tag,path,digest));update.staged=true;update.message="Verified replacement staged; apply to restart owned profiles (stop Relay and active jobs first)".into();},Err(e)=>update.message=e.to_string()}},
                     _=>{}
                 }

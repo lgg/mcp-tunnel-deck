@@ -395,7 +395,7 @@ impl eframe::App for Deck {
                             if self.config.tunnel_client.mode==tunnel::ClientMode::External{let mut exe=self.config.tunnel_client.external_exe.to_string_lossy().into_owned();if field(ui,catalog.get("executable"),&mut exe){self.config.tunnel_client.external_exe=PathBuf::from(exe);}}
                             else{field(ui,catalog.get("managed_version"),&mut self.config.tunnel_client.managed_version);}
                         });
-                        ui_design::section(ui,catalog.get("app_update_settings"),"",|ui|{field(ui,catalog.get("github_ref"),&mut self.config.github_token_secret);});
+                        ui_design::section(ui,catalog.get("app_update_settings"),"",|ui|{ui.small(catalog.get("public_updates_hint"));});
                         if ui.add_sized([180.,38.],ui_design::primary(ui,catalog.get("save"))).clicked(){save=true;}
                         ui_design::section(ui,catalog.get("vault_title"),catalog.get("vault_hint"),|ui|{
                             field(ui,catalog.get("secret_name"),&mut self.secret_id);
@@ -646,7 +646,7 @@ impl eframe::App for Deck {
             #[cfg(windows)]{
                 if *frames>=3&&!self.smoke_requested{self.smoke_requested=true;if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::Smoke)){self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}
                 match self.shell.as_ref().filter(|s|s.alive()).map(|s|s.smoke_status()).unwrap_or(2){
-                    1=>{if !self.smoke_quit_requested{self.smoke_quit_requested=true;if mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"native mini hidden-root drag hit-test, canceled input, tray actions and main recovery").is_ok(){if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::SmokeQuit)){let _=fs::remove_file(self.root.join("gui-smoke-ok"));self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}else{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}},
+                    1=>{if !self.smoke_quit_requested{self.smoke_quit_requested=true;if mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"native mini hidden-root captured drag, canceled input, tray actions and main recovery").is_ok(){if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::SmokeQuit)){let _=fs::remove_file(self.root.join("gui-smoke-ok"));self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}else{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}},
                     2=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},
                     _=>{ctx.request_repaint_after(Duration::from_millis(100));}
                 }

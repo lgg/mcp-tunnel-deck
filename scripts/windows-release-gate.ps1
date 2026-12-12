@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1 compatible. This script uses only dedicated runner paths.
+# Windows PowerShell 5.1 compatible. Works on GitHub-hosted Windows x64.
 param([Parameter(Mandatory=$true)][ValidateSet('Preflight','Prepare','Build','Package','Smoke','Cleanup')][string]$Phase)
 $ErrorActionPreference='Stop'
 function Require-Native([string]$Operation) {
@@ -44,7 +44,7 @@ switch ($Phase) {
         }
         if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck' -or $env:GITHUB_REF_NAME -notmatch '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Invalid versioned release context' }
         $tag=$Matches[1]
-        if ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Start the dedicated runner interactively, not as a service; GUI smoke requires a desktop' }
+        if ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'GUI smoke requires an interactive desktop; the runner is in session 0' }
         $cargoBin=Join-Path $env:USERPROFILE '.cargo/bin'
         if (Test-Path -LiteralPath (Join-Path $cargoBin 'cargo.exe')) {
             $env:PATH="$cargoBin;$env:PATH"

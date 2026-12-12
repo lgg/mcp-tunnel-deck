@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.1 — Windows mini-window and connection reliability
+
+- Replace modal mini-window dragging and cross-thread foreground/repaint interactions with captured native input and asynchronous root-window signaling.
+- Revoke LAN exposure on detected route changes; invalidate case-insensitive secret references and superseded draft checks.
+- Refresh expired launch prerequisites with bounded retry intervals; distinguish authenticated non-MCP responses from authorization failures and age mini status.
+- Check and download public stable releases without a token. Use GitHub-hosted Windows x64 for the single portable release gate and prune integrated staging branches safely.
+
 ## v0.4.0 — Trusted LAN MCP and cloud web connection workflow
 
 - Add explicit local/trusted-LAN origin selection and validated HTTP/SSE diagnostics; protect LAN boundaries without remote process management or automatic public exposure.
