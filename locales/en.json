@@ -659,5 +659,17 @@
   "mini_passthrough_ui": "Click-through",
   "mini_interactive_ui": "Restore widget interaction",
   "mini_gesture_hint_ui": "Drag anywhere except controls. Triple-click the surface for click-through; restore interaction from the tray.",
-  "wizard_transaction_ui": "A setup change is being saved. Please wait."
+  "wizard_transaction_ui": "A setup change is being saved. Please wait.",
+  "widget_controls_on_hover": "Show widget buttons on hover",
+  "widget_show_title": "Show TunnelDeck title",
+  "widget_show_indicator": "Show health indicator",
+  "sidebar_collapsed": "Collapse sidebar",
+  "sidebar_hover_expand": "Expand sidebar on hover",
+  "sidebar_expand_ui": "Expand sidebar",
+  "sidebar_collapse_ui": "Collapse sidebar",
+  "widget_health_ready": "Active connections healthy",
+  "widget_health_waiting": "Active connection needs attention",
+  "widget_health_idle": "No active connections",
+  "action_queued_ui": "Request accepted. See the connection status for the result.",
+  "doctor_managed_hint_ui": "Doctor needs a managed tunnel. Open Profiles, select the tunnel, configure its executable and credentials, save, then retry."
 }

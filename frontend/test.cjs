@@ -62,3 +62,12 @@ assert.equal(vm.runInContext('(()=>{restoreSetup({step:2,id:"x",choice:"mobile-m
 
 assert.equal(vm.runInContext('(()=>{page="welcome";wizardStep=2;wizardId="x";localWaitEpoch=11;return localWaitCurrent(11,"x")&&!localWaitCurrent(10,"x")&&!localWaitCurrent(11,"y")})()',env),true);
 assert.equal(vm.runInContext('(()=>{wizardStep=3;return localWaitCurrent(11,"x")})()',env),false);
+
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:false,healthy:false,state:"stopped"}])',env),"idle");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:true,healthy:true,state:"running"}])',env),"ready");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:true,healthy:true,provider:"OpenAI",localMcp:false}])',env),"waiting");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:true,healthy:false,state:"backoff"}])',env),"waiting");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:true,healthy:true,state:"running",confirmations:[{checked:false}]}])',env),"ready");
+
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:false,state:"failed",healthy:false}])',env),"waiting");
+assert.equal(vm.runInContext('widgetHealth([{mode:"observe",state:"external",healthy:false}])',env),"waiting");

@@ -5,6 +5,7 @@ use serde::{de::DeserializeOwned,Serialize};
 use serde_json::{json,Value};
 use std::{fs,path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,Ordering}},time::{Duration,Instant,SystemTime}};
 use tauri::{AppHandle,Manager,WebviewWindow,WebviewWindowBuilder,WebviewUrl,PhysicalPosition,RunEvent,WindowEvent};
+use tauri::menu::{Menu,MenuItem,PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
@@ -31,12 +32,12 @@ fn view(s:&Snapshot,c:&Config,full:bool)->Value{
   let health=if e.provider.is_some(){e.tunnel_ready}else{e.reachable};
   let mut v=json!({"id":e.id,"name":e.name,"state":entry_state(e.state),"desired":e.desired,"mode":e.mode,"healthy":health,"provider":e.provider.map(|p|p.label()),"mcp":e.mcp_status.map(|p|p.key())});
   if full{let marks:Vec<_>=Consumer::ALL.iter().map(|v|{let mark=s.web_confirmations.as_ref().and_then(|store|store.get(&e.id,*v));json!({"consumer":v,"label":v.label(),"docs":v.docs(),"guidance":v.guidance(),"checked":mark.is_some(),"at":mark.map(|m|m.confirmed_at),"stale":mark.and_then(|m|m.stale).map(|r|r.key())})}).collect();v["confirmations"]=json!(marks);v["localMcp"]=json!(e.reachable);v["tunnelReady"]=json!(e.tunnel_ready);v["dependencies"]=json!(c.profiles.iter().find(|p|p.id==e.id).map(|p|p.depends_on.clone()).unwrap_or_default());}
-  if full{v["browserWatch"]=json!(c.profiles.iter().find(|p|p.id==e.id).is_some_and(|p|p.browser_watch));v["pid"]=json!(e.pid);v["endpoint"]=json!(e.endpoint);v["detail"]=json!(e.detail);v["failures"]=json!(e.failures);}
+  v["localMcp"]=json!(e.reachable);v["pid"]=json!(e.pid);if full{v["browserWatch"]=json!(c.profiles.iter().find(|p|p.id==e.id).is_some_and(|p|p.browser_watch));v["pid"]=json!(e.pid);v["endpoint"]=json!(e.endpoint);v["detail"]=json!(e.detail);v["failures"]=json!(e.failures);}
   v
  }).collect();
  let mut out=json!({"version":env!("CARGO_PKG_VERSION"),"revision":s.config_revision,"dark":c.dark,"locale":c.locale,"entries":rows,
  "gate":match s.gate{mcp_tunnel_deck::gate::Gate::Disabled=>"disabled",mcp_tunnel_deck::gate::Gate::Allowed(_)=>"ip_allowed",mcp_tunnel_deck::gate::Gate::Mismatch(_)=>"ip_mismatch",mcp_tunnel_deck::gate::Gate::Unavailable=>"ip_unavailable"},
- "startupPending":s.startup_pending,"busy":s.updates.busy,"exitForUpdate":s.updates.exit_for_update});
+ "widgetControlsOnHover":c.widget_controls_on_hover,"widgetShowTitle":c.widget_show_title,"widgetShowIndicator":c.widget_show_indicator,"startupPending":s.startup_pending,"busy":s.updates.busy,"exitForUpdate":s.updates.exit_for_update});
  if !full{return out;}
  let records:Vec<_>=s.mcp_records.iter().map(|(k,r)|json!({"endpoint":k.endpoint,"origin":k.origin,"secret":k.secret_ref,"status":r.status.key(),"at":stamp(r.checked_at()),"success":r.last_success.map(stamp),"fresh":r.fresh(c.mcp_checks.stale_after())})).collect();
  let pending:Vec<_>=s.mcp_pending.iter().map(|k|json!({"endpoint":k.endpoint,"origin":k.origin,"secret":k.secret_ref})).collect();
@@ -174,6 +175,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
+ if op=="resize_aux"&&matches!(label.as_str(),MINI|PANEL){let height=field::<u32>(&payload,"height").map_err(|e|e.to_string())?;let (min,max)=if label==MINI{(55,140)}else{(130,390)};if !(min..=max).contains(&height){return Err("Invalid auxiliary height".into());}let _serial=d.transition.lock().await;let current=window.inner_size().map_err(|e|e.to_string())?;let scale=window.scale_factor().map_err(|e|e.to_string())?;if (current.height as f64/scale-height as f64).abs()>1.{window.set_size(tauri::LogicalSize::new(current.width as f64/scale,height as f64)).map_err(|e|e.to_string())?;keep_on_screen(&window,None).map_err(|e|e.to_string())?;}return Ok(Value::Null);}
  if op=="window"{
   let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
   if action=="drag"&&label==MINI{if d.mini_passthrough.load(Ordering::Acquire){return Err("Widget interaction is disabled".into());}return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
@@ -230,8 +232,13 @@ fn hide_all(app:&AppHandle,d:&Desktop)->Result<()>{
 }
 fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{
  let p=get(app,PANEL)?;if p.is_visible()?{p.hide()?;return Ok(());}
- let size=p.outer_size()?;let y=if let Some(m)=p.monitor_from_point(x as f64,top as f64)?{let a=m.work_area();if top as i64>a.position.y as i64+a.size.height as i64/2{top-size.height as i32}else{bottom}}else{top-size.height as i32};
- keep_on_screen(&p,Some([x-size.width as i32/2,y]))?;p.show()?;p.set_focus()?;Ok(())
+ let size=p.outer_size()?;let center_y=top.saturating_add(bottom.saturating_sub(top)/2);
+ if let Some(m)=p.monitor_from_point(x as f64,center_y as f64)?.or(p.primary_monitor()?){
+  let a=m.work_area();let margin=(8.*m.scale_factor()).round() as i32;let right=a.position.x.saturating_add(a.size.width as i32);let lower=a.position.y.saturating_add(a.size.height as i32);
+  let desired_x=if x>=right{right.saturating_sub(size.width as i32).saturating_sub(margin)}else if x<a.position.x{a.position.x.saturating_add(margin)}else{x.saturating_sub(size.width as i32/2)};
+  let desired_y=if top>=lower||center_y>=a.position.y.saturating_add(a.size.height as i32/2){top.saturating_sub(size.height as i32).saturating_sub(margin)}else{bottom.saturating_add(margin)};
+  p.set_position(PhysicalPosition::new(clamp_axis(desired_x,size.width,a.position.x,a.size.width,margin),clamp_axis(desired_y,size.height,a.position.y,a.size.height,margin)))?;
+ }else{keep_on_screen(&p,None)?;}p.show()?;p.set_focus()?;Ok(())
 }
 fn begin_exit(app:&AppHandle,d:&Shared,for_update:bool){
  if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true)){return;}
@@ -340,11 +347,33 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
   let main=window(app,MAIN,&cache,true,1000.,680.)?;
   if let Ok(bytes)=fs::read(setup.root.join("window.json")){if bytes.len()<1024{if let Ok(b)=serde_json::from_slice::<[f64;4]>(&bytes){if b.iter().all(|v|v.is_finite())&&(640.0..5000.0).contains(&b[2])&&(460.0..5000.0).contains(&b[3]){let _=main.set_size(tauri::LogicalSize::new(b[2],b[3]));let _=main.set_position(tauri::LogicalPosition::new(b[0],b[1]));let _=keep_on_screen(&main,None);}}}}
   install_events(&main,&setup);
-  let mini=window(app,MINI,&cache,false,320.,126.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
+  let mini=window(app,MINI,&cache,false,300.,126.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
   let panel=window(app,PANEL,&cache,false,340.,390.)?;install_events(&panel,&setup);
   let icon=tauri::image::Image::new_owned(icon_rgba(),32,32);
-  match TrayIconBuilder::with_id("tunneldeck").icon(icon).tooltip("TunnelDeck").on_tray_icon_event(|tray,event|{
-   if let TrayIconEvent::Click{button:MouseButton::Left|MouseButton::Right,button_state:MouseButtonState::Up,rect,..}=event{
+  let locale=if setup.initial.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{setup.initial.locale.clone()};
+  let catalog=Catalog::load_portable(&locale,&setup.portable,&setup.root).or_else(|_|Catalog::builtin("en"))?;
+  let open=MenuItem::with_id(app,"td-open",catalog.get("open_window"),true,None::<&str>)?;
+  let widget=MenuItem::with_id(app,"td-widget",catalog.get("toggle_widget"),true,None::<&str>)?;
+  let recover=MenuItem::with_id(app,"td-recover",catalog.get("mini_interactive_ui"),true,None::<&str>)?;
+  let start=MenuItem::with_id(app,"td-start",catalog.get("start_all"),true,None::<&str>)?;
+  let stop=MenuItem::with_id(app,"td-stop",catalog.get("stop_all"),true,None::<&str>)?;
+  let restart=MenuItem::with_id(app,"td-restart",catalog.get("restart_all"),true,None::<&str>)?;
+  let exit=MenuItem::with_id(app,"td-exit",catalog.get("exit"),true,None::<&str>)?;
+  let sep1=PredefinedMenuItem::separator(app)?;let sep2=PredefinedMenuItem::separator(app)?;
+  let menu=Menu::with_items(app,&[&open,&widget,&recover,&sep1,&start,&stop,&restart,&sep2,&exit])?;
+  match TrayIconBuilder::with_id("tunneldeck").icon(icon).tooltip("TunnelDeck").menu(&menu).show_menu_on_left_click(false).on_menu_event(|app,event|{
+   let id=event.id().as_ref().to_string();let app=app.clone();let d=app.state::<Shared>().inner().clone();
+   tauri::async_runtime::spawn(async move{
+    match id.as_str(){
+     "td-stop"=>{let _=d.send(Action::StopAll);},
+     "td-start"|"td-restart"=>{if d.snapshot().is_ok_and(|s|!s.startup_pending&&!s.updates.busy){let _=d.send(if id=="td-start"{Action::StartAll}else{Action::RestartAll});}},
+     "td-exit"=>{if d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){let _=show_main(&app);if let Ok(w)=get(&app,MAIN){let _=w.eval("document.getElementById('main-quit')?.click()");}}else{begin_exit(&app,&d,false);}},
+     "td-open"|"td-widget"|"td-recover"=>{let _serial=d.transition.lock().await;let result=match id.as_str(){"td-open"=>show_main(&app),"td-widget"=>toggle_mini(&app,&d),_=>reset_mini_passthrough(&app,&d)};if let Err(e)=result{let _=fs::write(d.root.join("native-shell-error.txt"),format!("Tray command: {e:#}"));}},
+     _=>{}
+    }
+   });
+  }).on_tray_icon_event(|tray,event|{
+   if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=event{
     let app=tray.app_handle().clone();let pos=rect.position.to_physical::<i32>(1.);let size=rect.size.to_physical::<u32>(1.);
     tauri::async_runtime::spawn(async move{let d=app.state::<Shared>().inner().clone();let _serial=d.transition.lock().await;if d.ready.load(Ordering::Acquire)&4!=0{let _=panel_near(&app,pos.x+size.width as i32/2,pos.y,pos.y+size.height as i32);}else{let _=show_main(&app);}});
    }

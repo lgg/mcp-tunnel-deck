@@ -109,7 +109,7 @@ async fn stop_relay(relay:&mut Option<RelayRuntime>){if let Some(runtime)=relay.
 fn idle(all:&BTreeMap<String,Supervisor>,relay_desired:bool,relay:&Option<RelayRuntime>)->bool{!relay_desired&&relay.is_none()&&!all.values().any(|s|s.desired||s.pid().is_some())}
 /// Display and startup preferences do not change managed launch identity or IP policy.
 fn display_only(previous:&Config,next:&Config)->bool{
- let mut allowed=previous.clone();allowed.locale=next.locale.clone();allowed.dark=next.dark;allowed.widget_always_on_top=next.widget_always_on_top;allowed.close_to_tray=next.close_to_tray;allowed.start_with_windows=next.start_with_windows;allowed.mcp_checks=next.mcp_checks.clone();for p in &mut allowed.profiles{if let Some(n)=next.profiles.iter().find(|n|n.id==p.id){p.stop_with_tunnel=n.stop_with_tunnel;}}
+ let mut allowed=previous.clone();allowed.locale=next.locale.clone();allowed.dark=next.dark;allowed.widget_always_on_top=next.widget_always_on_top;allowed.widget_controls_on_hover=next.widget_controls_on_hover;allowed.widget_show_title=next.widget_show_title;allowed.widget_show_indicator=next.widget_show_indicator;allowed.sidebar_collapsed=next.sidebar_collapsed;allowed.sidebar_hover_expand=next.sidebar_hover_expand;allowed.close_to_tray=next.close_to_tray;allowed.start_with_windows=next.start_with_windows;allowed.mcp_checks=next.mcp_checks.clone();for p in &mut allowed.profiles{if let Some(n)=next.profiles.iter().find(|n|n.id==p.id){p.stop_with_tunnel=n.stop_with_tunnel;}}
  match (serde_json::to_value(allowed),serde_json::to_value(next)){(Ok(a),Ok(b))=>a==b,_=>false}
 }
 // Permit local additions and edits of inactive, unreferenced local profiles without

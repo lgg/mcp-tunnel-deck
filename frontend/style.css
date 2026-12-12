@@ -39,3 +39,65 @@ button.pending .button-label,button.pending .icon{opacity:.15}
 .mini{cursor:grab;-webkit-user-select:none;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}.mini button{cursor:pointer}.mini button:disabled{cursor:not-allowed}.mini .head .row{flex-wrap:nowrap;gap:4px}.mini .head button[aria-pressed="true"],.tray button[aria-pressed="true"]{border-color:var(--muted);background:var(--hover)}
 
 #app[aria-busy="true"] .wizard,#app[aria-busy="true"] .sidebar{cursor:progress}
+
+/* v0.7 design foundation — compact vertical flow, explicit horizontal flex sizing. */
+:root{--bg:#09090b;--side:#101013;--panel:#151518;--field:#0e0e11;--line:#29292f;--hover:#212126;--glass:rgba(15,15,19,.84);--glass-line:rgba(255,255,255,.19);--warning:#e4bf70}
+body.light{--warning:#91631a}
+label.field,label.check{flex:0 0 auto;align-content:start;margin:0;min-height:0}
+.row>label.field{flex:1 1 180px}
+.row>label.check{flex:1 1 170px}
+.field>input,.field>select{height:36px;min-height:36px;align-self:start}
+.field>textarea{min-height:76px;height:auto}
+label.check{padding:9px 0;min-height:38px;align-items:center}
+.panel{padding:18px;gap:12px;border-radius:16px;box-shadow:inset 0 1px 0 #ffffff08}
+.panel>.field,.panel>.check{flex:none}
+.panel>.check+.check{border-top:1px solid var(--line)}
+.panel h2{font-size:16px}
+button{border-radius:10px;min-height:36px;transition:background .15s,border-color .15s,opacity .15s,transform .15s}
+button:active:not(:disabled){transform:scale(.98)}
+button.primary{box-shadow:inset 0 1px 0 #ffffff45}
+details{border-radius:12px;background:var(--field);padding:0 12px}
+summary{padding:11px 0;color:var(--text);min-height:36px}
+details[open]{padding-bottom:12px}
+details[open]>summary{border-bottom:1px solid var(--line);margin-bottom:10px}
+.version-info{text-align:center;align-items:center}
+.brand-logo{width:30px;height:30px;flex:none;border-radius:8px}
+.brand{padding:0 0 9px;gap:8px}
+.brand-text{flex:1;min-width:0}
+.sidebar #sidebar-collapse{width:28px;min-height:28px;height:28px;padding:4px;flex:none;justify-content:center}
+.sidebar .bottom button{justify-content:center;font-size:11px;padding:4px;min-height:28px}
+.shell.sidebar-collapsed{grid-template-columns:58px minmax(0,1fr)}
+.sidebar-collapsed .sidebar{padding:10px 5px}
+.sidebar-collapsed .brand{flex-direction:column;justify-content:center}
+.sidebar-collapsed .brand-text,.sidebar-collapsed .button-label:not(.sr-only){display:none}
+.sidebar-collapsed .sidebar button{justify-content:center;padding:8px 0}
+.sidebar-collapsed .bottom .button-label{display:block;font-size:10px}
+@media(min-width:761px){.shell.sidebar-collapsed.sidebar-hover:hover:has(.sidebar:hover),.shell.sidebar-collapsed.sidebar-hover:has(.sidebar:focus-within){grid-template-columns:208px minmax(0,1fr)}.sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:focus-within) .brand{flex-direction:row}.sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:focus-within) .brand-text,.sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:focus-within) .button-label:not(.sr-only){display:block}.sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:focus-within) button{justify-content:flex-start;padding:8px}}
+@media(max-width:760px){.brand{flex-direction:column}.sidebar #sidebar-collapse{display:none}}
+.welcome-hero .wizard-head{flex-direction:column;text-align:center;gap:10px}
+.welcome-hero .wizard-symbol{background:none;border:0;width:74px;height:74px;flex:0 0 74px}
+.welcome-logo{width:74px;height:74px;animation:welcome-breathe 5s ease-in-out infinite}
+@keyframes welcome-breathe{0%,100%{transform:rotate(-5deg) scale(.96)}50%{transform:rotate(5deg) scale(1.04)}}
+.welcome-hero>.muted{text-align:center}
+.welcome-hero .setup-feature{text-align:center;align-items:center;justify-content:flex-start}
+.welcome-hero .setup-feature>.icon{width:27px;height:27px;color:var(--text)}
+.mini,.tray{height:auto;max-height:none;box-shadow:inset 0 1px 0 #ffffff1a}
+.mini{padding:6px 9px;gap:3px}
+.mini .head{height:24px;min-height:24px;flex:0 0 24px}
+.mini .metric{min-height:38px;padding:3px 0}
+.mini .metric b{font-size:19px}
+.mini .head.no-brand{justify-content:flex-end}
+.mini .head .row{gap:3px}
+.mini .head button{width:25px;height:25px;min-height:25px}
+.mini .hover-controls,.mini-controls{transition:opacity .16s}
+.mini.hover-controls:not(:hover):not(:focus-within) .mini-controls{opacity:0;pointer-events:none}
+.mini-indicator[data-health="ready"]{background:var(--ok);box-shadow:0 0 7px var(--ok)}
+.mini-indicator[data-health="waiting"]{background:var(--warning)}
+.mini-indicator[data-health="idle"]{background:var(--muted)}
+.tray{padding:9px;gap:6px}
+.tray .rows{max-height:120px;flex:0 1 auto}
+.tray .row button{min-height:30px;padding:5px 8px}
+@media(prefers-reduced-motion:reduce){.welcome-logo{animation:none}}
+
+/* Limit actual tray content, not the native surface, to a predictable height. */
+.tray .rows{max-height:100px}.tray>.row{flex:none}.tray .metrics .metric{padding:4px 2px}.tray>.row button{min-height:30px}
