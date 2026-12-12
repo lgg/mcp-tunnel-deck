@@ -41,11 +41,12 @@ enum ResultEvent{
 }
 pub struct Controller{pub tx:mpsc::UnboundedSender<Action>,pub snapshot:Arc<Mutex<Snapshot>>,pub stopped:Arc<AtomicBool>,thread:Option<std::thread::JoinHandle<()>>}
 impl Controller{
-    pub fn launch(config:Config,root:PathBuf,defer_start:bool)->anyhow::Result<Self>{
+    pub fn launch(config:Config,root:PathBuf,defer_start:bool)->anyhow::Result<Self>{Self::launch_with_storage(config,root,defer_start,true)}
+    pub fn launch_with_storage(config:Config,root:PathBuf,defer_start:bool,app_updates:bool)->anyhow::Result<Self>{
         let runtime=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let(tx,rx)=mpsc::unbounded_channel();let snapshot=Arc::new(Mutex::new(Snapshot{startup_pending:defer_start,..Snapshot::default()}));let target=snapshot.clone();
         let stopped=Arc::new(AtomicBool::new(false));let done=stopped.clone();
-        let thread=std::thread::Builder::new().name("tunneldeck-runtime".into()).spawn(move||{runtime.block_on(run(config,root,rx,target,defer_start));runtime.shutdown_timeout(Duration::from_secs(2));done.store(true,Ordering::Release);})?;
+        let thread=std::thread::Builder::new().name("tunneldeck-runtime".into()).spawn(move||{runtime.block_on(run(config,root,rx,target,defer_start,app_updates));runtime.shutdown_timeout(Duration::from_secs(2));done.store(true,Ordering::Release);})?;
         Ok(Self{tx,snapshot,stopped,thread:Some(thread)})
     }
 }
@@ -163,7 +164,8 @@ fn config_checks(queue:&mut mcp_health::Queue,previous:&Config,next:&Config,draf
 }
 fn persist_web(store:&Option<WebStore>,path:&Path,error:&mut String){if let Some(store)=store{*error=store.save(path).err().map(|e|e.to_string()).unwrap_or_default();}}
 fn safe_while_starting(action:&Action)->bool{matches!(action,Action::Shutdown|Action::DraftKeys(_)|Action::ResumeStartup(_)|Action::DiscardUpdateIntent|Action::ExportDiagnostics|Action::Scan|Action::Inspect(_)|Action::InspectProfile(_)|Action::StopAll|Action::Stop(_)|Action::StopRunner|Action::RelayStop)}
-async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Action>,shared:Arc<Mutex<Snapshot>>,defer_start:bool){
+fn permitted_storage_action(app_updates:bool,action:&Option<Action>)->bool{app_updates||!matches!(action,Some(Action::StageApp|Action::ApplyStaged|Action::DiscardUpdateIntent))}
+async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Action>,shared:Arc<Mutex<Snapshot>>,defer_start:bool,app_updates:bool){
     let mut startup_pending=defer_start;
     let mut resume_cancelled=false;
     let portable=root.parent().unwrap_or(&root).to_path_buf();
@@ -190,6 +192,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     loop{
         tokio::select!{biased;
             action=rx.recv()=>{
+                if !permitted_storage_action(app_updates,&action){update.message="Manual application update required for relocated storage".into();continue;}
                 match &action{Some(Action::Stop(id)|Action::Restart(id))=>{for key in dependent_stop_order(id,&config){if let Some(f)=forwards.get(&key){f.set_enabled(false);}}},Some(Action::StopAll|Action::RestartAll|Action::ApplyStaged|Action::Shutdown)|None=>{for f in forwards.values(){f.set_enabled(false);}},_=>{}}
                 match action{
                     Some(a) if (startup_pending||update.exit_for_update)&&!safe_while_starting(&a)=>{message="Startup is held until the update transaction is resolved".into();},
@@ -456,3 +459,14 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 #[cfg(test)]#[test]fn authorization_is_not_a_restartable_offline_reading(){use discovery::ProbeStatus;for status in [ProbeStatus::AuthRequired,ProbeStatus::Unsupported,ProbeStatus::Unknown]{let r=Reading::mcp(status);assert_eq!(r.fresh(),None);assert_eq!(r.probe_status(),Some(status));}assert_eq!(Reading::mcp(ProbeStatus::Unreachable).fresh(),Some(false));assert_eq!(Reading::mcp(ProbeStatus::Reachable).fresh(),Some(true));}
 
 #[cfg(test)]#[tokio::test]async fn loopback_conflict_is_detected_without_touching_listener(){let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let endpoint=format!("http://{}/mcp",listener.local_addr().unwrap());assert!(occupied(&endpoint).await);assert!(occupied(&endpoint).await);}
+
+#[cfg(test)]
+#[test]fn fallback_storage_rejects_application_swap_before_runtime_side_effects(){
+ for action in [Action::StageApp,Action::ApplyStaged,Action::DiscardUpdateIntent]{
+  assert!(!permitted_storage_action(false,&Some(action)));
+ }
+ assert!(permitted_storage_action(true,&Some(Action::ApplyStaged)));
+ assert!(permitted_storage_action(false,&Some(Action::CheckApp)));
+ assert!(permitted_storage_action(false,&Some(Action::InstallClient)));
+ assert!(permitted_storage_action(false,&Some(Action::Shutdown)));
+}

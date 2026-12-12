@@ -1,6 +1,6 @@
 //! Platform integration stays behind this boundary. Windows startup is explicitly opt-in.
 use anyhow::{bail,Result};
-use std::path::Path;
+use std::path::{Path,PathBuf};
 pub fn system_locale()->String{
     #[cfg(windows)]{
         let mut buffer=[0u16;85];
@@ -69,6 +69,7 @@ fn check_owned_tree(root:&Path)->Result<()>{
 #[cfg(windows)]
 const ACL_SCRIPT:&str=r#"
 $ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
 $p=$env:TUNNELDECK_ACL_PATH
 # .NET Framework ACL APIs do not need the PowerShell Security module.
 if ($p.StartsWith('\\?\') -and $p.Length -lt 264) { $p=$p.Substring(4) }
@@ -85,10 +86,10 @@ function AssertParent($path) {
   $parent=[System.IO.Path]::GetDirectoryName($path)
   if (!$parent) { throw 'Missing app directory parent' }
   $acl=[System.IO.Directory]::GetAccessControl($parent)
-  AssertOwner $acl
+  if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $trusted) { [Console]::Error.WriteLine('Untrusted app directory parent owner'); exit 42 }
   $danger=[System.Security.AccessControl.FileSystemRights]::WriteData -bor [System.Security.AccessControl.FileSystemRights]::AppendData -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership
   foreach ($ace in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])) {
-    if ($ace.AccessControlType -eq 'Allow' -and $ace.IdentityReference.Value -notin $trusted -and ($ace.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 -and ($ace.FileSystemRights -band $danger) -ne 0) { throw 'Shared writable parent; use a private folder' }
+    if ($ace.AccessControlType -eq 'Allow' -and $ace.IdentityReference.Value -notin $trusted -and ($ace.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 -and ($ace.FileSystemRights -band $danger) -ne 0) { [Console]::Error.WriteLine('Shared writable parent; use a private folder'); exit 42 }
   }
 }
 function PrivateAcl([bool]$dir) {
@@ -114,6 +115,7 @@ function ProtectItem($path,[bool]$dir) {
   }
 }
 AssertParent $p
+if ($mode -eq 'probe') { exit 0 }
 if (![System.IO.Directory]::Exists($p)) { [System.IO.Directory]::CreateDirectory($p,(PrivateAcl $true)) | Out-Null }
 ProtectItem $p $true
 if ($mode -eq 'tree') {
@@ -144,7 +146,7 @@ fn apply_private_acl(path:&Path,mode:&str)->Result<()>{
     let stderr=child.stderr.take().map(|stream|std::thread::spawn(move||{use std::io::Read;let mut data=Vec::new();let _=stream.take(8192).read_to_end(&mut data);String::from_utf8_lossy(&data).into_owned()}));
     let deadline=Instant::now()+Duration::from_secs(60);
     loop{
-        if let Some(status)=child.try_wait()?{let detail=stderr.and_then(|t|t.join().ok()).unwrap_or_default();if status.success(){return Ok(());}bail!("Cannot secure app data (private local NTFS directory required): {}",detail.trim().chars().take(1500).collect::<String>());}
+        if let Some(status)=child.try_wait()?{let detail=stderr.and_then(|t|t.join().ok()).unwrap_or_default();if status.success(){return Ok(());}if status.code()==Some(42){return Err(SharedParent.into());}bail!("Cannot secure app data (private local NTFS directory required): {}",detail.trim().chars().take(1500).collect::<String>());}
         if Instant::now()>=deadline{let _=child.kill();let _=child.wait();bail!("App data ACL operation timed out");}
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -183,5 +185,100 @@ mod acl_tests{
     let lock_path=root.join("instance.lock");let lock=std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&lock_path).unwrap();fs2::FileExt::try_lock_exclusive(&lock).unwrap();
     secure_private_tree(&root).unwrap();assert_eq!(std::fs::read(&file).unwrap(),b"fixture");drop(lock);
     let other=temp.path().join("unrelated");std::fs::hard_link(&file,&other).unwrap();assert!(secure_private_tree(&root).is_err());assert_eq!(std::fs::read(other).unwrap(),b"fixture");
+ }
+}
+
+#[cfg(windows)]
+#[derive(Debug)]
+struct SharedParent;
+#[cfg(windows)]
+impl std::fmt::Display for SharedParent{
+ fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("Shared writable or untrusted app directory parent")}
+}
+#[cfg(windows)]impl std::error::Error for SharedParent{}
+
+#[derive(Debug)]
+pub struct StorageLayout{
+ pub workspace:PathBuf,
+ pub fallback:bool,
+ pub legacy_data:bool,
+}
+impl StorageLayout{pub fn data(&self)->PathBuf{self.workspace.join("data")}}
+
+#[cfg(windows)]
+fn workspace_key(portable:&Path)->Result<String>{
+ use sha2::{Digest,Sha256};
+ use std::os::windows::ffi::OsStrExt;
+ let canonical=portable.canonicalize()?;
+ let mut digest=Sha256::new();
+ for unit in canonical.as_os_str().encode_wide(){digest.update(unit.to_le_bytes());}
+ Ok(format!("{:x}",digest.finalize())[..32].to_owned())
+}
+#[cfg(windows)]
+fn present(path:&Path)->Result<bool>{match std::fs::symlink_metadata(path){Ok(_)=>Ok(true),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.into())}}
+/// A shared executable directory is never a trusted configuration or update destination.
+/// Keep private portable layouts; a per-launch-directory fallback is sticky across ACL
+/// changes and manual updates, preventing silent switching to stale adjacent data.
+#[cfg(windows)]
+fn storage_at(portable:&Path,local:&Path)->Result<StorageLayout>{
+ use anyhow::Context;
+ local_directory(portable)?;
+ let base=local.join("TunnelDeck-Data");
+ let workspace=base.join(workspace_key(portable)?);
+ let legacy=portable.join("data");
+ if !present(&workspace)?{
+  // Check only the parent before looking at an existing untrusted legacy tree.
+  match apply_private_acl(&legacy,"probe").and_then(|_|secure_private_directory(&legacy)){
+   Ok(())=>return Ok(StorageLayout{workspace:portable.to_path_buf(),fallback:false,legacy_data:false}),
+   Err(e) if e.downcast_ref::<SharedParent>().is_some()=>{},
+   Err(e)=>return Err(e),
+  }
+ }
+ secure_private_directory(&base).context("Secure per-user storage base")?;
+ secure_private_directory(&workspace).context("Secure per-launch-directory storage")?;
+ secure_private_directory(&workspace.join("data")).context("Secure per-user app data")?;
+ Ok(StorageLayout{workspace,fallback:true,legacy_data:present(&legacy).unwrap_or(true)})
+}
+#[cfg(windows)]
+pub fn storage_for(portable:&Path)->Result<StorageLayout>{
+ let local=std::env::var_os("LOCALAPPDATA").map(PathBuf::from).ok_or_else(||anyhow::anyhow!("LOCALAPPDATA is unavailable"))?;
+ storage_at(portable,&local)
+}
+#[cfg(not(windows))]
+pub fn storage_for(portable:&Path)->Result<StorageLayout>{
+ secure_private_directory(&portable.join("data"))?;
+ Ok(StorageLayout{workspace:portable.to_path_buf(),fallback:false,legacy_data:false})
+}
+#[cfg(all(test,windows))]
+mod storage_tests{
+ use super::*;
+ fn share(dir:&Path){
+  use std::{os::windows::process::CommandExt,process::Command};
+  let ps=PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+  let script=r#"$ErrorActionPreference='Stop';$p=$env:TUNNELDECK_TEST_DIR;$acl=[System.IO.Directory]::GetAccessControl($p);$sid=[System.Security.Principal.SecurityIdentifier]::new('S-1-5-11');$rule=[System.Security.AccessControl.FileSystemAccessRule]::new($sid,[System.Security.AccessControl.FileSystemRights]::Modify,[System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow);$acl.AddAccessRule($rule);[System.IO.Directory]::SetAccessControl($p,$acl)"#;
+  assert!(Command::new(ps).args(["-NoProfile","-NonInteractive","-Command",script]).env_remove("PSModulePath").env("TUNNELDECK_TEST_DIR",dir).creation_flags(0x08000000).status().unwrap().success());
+ }
+ #[test]fn shared_launch_uses_sticky_private_storage_without_importing_untrusted_data(){
+  let tmp=tempfile::tempdir().unwrap();
+  let local=tmp.path().join("local");secure_private_directory(&local).unwrap();
+  let app=tmp.path().join("app");secure_private_directory(&app).unwrap();share(&app);
+  let legacy=app.join("data");std::fs::create_dir(&legacy).unwrap();std::fs::write(legacy.join("config.json"),b"legacy-untrusted").unwrap();
+  let layout=storage_at(&app,&local).unwrap();assert!(layout.fallback&&layout.legacy_data);assert_ne!(layout.data(),legacy);
+  assert!(!layout.data().join("config.json").exists());
+  use crate::vault::{DpapiVault,SecretProvider};
+  let mut config=crate::config::Config::default();config.dark=false;config.save(&layout.data().join("config.json")).unwrap();
+  DpapiVault::new(layout.data().join("secrets")).put("fixture",b"private").unwrap();
+  let again=storage_at(&app,&local).unwrap();assert_eq!(again.data(),layout.data());
+  assert!(!crate::config::Config::load(&again.data().join("config.json")).unwrap().dark);
+  assert_eq!(DpapiVault::new(again.data().join("secrets")).get("fixture").unwrap().as_slice(),b"private");
+  assert_eq!(std::fs::read(legacy.join("config.json")).unwrap(),b"legacy-untrusted");
+  secure_private_directory(&app).unwrap();
+  assert_eq!(storage_at(&app,&local).unwrap().data(),layout.data());
+  let other=tmp.path().join("other");secure_private_directory(&other).unwrap();share(&other);
+  let separate=storage_at(&other,&local).unwrap();assert_ne!(separate.data(),layout.data());assert!(separate.fallback&&!separate.legacy_data);assert!(!other.join("data").exists());
+ }
+ #[test]fn private_launch_preserves_existing_layout(){
+  let tmp=tempfile::tempdir().unwrap();let app=tmp.path().join("app");secure_private_directory(&app).unwrap();
+  let layout=storage_at(&app,tmp.path()).unwrap();assert!(!layout.fallback);assert_eq!(layout.data(),app.join("data"));
  }
 }

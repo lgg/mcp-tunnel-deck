@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify the exact Tauri/WebView2 portable Windows release, including the recommendation IPC contract.
+# Verify v0.6.1 portable Windows release, including shared-parent startup and private storage reuse.
 
 on:
   workflow_dispatch:

@@ -362,5 +362,11 @@
   "unsaved": "Unsaved changes",
   "adapters": "Launch adapters",
   "mcp_origin": "MCP source",
-  "provider": "Tunnel provider"
+  "provider": "Tunnel provider",
+  "storage_relocated": "Private per-user storage",
+  "storage_relocated_hint": "The executable directory is writable by other users. Settings, tokens, logs and managed tools are stored in the private folder below. The same executable location reuses this data.",
+  "storage_legacy_hint": "Existing data beside the executable has not been read or changed. To recover it, first move the original portable folder to a private location and review its settings; do not overwrite this new data blindly.",
+  "storage_manual_download": "Open stable releases",
+  "storage_manual_update_hint": "For safety, automatic replacement of the executable is disabled in this location. Close TunnelDeck and manually replace the executable at the same path with the verified stable release to retain your settings.",
+  "storage_path": "Data directory"
 }

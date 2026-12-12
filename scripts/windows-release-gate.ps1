@@ -146,6 +146,46 @@ switch ($Phase) {
                 if (Test-Path -LiteralPath $p) { Write-Host "$name : $(Get-Content -LiteralPath $p -Raw)" }
             }
         }
+
+        # Real packaged GUI launch under a shared-writable executable directory.
+        $shared=Join-Path $env:CI_FIXTURE_ROOT ('Shared launch '+[Guid]::NewGuid().ToString('N'))
+        $local=Join-Path $env:CI_FIXTURE_ROOT 'local'
+        Ensure-PrivateDirectory $local (Safe-PrivateAcl)
+        Expand-Archive "dist/out/TunnelDeck-$env:RELEASE_TAG-windows-x64.zip" $shared
+        $acl=[IO.Directory]::GetAccessControl($shared)
+        $sid=[Security.Principal.SecurityIdentifier]::new('S-1-5-11')
+        $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::Modify,[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($rule)
+        [IO.Directory]::SetAccessControl($shared,$acl)
+        $legacy=Join-Path $shared 'data'
+        New-Item -ItemType Directory -Path $legacy -Force | Out-Null
+        $sentinel=Join-Path $legacy 'config.json'
+        [IO.File]::WriteAllText($sentinel,'legacy data must not be loaded or modified')
+        $originalHash=(Get-FileHash $sentinel).Hash
+        $originalLocal=$env:LOCALAPPDATA
+        try {
+            $env:LOCALAPPDATA=$local
+            for ($attempt=0;$attempt -lt 2;$attempt++) {
+                $app=Start-Process -FilePath (Join-Path $shared 'TunnelDeck.exe') -ArgumentList '--smoke-gui' -PassThru
+                try {
+                    if (!$app.WaitForExit(90000)) { throw 'Shared-parent GUI smoke timed out' }
+                    $app.Refresh()
+                    if ($app.ExitCode -ne 0) { throw "Shared-parent startup failed: $($app.ExitCode)" }
+                    $workspaces=@(Get-ChildItem (Join-Path $local 'TunnelDeck-Data') -Directory)
+                    if ($workspaces.Count -ne 1) { throw 'Expected one persistent private workspace' }
+                    $data=Join-Path $workspaces[0].FullName 'data'
+                    if (!(Test-Path (Join-Path $data 'gui-smoke-ok')) -or !(Test-Path (Join-Path $data 'gui-smoke-quit'))) { throw 'Shared-parent Tauri smoke markers missing' }
+                    if ($attempt -eq 0) { $first=$data; $configHash=(Get-FileHash (Join-Path $data 'config.json')).Hash }
+                    elseif ($first -ne $data -or (Get-FileHash (Join-Path $data 'config.json')).Hash -ne $configHash) { throw 'Fallback data not reused' }
+                    Remove-Item (Join-Path $data 'gui-smoke-ok'),(Join-Path $data 'gui-smoke-quit') -Force
+                    if ((Get-FileHash $sentinel).Hash -ne $originalHash -or (Test-Path (Join-Path $legacy 'instance.lock'))) { throw 'Untrusted legacy data was modified' }
+                } finally {
+                    if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
+                    Get-ChildItem (Join-Path $local 'TunnelDeck-Data') -Filter 'startup-error.txt' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName }
+                }
+            }
+            Write-Host 'Shared-parent GUI, private storage reuse and legacy preservation verified'
+        } finally { $env:LOCALAPPDATA=$originalLocal }
     }
     'Cleanup' {
         $root=$env:CI_FIXTURE_ROOT

@@ -84,6 +84,7 @@ pub fn spawn_helper(portable:&Path,staged:&Path,expected:&str,nonce:&str)->Resul
     let staged=validate_staged(&root,staged)?;validate_binary(&staged)?;
     let current=std::env::current_exe()?.canonicalize()?;
     if current!=root.join("TunnelDeck.exe").canonicalize()?{bail!("Rename the running portable executable to TunnelDeck.exe before updating");}
+    crate::platform::secure_private_directory(&root.join("data")).context("Update requires a private executable directory")?;
     let digest=crate::updates::digest_file(&staged)?;
     if digest!=expected{bail!("Staged executable changed since verification");}
     let helper=root.join("data").join(format!("update-helper-{}.exe",uuid::Uuid::new_v4().simple()));
@@ -109,7 +110,7 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     let staged=validate_staged(&root,staged)?;
     if !crate::sessions::plain_file(&staged){bail!("Invalid staged executable");}
     if expected.len()!=64||crate::updates::digest_file(&staged)?!=expected{bail!("Staged executable digest changed");}
-    let data=root.join("data");let _transaction=transaction_lock(&data)?;phase(&data,"validating");
+    let data=root.join("data");crate::platform::secure_private_directory(&data).context("Update requires a private executable directory")?;let _transaction=transaction_lock(&data)?;phase(&data,"validating");
     let journal=data.join(JOURNAL);if journal.exists(){bail!("Previous update transaction exists; inspect before retry");}
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(data.join("instance.lock"))?;
     let start=Instant::now();

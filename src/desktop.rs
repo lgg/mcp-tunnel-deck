@@ -13,7 +13,7 @@ struct Desktop{
  ready:AtomicU8,tray:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,handoff_backend::Settings,String)>>,
  save_inflight:Mutex<Option<(u64,Instant)>>,
- autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,
+ autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
 impl Desktop{
  fn snapshot(&self)->Result<Snapshot>{self.controller.snapshot.try_lock().map(|s|s.clone()).map_err(|_|anyhow!("Runtime snapshot busy; try again"))}
@@ -70,7 +70,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  let session=||field::<String>(&p,"session");
  let store=sessions::SessionStore::new(&d.root);
  match op{
- "snapshot"=>Ok(view(&s,&c,main)),
+ "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});}Ok(v)},
  "catalog"=>{let locale=if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale};let catalog=Catalog::load_portable(&locale,&d.portable,&d.root).or_else(|_|Catalog::builtin("en"))?;Ok(json!({"strings":catalog.dictionary(),"locales":mcp_tunnel_deck::i18n::available_portable(&d.portable,&d.root),"system":mcp_tunnel_deck::platform::system_locale()}))},
  "start_all"=>d.send(Action::StartAll),"stop_all"=>d.send(Action::StopAll),"restart_all"=>d.send(Action::RestartAll),
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"restart"=>d.send(Action::Restart(id()?)),
@@ -109,8 +109,8 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "summary_cancel"=>{*d.preview.lock().map_err(|_|anyhow!("Preview lock unavailable"))?=None;Ok(Value::Null)},
  "summary_send"=>{d.editable(&s)?;if !field::<bool>(&p,"confirmed")?||s.handoff_busy{bail!("Review the exact summary input first");}let(id,settings,input)=d.preview.lock().map_err(|_|anyhow!("Preview lock unavailable"))?.take().context("No reviewed summary")?;d.send(Action::Summarize(id,settings,input))},
  "client_version"=>d.send(Action::CheckClientVersion),"client_check"=>d.send(Action::CheckClient),"client_install"=>d.send(Action::InstallClient),
- "app_check"=>d.send(Action::CheckApp),"app_stage"=>d.send(Action::StageApp),"app_apply"=>{if d.drafts.load(Ordering::Acquire){bail!("Save or discard drafts before updating");}if !field::<bool>(&p,"confirmed")?{bail!("Confirm update");}d.send(Action::ApplyStaged)},
- "update_discard"=>d.send(Action::DiscardUpdateIntent),"export_diagnostics"=>d.send(Action::ExportDiagnostics),"doctor"=>d.send(Action::Doctor(id()?)),
+ "app_check"=>d.send(Action::CheckApp),"app_stage"=>{if d.relocated{bail!("Manual update required for relocated storage");}d.send(Action::StageApp)},"app_apply"=>{if d.relocated{bail!("Manual update required for relocated storage");}if d.drafts.load(Ordering::Acquire){bail!("Save or discard drafts before updating");}if !field::<bool>(&p,"confirmed")?{bail!("Confirm update");}d.send(Action::ApplyStaged)},
+ "update_discard"=>{if d.relocated{bail!("Manual update recovery required for relocated storage");}d.send(Action::DiscardUpdateIntent)},"export_diagnostics"=>d.send(Action::ExportDiagnostics),"doctor"=>d.send(Action::Doctor(id()?)),
  "open_https"=>open_https(&field::<String>(&p,"url")?),
  _=>bail!("Unknown operation")
  }
@@ -253,10 +253,10 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
  click(&mini,"mini-quit")?;Ok(())
 }
 #[allow(clippy::too_many_arguments)]
-pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool)->Result<()>{
+pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool,relocated:bool,legacy_data:bool)->Result<()>{
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
- let controller=Controller::launch(config.clone(),root.clone(),true)?;
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke});
+ let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1120.,760.)?;
