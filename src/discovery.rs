@@ -106,7 +106,7 @@ pub struct Listener{pub local_address:String,pub local_port:u16,pub owning_proce
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum ProbeStatus{Reachable,AuthRequired,AuthFailed,NonMcp,Unsupported,Unknown,Unreachable,Timeout}
 impl ProbeStatus{pub fn key(self)->&'static str{match self{Self::Reachable=>"reachable",Self::AuthRequired=>"probe_auth_required",Self::AuthFailed=>"probe_auth_failed",Self::NonMcp=>"probe_non_mcp",Self::Unsupported=>"probe_unsupported",Self::Unknown=>"probe_unknown",Self::Unreachable=>"unreachable",Self::Timeout=>"probe_timeout"}}}
-#[derive(Clone,Debug)]pub struct Found{pub endpoint:String,pub pid:Option<u32>,pub process:String,pub info:Option<ServerInfo>,pub status:ProbeStatus}
+#[derive(Clone,Debug)]pub struct Found{pub origin:Origin,pub interface:String,pub endpoint:String,pub pid:Option<u32>,pub process:String,pub info:Option<ServerInfo>,pub status:ProbeStatus}
 /// An unsuccessful MCP handshake is not evidence that an endpoint is offline.
 /// Use a bounded, bounded protocol diagnostic using the same explicitly selected credential only after failed initialization.
 pub async fn diagnose(input:&str)->ProbeStatus{
@@ -194,21 +194,112 @@ pub async fn probe_origin(input:&str,origin:Origin,authorized:bool,metadata:bool
  }}
 }
 #[cfg(windows)]
-pub async fn listeners()->Result<Vec<Listener>>{
-    let root=std::env::var_os("SystemRoot").context("SystemRoot is missing")?;
-    let ps=std::path::PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let script=r#"$ErrorActionPreference='Stop'; @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalAddress -in @('127.0.0.1','::1','0.0.0.0','::') } | Select-Object -First 256 LocalAddress,LocalPort,OwningProcess,@{Name='ProcessName';Expression={ (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName }}) | ConvertTo-Json -Compress"#;
-    let mut cmd=tokio::process::Command::new(ps);cmd.args(["-NoProfile","-NonInteractive","-Command",script]).creation_flags(0x08000000).kill_on_drop(true);
-    let out=tokio::time::timeout(Duration::from_secs(12),cmd.output()).await??;
-    if !out.status.success()||out.stdout.len()>256*1024{bail!("Unable to enumerate listening TCP ports");}
-    let raw=String::from_utf8_lossy(&out.stdout);if raw.trim().is_empty(){return Ok(vec![]);}
-    let mut v:Value=serde_json::from_str(raw.trim())?;
-    if v.is_object(){v=Value::Array(vec![v]);}
-    if let Some(items)=v.as_array_mut(){for item in items{if item.get("ProcessName").map(Value::is_null).unwrap_or(false){item["ProcessName"]=Value::String(String::new());}}}
-    Ok(serde_json::from_value(v)?)
+fn native_listeners()->Result<Vec<Listener>>{
+ use windows_sys::Win32::{NetworkManagement::IpHelper::{GetExtendedTcpTable,TCP_TABLE_OWNER_PID_LISTENER,MIB_TCPROW_OWNER_PID,MIB_TCP6ROW_OWNER_PID},Networking::WinSock::{AF_INET,AF_INET6},Foundation::ERROR_INSUFFICIENT_BUFFER};
+ use std::mem::size_of;
+ let mut result=Vec::new();
+ for family in [AF_INET,AF_INET6]{
+  let mut bytes=0u32;
+  let code=unsafe{GetExtendedTcpTable(std::ptr::null_mut(),&mut bytes,0,family as u32,TCP_TABLE_OWNER_PID_LISTENER,0)};
+  if code!=ERROR_INSUFFICIENT_BUFFER&&code!=0{continue;}
+  let mut storage=Vec::<u32>::new();let mut complete=false;
+  for _ in 0..3{
+   if bytes<4||bytes>4*1024*1024{break;}
+   storage.resize((bytes as usize).div_ceil(4),0);
+   let code=unsafe{GetExtendedTcpTable(storage.as_mut_ptr().cast(),&mut bytes,0,family as u32,TCP_TABLE_OWNER_PID_LISTENER,0)};
+   if code==0{complete=true;break;}if code!=ERROR_INSUFFICIENT_BUFFER{break;}
+  }
+  if !complete||storage.is_empty(){continue;}
+  let count=storage[0] as usize;let width=if family==AF_INET{size_of::<MIB_TCPROW_OWNER_PID>()}else{size_of::<MIB_TCP6ROW_OWNER_PID>()};
+  if count>storage.len().saturating_mul(4).saturating_sub(4)/width{continue;}
+  for index in 0..count.min(8192){
+   let row=unsafe{storage.as_ptr().cast::<u8>().add(4+index*width)};
+   let (ip,port,pid)=if family==AF_INET{
+    let v=unsafe{std::ptr::read_unaligned(row.cast::<MIB_TCPROW_OWNER_PID>())};
+    (IpAddr::V4(std::net::Ipv4Addr::from(v.dwLocalAddr.to_ne_bytes())),u16::from_be(v.dwLocalPort as u16),v.dwOwningPid)
+   }else{
+    let v=unsafe{std::ptr::read_unaligned(row.cast::<MIB_TCP6ROW_OWNER_PID>())};
+    (IpAddr::V6(std::net::Ipv6Addr::from(v.ucLocalAddr)),u16::from_be(v.dwLocalPort as u16),v.dwOwningPid)
+   };
+   if ip.is_loopback()||ip.is_unspecified(){result.push(Listener{local_address:ip.to_string(),local_port:port,owning_process:pid,process_name:String::new()});if result.len()>=256{break;}}
+  }
+ }
+ Ok(result)
 }
+#[cfg(windows)]
+pub async fn listeners()->Result<Vec<Listener>>{tokio::task::spawn_blocking(native_listeners).await?}
 #[cfg(not(windows))]
 pub async fn listeners()->Result<Vec<Listener>>{Ok(vec![])}
+#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
+pub struct LanInterface{pub id:String,pub name:String,pub address:IpAddr,pub prefix:u8}
+fn private_address(ip:IpAddr)->bool{match ip{IpAddr::V4(v)=>v.is_private()&&!matches!(v.octets()[3],0|255),IpAddr::V6(v)=>v.segments()[0]&0xfe00==0xfc00}}
+impl LanInterface{
+ fn allows(&self,target:IpAddr)->bool{
+  if !private_address(self.address)||!private_address(target){return false;}
+  match (self.address,target){
+   (IpAddr::V4(a),IpAddr::V4(b)) if (1..=32).contains(&self.prefix)=>{let mask=u32::MAX<<(32-self.prefix);u32::from(a)&mask==u32::from(b)&mask},
+   (IpAddr::V6(a),IpAddr::V6(b)) if (1..=128).contains(&self.prefix)=>{let mask=u128::MAX<<(128-self.prefix);u128::from(a)&mask==u128::from(b)&mask},
+   _=>false
+  }
+ }
+}
+#[cfg(windows)]
+pub fn lan_interfaces()->Result<Vec<LanInterface>>{
+ use windows_sys::Win32::{NetworkManagement::IpHelper::{GetAdaptersAddresses,IP_ADAPTER_ADDRESSES_LH},Networking::WinSock::{AF_UNSPEC,AF_INET,AF_INET6},Foundation::ERROR_BUFFER_OVERFLOW};
+ let mut size=16384u32;let mut data=Vec::<u64>::new();let mut ok=false;
+ for _ in 0..3{
+  if size==0||size>2*1024*1024{bail!("Network interface inventory exceeds limit");}
+  data.resize((size as usize).div_ceil(8),0);
+  let result=unsafe{GetAdaptersAddresses(AF_UNSPEC as u32,0,std::ptr::null(),data.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),&mut size)};
+  if result==0{ok=true;break;}if result!=ERROR_BUFFER_OVERFLOW{bail!("Network interface inventory error: {result}");}
+ }
+ if !ok{bail!("Network interface inventory changed; try again");}
+ let mut output=Vec::new();let mut ptr=data.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+ for _ in 0..128{
+  if ptr.is_null(){break;}let adapter=unsafe{&*ptr};ptr=adapter.Next;
+  if adapter.OperStatus!=1||adapter.AdapterName.is_null(){continue;}
+  let id=unsafe{std::ffi::CStr::from_ptr(adapter.AdapterName.cast())}.to_string_lossy().into_owned();
+  let name=if adapter.FriendlyName.is_null(){id.clone()}else{let mut n=0usize;while n<256&&unsafe{*adapter.FriendlyName.add(n)}!=0{n+=1;}String::from_utf16_lossy(unsafe{std::slice::from_raw_parts(adapter.FriendlyName,n)})};
+  let mut addr=adapter.FirstUnicastAddress;
+  for _ in 0..128{
+   if addr.is_null(){break;}let item=unsafe{&*addr};addr=item.Next;
+   let sa=item.Address.lpSockaddr;let len=item.Address.iSockaddrLength;
+   if sa.is_null()||!(16..=128).contains(&len){continue;}
+   let bytes=unsafe{std::slice::from_raw_parts(sa.cast::<u8>(),len as usize)};let family=u16::from_ne_bytes([bytes[0],bytes[1]]);
+   let ip=if family==AF_INET{IpAddr::V4(std::net::Ipv4Addr::new(bytes[4],bytes[5],bytes[6],bytes[7]))}else if family==AF_INET6&&len>=28{let mut octets=[0u8;16];octets.copy_from_slice(&bytes[8..24]);IpAddr::V6(std::net::Ipv6Addr::from(octets))}else{continue;};
+   let prefix=item.OnLinkPrefixLength;
+   if private_address(ip)&&prefix>0&&prefix<=if ip.is_ipv4(){32}else{128}{let value=LanInterface{id:format!("{id}:{ip}"),name:name.clone(),address:ip,prefix};if !output.iter().any(|v:&LanInterface|v.id==value.id){output.push(value);}}
+  }
+ }
+ output.sort_by(|a,b|a.name.cmp(&b.name).then(a.address.cmp(&b.address)));output.truncate(128);Ok(output)
+}
+#[cfg(not(windows))]
+pub fn lan_interfaces()->Result<Vec<LanInterface>>{Ok(vec![])}
+pub fn selected_interface(id:&str)->Result<LanInterface>{lan_interfaces()?.into_iter().find(|i|i.id==id).context("Network interface no longer available; refresh the list")}
+pub fn lan_targets(interface:&LanInterface,endpoints:&[String])->Result<Vec<String>>{
+ if endpoints.is_empty()||endpoints.len()>32{bail!("Enter between 1 and 32 explicit LAN MCP endpoints");}
+ let mut result=Vec::new();
+ for endpoint in endpoints{
+  if endpoint.len()>2048{bail!("LAN MCP endpoint is too long");}
+  let url=validate_origin(endpoint,Origin::Lan,true)?;
+  let target:IpAddr=url.host_str().context("Missing LAN host")?.trim_matches(['[',']']).parse()?;
+  if !interface.allows(target){bail!("LAN MCP endpoint is outside the selected private interface subnet");}
+  // Preserve explicit default ports (URL serialization can omit them), needed for authorization validation.
+  if !result.iter().any(|s:&String|s==endpoint){result.push(endpoint.clone());}
+ }
+ Ok(result)
+}
+pub async fn probe_on_interface(interface:&LanInterface,endpoint:&str,metadata:bool)->(ProbeStatus,Option<ServerInfo>){
+ if lan_targets(interface,&[endpoint.to_owned()]).is_err(){return (ProbeStatus::Unknown,None);}
+ let Ok(url)=validate_origin(endpoint,Origin::Lan,true)else{return(ProbeStatus::Unknown,None);};
+ let Ok(client)=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).local_address(interface.address).timeout(Duration::from_secs(if metadata{8}else{3})).build()else{return(ProbeStatus::Unknown,None);};
+ match connect_client(url.clone(),metadata,None,client.clone()).await{Ok(info)=>(ProbeStatus::Reachable,Some(info)),Err(e)=>{let status=diagnose_client(url,client,None).await;(if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status},None)}}
+}
+pub async fn scan_lan(interface:LanInterface,endpoints:Vec<String>,mut report:impl FnMut(usize,usize,Option<Found>)+Send)->Result<Vec<Found>>{
+ let endpoints=lan_targets(&interface,&endpoints)?;let total=endpoints.len();report(0,total,None);let limit=std::sync::Arc::new(tokio::sync::Semaphore::new(4));let mut tasks=tokio::task::JoinSet::new();
+ for endpoint in endpoints{let interface=interface.clone();let limit=limit.clone();tasks.spawn(async move{let _permit=limit.acquire_owned().await.ok()?;let (status,info)=probe_on_interface(&interface,&endpoint,false).await;Some(Found{origin:Origin::Lan,interface:interface.id,endpoint,pid:None,process:String::new(),info,status})});}
+ let mut found=Vec::new();let mut done=0;while let Some(result)=tasks.join_next().await{done+=1;match result{Ok(Some(item))=>{report(done,total,Some(item.clone()));found.push(item);},_=>report(done,total,None)}}found.sort_by(|a,b|a.endpoint.cmp(&b.endpoint));Ok(found)
+}
 type Candidate=(String,(Option<u32>,String));
 /// Saved and known endpoints always precede opportunistic port candidates.
 fn candidates(explicit:Vec<String>,listeners:Vec<Listener>)->Vec<Candidate>{
@@ -234,7 +325,7 @@ pub async fn scan_progress(explicit:Vec<String>,scope:ScanScope,mut report:impl 
     let limit=std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks=tokio::task::JoinSet::new();
     for(endpoint,(pid,process))in candidates{
-        let limit=limit.clone();tasks.spawn(async move{let _permit=limit.acquire_owned().await.ok()?;let (status,info)=LocalProbe.verify(&endpoint,false,None).await;Some(Found{endpoint,pid,process,info,status})});
+        let limit=limit.clone();tasks.spawn(async move{let _permit=limit.acquire_owned().await.ok()?;let (status,info)=LocalProbe.verify(&endpoint,false,None).await;Some(Found{origin:Origin::Local,interface:String::new(),endpoint,pid,process,info,status})});
     }
     let mut found=Vec::new();let mut done=0;while let Some(result)=tasks.join_next().await{done+=1;match result{Ok(Some(item))=>{report(done,total,Some(item.clone()));found.push(item);},_=>report(done,total,None)}}
     found.sort_by(|a,b|a.endpoint.cmp(&b.endpoint));Ok(found)
@@ -325,3 +416,5 @@ mod lan_origin_tests {
 }
 
 #[cfg(test)]#[test]fn discovery_scope_limits_address_family(){assert!(ScanScope::Ipv4.accepts("http://127.0.0.1:9010/mcp"));assert!(!ScanScope::Ipv4.accepts("http://[::1]:9010/mcp"));assert!(ScanScope::Ipv6.accepts("http://[::1]:9010/mcp"));assert!(!ScanScope::All.accepts("http://192.168.1.1:9010/mcp"));}
+
+#[cfg(test)]mod interface_scope_tests{use super::*;#[test]fn private_source_and_prefix_are_enforced(){let i=LanInterface{id:"fixture".into(),name:"fixture".into(),address:"192.168.10.8".parse().unwrap(),prefix:24};assert!(lan_targets(&i,&["http://192.168.10.20:9020/mcp".into()]).is_ok());for u in ["http://192.168.11.20:9020/mcp","http://127.0.0.1:9020/mcp","http://8.8.8.8:9020/mcp","http://192.168.10.20/mcp","http://192.168.10.20:9020/mcp?token=x"]{assert!(lan_targets(&i,&[u.into()]).is_err(),"{u}");}assert!(lan_targets(&i,&vec!["http://192.168.10.20:9020/mcp".into();33]).is_err());}#[test]fn ipv6_never_crosses_selected_prefix(){let i=LanInterface{id:"v6".into(),name:"v6".into(),address:"fd01:2:3:4::1".parse().unwrap(),prefix:64};assert!(lan_targets(&i,&["http://[fd01:2:3:4::a]:9020/mcp".into()]).is_ok());assert!(lan_targets(&i,&["http://[fd01:2:3:5::a]:9020/mcp".into()]).is_err());assert!(lan_targets(&i,&["http://192.168.10.20:9020/mcp".into()]).is_err());}}

@@ -680,7 +680,7 @@
   "scan_scope_ui": "Local interface",
   "scan_both_ui": "All loopback interfaces",
   "discovery_scope_hint_ui": "Discover MCP servers on this computer (loopback only), or inspect a known local address. No tools are executed.",
-  "discovery_lan_hint_ui": "For a trusted LAN host, add an explicitly authorized LAN profile under Profiles. This scan does not probe other devices.",
+  "discovery_lan_hint_ui": "Use loopback for automatic local listener discovery, or the trusted LAN form below for explicit network endpoints.",
   "discovery_manual_ui": "Inspect a known address",
   "inspecting_ui": "Reading MCP metadata…",
   "discovery_capabilities_ui": "Capabilities",
@@ -795,5 +795,15 @@
   "adapter_progress_hint_ui": "Configured or skipped. Every adapter is optional.",
   "exit_hint_ui": "Close TunnelDeck? Only processes owned by TunnelDeck will be stopped. External processes stay running.",
   "exit_dirty_hint_ui": "Close TunnelDeck and discard unsaved changes? Saved settings remain. External processes stay running.",
-  "wizard_draft_pending_ui": "Save or discard these changes here before continuing."
+  "wizard_draft_pending_ui": "Save or discard these changes here before continuing.",
+  "network_interface_ui": "Network interface",
+  "network_interfaces_ready_ui": "Private interfaces refreshed",
+  "network_interfaces_empty_ui": "No eligible private interface found. Connect to your LAN and refresh.",
+  "lan_scan_ui": "Trusted LAN discovery",
+  "lan_scan_hint_ui": "Select a private interface and enter up to 32 exact MCP URLs. Requests bind to the selected source IP; no automatic subnet sweep or public targets.",
+  "lan_endpoints_ui": "MCP URLs · one per line",
+  "lan_saved_endpoints_ui": "Use saved LAN endpoints",
+  "lan_scan_invalid_ui": "Choose an interface and enter 1–32 explicit MCP URLs with port and path.",
+  "lan_authorize_scan_ui": "Confirm these are trusted MCP endpoints you are authorized to check. Only protocol handshake/metadata, no tool execution.",
+  "lan_save_profile_ui": "Save this explicitly authorized LAN endpoint as an observation-only profile? TunnelDeck will not control the remote process."
 }

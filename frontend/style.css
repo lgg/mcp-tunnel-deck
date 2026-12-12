@@ -164,3 +164,5 @@ body.light .app-dialog{background:rgba(249,249,250,.84)}
 .app-dialog.td-refractive{backdrop-filter:var(--td-lens) blur(4px) saturate(120%);-webkit-backdrop-filter:var(--td-lens) blur(4px) saturate(120%)}
 @media(prefers-reduced-motion:reduce),(hover:none){.td-glass-highlight{display:none!important}}
 @media(prefers-reduced-transparency:reduce){.app-dialog,.app-dialog.td-refractive,.mini,.tray{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;background:var(--panel)!important}}
+
+#scan-lan,#scan-local{min-width:110px}.field>textarea{min-height:84px;resize:vertical}
