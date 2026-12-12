@@ -625,23 +625,30 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 #[cfg(all(test,windows))]mod reviewed_apply_runtime_tests{
  use super::*;
  const WORKER_READY:&str="TUNNELDECK_TEST_APPLY_READY";
- const WORKER_EXE:&str="TUNNELDECK_TEST_APPLY_EXE";
- const COMMAND:&str=r#""%TUNNELDECK_TEST_APPLY_EXE%" --exact controller::reviewed_apply_runtime_tests::reviewed_apply_worker --nocapture"#;
+ const WORKER_ONESHOT:&str="TUNNELDECK_TEST_APPLY_ONESHOT";
+ const WORKER_TEST:&str="controller::reviewed_apply_runtime_tests::reviewed_apply_worker";
  // A test-only executable fixture deliberately remains alive; no ICMP, PATH lookup,
  // or assumption that a newly spawned CMD PID means its command actually initialized.
  #[test]fn reviewed_apply_worker(){
   let Some(path)=std::env::var_os(WORKER_READY)else{return;};
   std::fs::write(path,std::process::id().to_string()).unwrap();
-  std::thread::sleep(Duration::from_secs(120));
+  if std::env::var_os(WORKER_ONESHOT).is_none(){std::thread::sleep(Duration::from_secs(120));}
  }
  fn wait(c:&Controller,p:impl Fn(&Snapshot)->bool){let started=Instant::now();loop{let s=c.snapshot.lock().unwrap();if p(&s){break;}assert!(started.elapsed()<Duration::from_secs(20),"reviewed apply did not complete: revision={}, apply_error={}, entries={:?}",s.config_revision,s.apply_error,s.entries);drop(s);std::thread::sleep(Duration::from_millis(100));}}
  fn pid(s:&Snapshot,id:&str)->Option<u32>{s.entries.iter().find(|e|e.id==id).and_then(|e|e.pid)}
  fn assert_pid(s:&Snapshot,id:&str,expected:u32){assert_eq!(pid(s,id),Some(expected),"unexpected runtime state for {id}: {:?}",s.entries);}
  #[test]fn apply_rename_and_selective_restart_preserve_unrelated_pid(){
   let temp=tempfile::tempdir().unwrap();let root=temp.path().join("data");let mut cfg=Config::default();
-  let exe=std::env::current_exe().unwrap().to_string_lossy().into_owned();
+  use std::os::windows::process::CommandExt;
+  let exe=std::env::current_exe().unwrap();let cwd=exe.parent().unwrap().to_path_buf();
+  let name=exe.file_name().unwrap().to_str().unwrap();assert!(name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.')),"unexpected Cargo test executable name");
+  let command=format!(r".\{name} --exact {WORKER_TEST} --nocapture");
+  let ready_probe=temp.path().join("probe.ready");
+  let mut probe=std::process::Command::new(std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"));
+  let output=probe.args(["/d","/s","/c"]).raw_arg(format!("\"{command}\"")).current_dir(&cwd).env(WORKER_READY,&ready_probe).env(WORKER_ONESHOT,"1").output().unwrap();
+  assert!(output.status.success()&&ready_probe.is_file(),"CMD fixture preflight failed: status={}, stdout={}, stderr={}",output.status,String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
   let ready_one=temp.path().join("one.ready");let ready_two=temp.path().join("two.ready");let ready_restart=temp.path().join("one-restarted.ready");
-  cfg.profiles=[("one",&ready_one),("two",&ready_two)].into_iter().map(|(id,ready)|crate::config::Profile{id:id.into(),name:id.into(),mode:LaunchMode::Cmd,shell_command:COMMAND.into(),env:BTreeMap::from([(WORKER_EXE.into(),exe.clone()),(WORKER_READY.into(),ready.to_string_lossy().into_owned())]),hide_console:true,auto_start:true,..Default::default()}).collect();
+  cfg.profiles=[("one",&ready_one),("two",&ready_two)].into_iter().map(|(id,ready)|crate::config::Profile{id:id.into(),name:id.into(),mode:LaunchMode::Cmd,shell_command:command.clone(),cwd:Some(cwd.clone()),env:BTreeMap::from([(WORKER_READY.into(),ready.to_string_lossy().into_owned())]),hide_console:true,auto_start:true,..Default::default()}).collect();
   cfg.save(&root.join("config.json")).unwrap();let c=Controller::launch(cfg.clone(),root,false).unwrap();
   wait(&c,|s|pid(s,"one").is_some()&&pid(s,"two").is_some()&&ready_one.is_file()&&ready_two.is_file());
   let (one,two)={let s=c.snapshot.lock().unwrap();(pid(&s,"one").unwrap(),pid(&s,"two").unwrap())};
@@ -650,7 +657,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
   std::thread::sleep(Duration::from_millis(1250));{let s=c.snapshot.lock().unwrap();assert_pid(&s,"one",one);assert_pid(&s,"two",two);}
   cfg.profiles[0].name="New label".into();c.tx.send(Action::Apply(cfg.clone(),0)).unwrap();
   wait(&c,|s|s.config_revision==1);{let s=c.snapshot.lock().unwrap();assert_pid(&s,"one",one);assert_pid(&s,"two",two);assert_eq!(s.entries.iter().find(|e|e.id=="one").unwrap().name,"New label");}
-  cfg.profiles[0].shell_command=format!("{COMMAND} --test-threads=1");cfg.profiles[0].env.insert(WORKER_READY.into(),ready_restart.to_string_lossy().into_owned());
+  cfg.profiles[0].shell_command=format!("{command} --test-threads=1");cfg.profiles[0].env.insert(WORKER_READY.into(),ready_restart.to_string_lossy().into_owned());
   c.tx.send(Action::ApplyReviewed(cfg.clone(),1,ApplyImpact::default(),"reject".into())).unwrap();
   wait(&c,|s|s.apply_id=="reject");{let s=c.snapshot.lock().unwrap();assert!(!s.apply_error.is_empty());assert_eq!(s.config_revision,1);assert_pid(&s,"one",one);assert_pid(&s,"two",two);}assert!(!ready_restart.exists());
   let approved={let s=c.snapshot.lock().unwrap();preview_apply(s.saved_config.as_ref().unwrap(),&cfg,&s)};
