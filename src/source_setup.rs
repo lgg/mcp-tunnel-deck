@@ -72,7 +72,7 @@ impl Draft{
     (exe,root.to_owned(),args,BTreeMap::from([("DOCKER_CONTEXT".into(),context)]),BTreeMap::new())
    },SourceKind::Sse{..}=>unreachable!("SSE handled above")
   };
-  let path=executable.clone();let executable_sha256=Some(tokio::task::spawn_blocking(move||executable_digest(&path)).await??);
+  let path=executable.clone();let data=root.to_owned();let executable_sha256=Some(tokio::task::spawn_blocking(move||{crate::updates::verify_managed_binary(&data,&path)?;executable_digest(&path)}).await??);
   let s=Settings{executable,args,cwd,port:self.port,env,secret_env,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone()),executable_sha256,network:None,docker,tool_digests:BTreeMap::new()};s.validate()?;Ok(s)
  }
  pub fn from_profile(p:&Profile,root:&Path)->Result<Self>{

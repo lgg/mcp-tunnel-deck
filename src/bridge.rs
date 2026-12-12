@@ -181,6 +181,7 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
   Err(e)=>return Err(e.into()),
  }
+ if settings.network.is_none()&&settings.owner_profile.is_some(){let data=vault_root.parent().context("Missing data directory")?.to_owned();let path=settings.executable.clone();tokio::task::spawn_blocking(move||crate::updates::verify_managed_binary(&data,&path)).await??;}
  let vault=DpapiVault::new(vault_root);let client=open_client(&settings,Some(&vault)).await?;
  let tools=tokio::time::timeout(Duration::from_secs(15),async{
   let mut tools=Vec::new();let mut cursor=None;let mut seen=BTreeSet::new();

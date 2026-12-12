@@ -170,6 +170,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="pick_directory"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_directory(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
  #[cfg(windows)]
  if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
+ if op=="pick_archive"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_archive(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
  if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status"|"docker_profiles_now"|"source_recipe"|"source_load")&&label==MAIN{
   let result:Result<Value>=async{
    use mcp_tunnel_deck::source_setup::{self,Draft};
@@ -263,7 +264,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    val(mcp_tunnel_deck::source_setup::Draft::from_profile(&old,&d.root)?)
   }.await;return result.map_err(|e|e.to_string());
  }
- if matches!(op.as_str(),"component_list"|"component_remove")&&label==MAIN{
+ if matches!(op.as_str(),"component_list"|"component_remove"|"native_zip_install")&&label==MAIN{
   let result:Result<Value>=async{
    let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s),"Configuration save pending");
    let root=d.root.clone();
@@ -271,6 +272,10 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    anyhow::ensure!(field::<bool>(&payload,"confirmed")?&&field::<u64>(&payload,"revision")?==s.config_revision,"Confirm removal of the exact unused installation");
    anyhow::ensure!(!d.router_installing.swap(true,Ordering::AcqRel),"Installation operation already running");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.router_installing);
    anyhow::ensure!(!d.source_operation.load(Ordering::Acquire)&&!d.applying(&s),"Another hybrid operation is active");
+   if op=="native_zip_install"{
+    let directory:PathBuf=field(&payload,"directory")?;let archive:PathBuf=field(&payload,"archive")?;let sha:String=field(&payload,"sha256")?;let exe:String=field(&payload,"executable")?;
+    return tauri::async_runtime::spawn_blocking(move||val(mcp_tunnel_deck::updates::install_native_zip(&directory,&archive,&sha,&exe,&root)?)).await?;
+   }
    let key:String=field(&payload,"key")?;let config=d.config(&s);tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::updates::remove_component(&root,&key,&config)).await??;
    Ok(json!({"completed":true}))
   }.await;return result.map_err(|e|e.to_string());

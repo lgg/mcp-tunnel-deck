@@ -290,7 +290,10 @@ pub struct InstalledComponent{pub kind:String,pub tag:String,pub directory:PathB
 impl InstalledComponent{
  fn key(&self)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(self)?)))}
  fn validate(&self)->Result<()>{
-  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"mcp-proxy.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),_=>bail!("Unknown managed component")};
+  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"mcp-proxy.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),"native-zip"=>{
+   let tag=self.tag.as_str();anyhow::ensure!(tag.len()==88&&tag.starts_with("sha256-")&&tag.as_bytes()[71]==b'-'&&tag[7..71].bytes().all(|b|b.is_ascii_hexdigit())&&tag[72..].bytes().all(|b|b.is_ascii_hexdigit()),"Invalid native archive identity");
+   let exe=self.executable.file_name().and_then(|v|v.to_str()).context("Missing native executable name")?;validate_native_name(exe)?;("TunnelDeck-native",tag,exe)
+  },_=>bail!("Unknown managed component")};
   anyhow::ensure!(self.tag==tag&&self.directory.is_absolute()&&self.directory.parent().and_then(Path::file_name).and_then(|s|s.to_str())==Some(prefix),"Invalid managed installation location");
   let name=self.directory.file_name().and_then(|s|s.to_str()).context("Invalid installation directory")?;
   anyhow::ensure!(name==tag||name.strip_prefix(format!("{tag}-repair-").as_str()).is_some_and(|s|s.len()==32&&s.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid version directory");
@@ -299,7 +302,39 @@ impl InstalledComponent{
   Ok(())
  }
  pub fn binary(&self)->PathBuf{self.directory.join(&self.executable)}
- pub fn intact(&self)->bool{self.validate().is_ok()&&self.tree.get(&self.executable).and_then(|v|v.as_ref()).is_some_and(|expected|crate::sessions::plain_file(&self.binary())&&std::fs::metadata(self.binary()).is_ok_and(|m|m.len()<=100*1024*1024)&&digest_file(&self.binary()).is_ok_and(|actual|&actual==expected))}
+ pub fn intact(&self)->bool{self.validate().is_ok()&&installed_tree(&self.directory).is_ok_and(|actual|actual==self.tree)}
+}
+fn validate_native_name(name:&str)->Result<()>{
+ anyhow::ensure!(name.len()>4&&name.len()<=128&&name.to_ascii_lowercase().ends_with(".exe")&&name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'|b' '))&&!name.starts_with('.')&&!name.starts_with(' '),"Enter the exact executable filename, without a path");Ok(())
+}
+/// Import only a user-selected archive with a reviewed digest; never execute its contents.
+pub fn install_native_zip(selected:&Path,archive:&Path,sha256:&str,exe:&str,data:&Path)->Result<PathBuf>{
+ validate_native_name(exe)?;
+ anyhow::ensure!(sha256.len()==64&&sha256.bytes().all(|b|b.is_ascii_hexdigit()),"Enter the expected SHA-256 from the trusted publisher");
+ anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing installation directory");
+ anyhow::ensure!(archive.is_absolute()&&crate::sessions::plain_file(archive)&&archive.extension().is_some_and(|v|v.eq_ignore_ascii_case("zip")),"Select a regular local ZIP archive");
+ let root=selected.join("TunnelDeck-native");crate::platform::secure_private_directory(&root)?;
+ let scratch=tempfile::tempdir_in(&root)?;let copy=scratch.path().join("reviewed.zip");
+ let size=fs::metadata(archive)?.len();anyhow::ensure!(size>0&&size<=500*1024*1024,"Native ZIP exceeds size limit");
+ let mut src=fs::File::open(archive)?;let mut dst=fs::OpenOptions::new().create_new(true).write(true).open(&copy)?;
+ let copied=std::io::copy(&mut src.by_ref().take(size+1),&mut dst)?;anyhow::ensure!(copied==size,"Archive size changed");dst.sync_all()?;drop(dst);
+ anyhow::ensure!(digest_file(&copy)?.eq_ignore_ascii_case(sha256),"Native ZIP digest mismatch");
+ let extracted=scratch.path().join("verified");extract_verified(&copy,&extracted)?;
+ let binary=crate::tunnel::find_binary(&extracted,exe)?;let relative=binary.strip_prefix(&extracted)?.to_path_buf();
+ anyhow::ensure!(fs::metadata(&binary)?.len()<=100*1024*1024,"Native executable exceeds size limit");
+ let name_hash=format!("{:x}",Sha256::digest(exe.as_bytes()));let tag=format!("sha256-{}-{}",sha256.to_ascii_lowercase(),&name_hash[..16]);
+ let tree=installed_tree(&extracted)?;let target=place_verified(&root,&tag,&extracted,&tree)?;
+ register_component(data,"native-zip",&tag,&target,&relative,tree)?;Ok(target.join(relative))
+}
+/// Managed installations must retain the complete reviewed tree, not just the EXE.
+pub fn verify_managed_binary(data:&Path,path:&Path)->Result<()>{
+ let actual=path.canonicalize()?;
+ for (_,row) in components(data)?{
+  let same=row.binary()==path||row.binary().canonicalize().is_ok_and(|p|p==actual);
+  if same{anyhow::ensure!(row.intact(),"Managed component contents changed; repair before execution");return Ok(());}
+ }
+ // External executables remain supported; their own reviewed digest is checked by the bridge.
+ Ok(())
 }
 fn place_verified(root:&Path,tag:&str,extracted:&Path,tree:&ComponentTree)->Result<PathBuf>{
  let initial=root.join(tag);
