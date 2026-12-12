@@ -1,11 +1,12 @@
 name: Windows x64 Portable release
-# Verify v0.7.2: transactional Relay admission, immutable sessions, review tokens and bounded owned process stops.
+# Final v0.8.0 verification: exact PR #49, real pinned router protocol, Windows GUI and portable release.
 
 on:
   workflow_dispatch:
   push:
     branches:
       - 'release/v*'
+      - 'feature/hybrid-router-48'
     paths:
       - .github/workflows/release.yml
 
@@ -18,7 +19,7 @@ permissions:
 
 jobs:
   windows:
-    if: github.repository == 'lgg/mcp-tunnel-deck' && startsWith(github.ref, 'refs/heads/release/v')
+    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/hybrid-router-48')
     runs-on: windows-2022
     timeout-minutes: 90
     permissions:
@@ -59,7 +60,7 @@ jobs:
 
   publish:
     needs: windows
-    if: github.repository == 'lgg/mcp-tunnel-deck' && startsWith(github.ref, 'refs/heads/release/v')
+    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/hybrid-router-48')
     runs-on: windows-2022
     timeout-minutes: 10
     permissions:
