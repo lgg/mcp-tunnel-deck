@@ -336,6 +336,20 @@ pub fn launch_browser(path:&Path)->Result<()>{
 }
 
 #[cfg(windows)]
+pub fn pick_directory(owner:usize)->Result<Option<PathBuf>>{
+ use std::os::windows::ffi::OsStringExt;
+ use windows_sys::Win32::{System::Com::{CoInitializeEx,CoUninitialize,CoTaskMemFree,COINIT_APARTMENTTHREADED},UI::Shell::{BROWSEINFOW,SHBrowseForFolderW,SHGetPathFromIDListW,BIF_RETURNONLYFSDIRS,BIF_NEWDIALOGSTYLE}};
+ let hr=unsafe{CoInitializeEx(std::ptr::null(),COINIT_APARTMENTTHREADED as u32)};anyhow::ensure!(hr>=0,"Windows folder picker COM initialization failed");
+ struct Apartment;impl Drop for Apartment{fn drop(&mut self){unsafe{CoUninitialize();}}}let _apartment=Apartment;
+ let mut display=vec![0u16;32768];let mut path=vec![0u16;32768];
+ let mut info:BROWSEINFOW=unsafe{std::mem::zeroed()};info.hwndOwner=owner as _;info.pszDisplayName=display.as_mut_ptr();info.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;
+ let pidl=unsafe{SHBrowseForFolderW(&info)};if pidl.is_null(){return Ok(None);}
+ let ok=unsafe{let ok=SHGetPathFromIDListW(pidl,path.as_mut_ptr());CoTaskMemFree(pidl.cast());ok};
+ anyhow::ensure!(ok!=0,"Choose a filesystem directory, not a virtual folder");
+ let end=path.iter().position(|v|*v==0).context("Invalid directory path")?;
+ let dir=PathBuf::from(std::ffi::OsString::from_wide(&path[..end]));anyhow::ensure!(dir.is_absolute()&&crate::sessions::plain_directory(&dir),"Choose an existing filesystem directory");Ok(Some(dir))
+}
+#[cfg(windows)]
 pub fn pick_executable(owner:usize)->Result<Option<PathBuf>>{
  use std::os::windows::ffi::OsStringExt;
  use windows_sys::Win32::UI::Controls::Dialogs::{OPENFILENAMEW,GetOpenFileNameW,CommDlgExtendedError,OFN_EXPLORER,OFN_FILEMUSTEXIST,OFN_PATHMUSTEXIST,OFN_NOCHANGEDIR};
