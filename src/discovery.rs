@@ -24,7 +24,7 @@ pub fn validate_origin(input:&str, origin:Origin, authorized:bool)->Result<reqwe
         Origin::Local if !ip.is_loopback() => bail!("Use a literal loopback IP (127.0.0.1 or ::1)"),
         Origin::Lan => {
             if !authorized { bail!("Authorize this trusted LAN origin first"); }
-            let private=match ip { IpAddr::V4(v)=>v.is_private()&&!matches!(v.octets()[3],0|255), IpAddr::V6(v)=>v.segments()[0]&0xfe00==0xfc00 };
+            let private=private_address(ip);
             if !private { bail!("Use a private RFC1918 IPv4 or ULA IPv6 address"); }
             let explicit_port=input.split_once("://").and_then(|(_,rest)|rest.split('/').next()).and_then(|authority|authority.rsplit_once(':')).and_then(|(literal,port)|if literal.trim_matches(['[',']']).parse::<IpAddr>().ok()==Some(ip){port.parse::<u16>().ok()}else{None});
             if explicit_port.is_none_or(|p|p==0)||url.path()=="/" { bail!("Enter the LAN MCP port and path"); }
@@ -232,12 +232,12 @@ pub async fn listeners()->Result<Vec<Listener>>{tokio::task::spawn_blocking(nati
 pub async fn listeners()->Result<Vec<Listener>>{Ok(vec![])}
 #[derive(Clone,Debug,Serialize,PartialEq,Eq)]
 pub struct LanInterface{pub id:String,pub name:String,pub address:IpAddr,pub prefix:u8}
-fn private_address(ip:IpAddr)->bool{match ip{IpAddr::V4(v)=>v.is_private()&&!matches!(v.octets()[3],0|255),IpAddr::V6(v)=>v.segments()[0]&0xfe00==0xfc00}}
+fn private_address(ip:IpAddr)->bool{match ip{IpAddr::V4(v)=>v.is_private(),IpAddr::V6(v)=>v.segments()[0]&0xfe00==0xfc00}}
 impl LanInterface{
  fn allows(&self,target:IpAddr)->bool{
   if !private_address(self.address)||!private_address(target){return false;}
   match (self.address,target){
-   (IpAddr::V4(a),IpAddr::V4(b)) if (1..=32).contains(&self.prefix)=>{let mask=u32::MAX<<(32-self.prefix);u32::from(a)&mask==u32::from(b)&mask},
+   (IpAddr::V4(a),IpAddr::V4(b)) if (1..=32).contains(&self.prefix)=>{let mask=u32::MAX<<(32-self.prefix);let network=u32::from(a)&mask;let target=u32::from(b);target&mask==network&&(self.prefix>=31||(target!=network&&target!=(network|!mask)))},
    (IpAddr::V6(a),IpAddr::V6(b)) if (1..=128).contains(&self.prefix)=>{let mask=u128::MAX<<(128-self.prefix);u128::from(a)&mask==u128::from(b)&mask},
    _=>false
   }
@@ -278,14 +278,14 @@ pub fn lan_interfaces()->Result<Vec<LanInterface>>{Ok(vec![])}
 pub fn selected_interface(id:&str)->Result<LanInterface>{lan_interfaces()?.into_iter().find(|i|i.id==id).context("Network interface no longer available; refresh the list")}
 pub fn lan_targets(interface:&LanInterface,endpoints:&[String])->Result<Vec<String>>{
  if endpoints.is_empty()||endpoints.len()>32{bail!("Enter between 1 and 32 explicit LAN MCP endpoints");}
- let mut result=Vec::new();
+ let mut result=Vec::new();let mut seen=std::collections::BTreeSet::new();
  for endpoint in endpoints{
   if endpoint.len()>2048{bail!("LAN MCP endpoint is too long");}
   let url=validate_origin(endpoint,Origin::Lan,true)?;
   let target:IpAddr=url.host_str().context("Missing LAN host")?.trim_matches(['[',']']).parse()?;
   if !interface.allows(target){bail!("LAN MCP endpoint is outside the selected private interface subnet");}
   // Preserve explicit default ports (URL serialization can omit them), needed for authorization validation.
-  if !result.iter().any(|s:&String|s==endpoint){result.push(endpoint.clone());}
+  if seen.insert(url.to_string()){result.push(endpoint.clone());}
  }
  Ok(result)
 }
@@ -418,3 +418,8 @@ mod lan_origin_tests {
 #[cfg(test)]#[test]fn discovery_scope_limits_address_family(){assert!(ScanScope::Ipv4.accepts("http://127.0.0.1:9010/mcp"));assert!(!ScanScope::Ipv4.accepts("http://[::1]:9010/mcp"));assert!(ScanScope::Ipv6.accepts("http://[::1]:9010/mcp"));assert!(!ScanScope::All.accepts("http://192.168.1.1:9010/mcp"));}
 
 #[cfg(test)]mod interface_scope_tests{use super::*;#[test]fn private_source_and_prefix_are_enforced(){let i=LanInterface{id:"fixture".into(),name:"fixture".into(),address:"192.168.10.8".parse().unwrap(),prefix:24};assert!(lan_targets(&i,&["http://192.168.10.20:9020/mcp".into()]).is_ok());for u in ["http://192.168.11.20:9020/mcp","http://127.0.0.1:9020/mcp","http://8.8.8.8:9020/mcp","http://192.168.10.20/mcp","http://192.168.10.20:9020/mcp?token=x"]{assert!(lan_targets(&i,&[u.into()]).is_err(),"{u}");}assert!(lan_targets(&i,&vec!["http://192.168.10.20:9020/mcp".into();33]).is_err());}#[test]fn ipv6_never_crosses_selected_prefix(){let i=LanInterface{id:"v6".into(),name:"v6".into(),address:"fd01:2:3:4::1".parse().unwrap(),prefix:64};assert!(lan_targets(&i,&["http://[fd01:2:3:4::a]:9020/mcp".into()]).is_ok());assert!(lan_targets(&i,&["http://[fd01:2:3:5::a]:9020/mcp".into()]).is_err());assert!(lan_targets(&i,&["http://192.168.10.20:9020/mcp".into()]).is_err());}}
+
+#[cfg(test)]mod subnet_host_tests{use super::*;
+ #[test]fn ipv4_host_bits_follow_actual_prefix(){let mut i=LanInterface{id:"fixture".into(),name:"fixture".into(),address:"192.168.10.8".parse().unwrap(),prefix:23};let ok=|i:&LanInterface,ip:&str|i.allows(ip.parse().unwrap());assert!(ok(&i,"192.168.10.255"));assert!(ok(&i,"192.168.11.0"));assert!(!ok(&i,"192.168.10.0"));assert!(!ok(&i,"192.168.11.255"));i.prefix=28;assert!(!ok(&i,"192.168.10.15"));assert!(ok(&i,"192.168.10.14"));i.prefix=31;assert!(ok(&i,"192.168.10.9"));}
+ #[test]fn dedup_preserves_explicit_port(){let i=LanInterface{id:"fixture".into(),name:"fixture".into(),address:"192.168.10.8".parse().unwrap(),prefix:24};let a="http://192.168.10.20:80/mcp".to_owned();let b="http://192.168.10.20:080/mcp".to_owned();assert_eq!(lan_targets(&i,&[a.clone(),b]).unwrap(),vec![a]);}
+}
