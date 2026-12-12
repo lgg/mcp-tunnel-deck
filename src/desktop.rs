@@ -20,6 +20,7 @@ impl Desktop{
  fn snapshot(&self)->Result<Snapshot>{self.controller.snapshot.try_lock().map(|s|s.clone()).map_err(|_|anyhow!("Runtime snapshot busy; try again"))}
  fn config(&self,s:&Snapshot)->Config{s.saved_config.clone().unwrap_or_else(||self.initial.clone())}
  fn send(&self,a:Action)->Result<Value>{if self.quitting.load(Ordering::Acquire){bail!("TunnelDeck is shutting down");}self.controller.tx.send(a).map_err(|_|anyhow!("Controller unavailable"))?;Ok(json!({"accepted":true}))}
+ fn applying(&self,s:&Snapshot)->bool{self.save_inflight.lock().map(|pending|pending.as_ref().is_some_and(|(revision,id)|*revision==s.config_revision&&s.apply_id!=*id)).unwrap_or(true)}
  fn editable(&self,s:&Snapshot)->Result<()>{if s.startup_pending||s.updates.busy||s.updates.exit_for_update||self.quitting.load(Ordering::Acquire){bail!("Configuration is locked during startup/update/shutdown");}Ok(())}
 }
 type Shared=Arc<Desktop>;
@@ -146,7 +147,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  anyhow::ensure!(step<=5&&matches!(stage.as_str(),"mcp"|"tunnels")&&ids.len()<=100&&skipped.len()<=100&&done.len()<=100&&created.len()<=100&&ids.iter().chain(skipped.iter()).chain(done.iter()).chain(created.iter()).chain([&local,&choice,&target]).all(|s|s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')),"Invalid onboarding progress");
  let safe=json!({"step":step,"stage":stage,"ids":ids,"skipped":skipped,"done":done,"created":created,"draft":draft,"id":local,"choice":choice,"target":target,"single":single,"another":another});
  let bytes=serde_json::to_vec(&safe)?;anyhow::ensure!(bytes.len()<=65536,"Setup progress exceeds size limit");mcp_tunnel_deck::config::atomic_write(&d.root.join("setup-progress.json"),&bytes)?;Ok(Value::Null)},
- "onboarding_reset"=>{d.editable(&s)?;for name in ["setup-progress.json","onboarding-v1"]{let path=d.root.join(name);if path.exists(){anyhow::ensure!(sessions::plain_file_for_ui(&path),"Unsafe onboarding file");fs::remove_file(path)?;}}d.onboarding_done.store(false,Ordering::Release);Ok(Value::Null)},
+ "onboarding_reset"=>{d.editable(&s)?;anyhow::ensure!(c.profiles.is_empty()&&!c.relay_enabled&&!d.applying(&s),"Save the empty reset configuration first");let queue=d.root.join("relay.sqlite3");if queue.exists(){mcp_tunnel_deck::relay::Queue::open(&queue)?.set_paused(true)?;}for name in ["setup-progress.json","onboarding-v1"]{let path=d.root.join(name);if path.exists(){anyhow::ensure!(sessions::plain_file_for_ui(&path),"Unsafe onboarding file");fs::remove_file(path)?;}}d.onboarding_done.store(false,Ordering::Release);Ok(Value::Null)},
  "onboarding_finish"=>{mcp_tunnel_deck::config::atomic_write(&d.root.join("onboarding-v1"),b"done")?;d.onboarding_done.store(true,Ordering::Release);let path=d.root.join("setup-progress.json");if path.exists(){anyhow::ensure!(sessions::plain_file_for_ui(&path),"Unsafe setup progress file");fs::remove_file(path)?;}Ok(Value::Null)},
  "setup_client_ready"=>{c.tunnel_client.binary(&d.portable)?;Ok(Value::Null)},
  "client_location"=>val(c.tunnel_client.binary(&d.portable).ok()),
@@ -198,7 +199,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
     "mini_passthrough" if matches!(label.as_str(),MINI|PANEL)=>match field::<bool>(&payload,"enabled"){Ok(enabled)=>set_mini_passthrough(app,&d,enabled),Err(e)=>Err(e)},
     "compact" if label==MAIN=>(||{window.unmaximize()?;window.set_size(tauri::LogicalSize::new(860.,600.))?;keep_on_screen(&window,None)})(),
-    "quit"=>{if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){let _=show_main(app);Err(anyhow!("Save or discard the dashboard drafts first"))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
+    "quit"=>{if d.snapshot().map(|s|d.applying(&s)).unwrap_or(true){Err(anyhow!("Wait for configuration application to finish"))}else if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){show_main(app).and_then(|_|get(app,MAIN)?.eval("document.getElementById('main-quit')?.click()").map_err(anyhow::Error::from))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
  let mini_visible=op=="snapshot"&&label!=MAIN&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
@@ -380,7 +381,7 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
     match id.as_str(){
      "td-stop"=>{let _=d.send(Action::StopAll);},
      "td-start"|"td-restart"=>{if d.snapshot().is_ok_and(|s|!s.startup_pending&&!s.updates.busy){let _=d.send(if id=="td-start"{Action::StartAll}else{Action::RestartAll});}},
-     "td-exit"=>{if d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){let _=show_main(&app);if let Ok(w)=get(&app,MAIN){let _=w.eval("document.getElementById('main-quit')?.click()");}}else{begin_exit(&app,&d,false);}},
+     "td-exit"=>{if d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update||d.applying(&s)).unwrap_or(true){let _=show_main(&app);if let Ok(w)=get(&app,MAIN){let _=w.eval("document.getElementById('main-quit')?.click()");}}else{begin_exit(&app,&d,false);}},
      "td-open"|"td-widget"|"td-recover"=>{let _serial=d.transition.lock().await;let result=match id.as_str(){"td-open"=>show_main(&app),"td-widget"=>toggle_mini(&app,&d),_=>reset_mini_passthrough(&app,&d)};if let Err(e)=result{let _=fs::write(d.root.join("native-shell-error.txt"),format!("Tray command: {e:#}"));}},
      _=>{}
     }

@@ -778,9 +778,9 @@
   "config_apply_title_ui": "Apply connection changes",
   "config_apply_ui": "Apply and resume",
   "config_cancelled_ui": "Not applied. Your draft is kept; you can review or discard it.",
-  "config_pending_ui": "Still applying changes. Wait for the result before retrying.",
+  "config_pending_ui": "Changes are being applied. Wait for the result before retrying or exiting.",
   "reset_config_ui": "Reset configuration",
-  "reset_config_hint_ui": "Clear TunnelDeck profiles and preferences and restart setup. External browsers and externally started MCPs/tunnels stay running. Owned processes are stopped only after a separate impact review. Encrypted secrets, session files, task history and logs are retained; this is not a data wipe.",
+  "reset_config_hint_ui": "Clear TunnelDeck profiles and preferences and restart setup. External browsers and externally started MCPs/tunnels stay running. Owned processes are stopped only after a separate impact review. Encrypted secrets, session files, task history and logs are retained; this is not a data wipe. Existing queued tasks are paused to prevent an unexpected later launch.",
   "reset_done_ui": "Configuration reset. Setup is ready.",
   "setup_saved_mcp_ui": "Saved MCPs",
   "setup_saved_tunnels_ui": "Saved tunnels",
@@ -794,5 +794,6 @@
   "adapter_pending_ui": "Not configured",
   "adapter_progress_hint_ui": "Configured or skipped. Every adapter is optional.",
   "exit_hint_ui": "Close TunnelDeck? Only processes owned by TunnelDeck will be stopped. External processes stay running.",
-  "exit_dirty_hint_ui": "Close TunnelDeck and discard unsaved changes? Saved settings remain. External processes stay running."
+  "exit_dirty_hint_ui": "Close TunnelDeck and discard unsaved changes? Saved settings remain. External processes stay running.",
+  "wizard_draft_pending_ui": "Save or discard these changes here before continuing."
 }

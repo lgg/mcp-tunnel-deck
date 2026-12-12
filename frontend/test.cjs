@@ -88,3 +88,6 @@ assert.equal(vm.runInContext('configDiff({profiles:[],dark:true},{profiles:[],da
 
 assert.ok(!/\b(?:window\.)?confirm\s*\(/.test(src),"All application confirmation dialogs must be asynchronous");
 assert.ok(src.includes("dialog.showModal()"),"Styled application-owned confirmation dialog");
+
+assert.equal(vm.runInContext('(()=>{invalid.clear();invalid.set("session:1:x","bad");return !invalidFor("config")&&invalidFor("session")})()',env),true);
+assert.equal(vm.runInContext('(()=>{invalid.set("config:2:x","bad");return invalidFor("config")&&invalidFor("session")})()',env),true);
