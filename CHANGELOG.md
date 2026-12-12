@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.8.0 — Hybrid MCP Router
+
+- Optional native pinned mcp-proxy aggregation of reviewed local, Docker Gateway and authorized remote MCP sources through one authenticated tunnel; independent direct routes remain supported.
+- Guided source setup for existing native executables, verified ZIP imports, exact npm/uv packages, five optional pinned recipes, Docker profile/catalog actions and legacy SSE adaptation.
+- Explicit tool grants and namespaces, guarded ingress and upstream credentials, public DNS checks, Windows listener ownership and live IP authorization.
+- Reviewed route migration, reversible retirement of old direct tunnels, five-entry launch history, side-by-side installation repair and protected removal.
+- Grouped Router interface, source status and events, EN/RU setup and expanded real-binary protocol/GUI verification gates. See [setup and limitations](docs/HYBRID_ROUTER.md). Physical/account acceptance remains separate (#26).
+
 ## v0.7.2 — Transactional reliability and bounded process stops
 
 - Fence Relay queue admission and worker claims during settings changes; query actual running work and prioritize outstanding jobs.

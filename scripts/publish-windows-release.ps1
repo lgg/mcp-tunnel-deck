@@ -1,9 +1,12 @@
 # Windows-only publication; no build or test command. Recover by rerunning only this failed job.
 $ErrorActionPreference = 'Stop'
 $env:GIT_TERMINAL_PROMPT='0'
-if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck' -or $env:GITHUB_REF_NAME -notmatch '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Invalid release context' }
+if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck') { throw 'Invalid release repository' }
 $branch=$env:GITHUB_REF_NAME
-$tag=$Matches[1]
+$hybrid=$branch -eq 'feature/hybrid-router-48'
+if ($hybrid) { $tag='v0.8.0' }
+elseif ($branch -match '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { $tag=$Matches[1] }
+else { throw 'Invalid release context' }
 $sha=$env:GITHUB_SHA
 $api="$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY"
 $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
@@ -33,7 +36,7 @@ if ((Get-Content $sum -Raw).Trim() -ne "$($manifest.digest)  $asset") { throw 'C
 if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.lock) { throw 'Lockfile mismatch' }
 if ((GitValue @('rev-parse','HEAD')) -ne $sha) { throw 'Wrong checkout' }
 $prNum=[int]$manifest.pr
-if ($prNum -le 0) { throw 'Missing verified PR number' }
+if ($prNum -le 0 -or ($hybrid -and $prNum -ne 49)) { throw 'Missing or invalid verified PR number' }
 $pr=Api GET "$api/pulls/$prNum"
 if ($pr.head.sha -ne $sha -or $pr.head.ref -ne $branch -or $pr.base.ref -ne 'master') { throw 'Verified PR identity changed' }
 if (!$pr.merged) {
