@@ -39,8 +39,8 @@ impl ServerHandler for Bridge{
   if !self.allowed.contains(request.name.as_ref()){return Err(McpError::invalid_params("Tool not explicitly allowed",None));}
   if serde_json::to_vec(&request).map(|v|v.len()>256*1024).unwrap_or(true){return Err(McpError::invalid_params("Tool request too large",None));}
   let _serial=self.serial.try_lock().map_err(|_|McpError::internal_error("Bridge busy; inspect prior result before retry",None))?;
-  if let Some(path)=&self.config_path{let config=crate::config::Config::load(path).map_err(|_|McpError::internal_error("Managed bridge configuration unavailable",None))?;if !config.ip.check(&HttpsIpProvider::new(config.ip.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("Current IP guard blocked tool forwarding",None));}}
-  if !self.ip.check(&HttpsIpProvider::new(self.ip.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("IP guard blocked tool forwarding",None));}
+  let policy=if let Some(path)=&self.config_path{if !crate::sessions::plain_file(path){return Err(McpError::internal_error("Managed bridge configuration unavailable",None));}crate::config::Config::load(path).map_err(|_|McpError::internal_error("Managed bridge configuration unavailable",None))?.ip}else{self.ip.clone()};
+  if !policy.check(&HttpsIpProvider::new(policy.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("IP guard blocked tool forwarding",None));}
   if self.uncertain.load(Ordering::Acquire){return Err(McpError::internal_error("Previous upstream result uncertain; inspect and explicitly restart bridge",None));}
   // Set before dispatch. Dropping this future on cancellation must not permit replay.
   if begin_dispatch(&self.marker).is_err(){return Err(McpError::internal_error("Cannot persist dispatch state; inspect bridge marker",None));}
@@ -82,7 +82,7 @@ fn begin_dispatch(marker:&Path)->Result<()>{
 }
 /// Metadata-only preview of an explicitly approved stdio launch. No call_tool requests.
 pub async fn preview(settings:&Settings)->Result<Vec<String>>{
- settings.validate()?;
+ settings.validate()?;if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks preview");}
  let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
@@ -102,7 +102,8 @@ pub async fn preview(settings:&Settings)->Result<Vec<String>>{
 pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
  #[cfg(windows)]{crate::platform::secure_private_directory(vault_root.parent().context("Missing portable data directory")?)?;if vault_root.exists(){crate::platform::secure_private_tree(vault_root)?;}}
  settings.validate()?;
- if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks bridge startup");}
+ let startup_policy=if settings.managed_config{let path=vault_root.parent().context("Missing data directory")?.join("config.json");if !crate::sessions::plain_file(&path){bail!("Managed bridge configuration unavailable");}crate::config::Config::load(&path)?.ip}else{settings.ip.clone()};
+ if !startup_policy.check(&HttpsIpProvider::new(startup_policy.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks bridge startup");}
  let token_hash=if settings.allow_unauthenticated_local{None}else{
   let value=DpapiVault::new(vault_root).get(&settings.token_secret_ref)?;
   let text=std::str::from_utf8(&value)?;

@@ -289,7 +289,7 @@ pub fn browser_executable(path:&Path)->bool{
 #[cfg(windows)]
 fn with_browser_processes<T>(path:&Path,terminate:bool,mut visit:impl FnMut(u32,windows_sys::Win32::Foundation::HANDLE)->Result<T>)->Result<Vec<T>>{
  use anyhow::Context;
- use windows_sys::Win32::{Foundation::{CloseHandle,HANDLE,INVALID_HANDLE_VALUE},System::{Diagnostics::ToolHelp::{CreateToolhelp32Snapshot,Process32FirstW,Process32NextW,PROCESSENTRY32W,TH32CS_SNAPPROCESS},Threading::{OpenProcess,QueryFullProcessImageNameW,PROCESS_QUERY_LIMITED_INFORMATION,PROCESS_TERMINATE}}};
+ use windows_sys::Win32::{Foundation::{CloseHandle,HANDLE,INVALID_HANDLE_VALUE},System::{Diagnostics::ToolHelp::{CreateToolhelp32Snapshot,Process32FirstW,Process32NextW,PROCESSENTRY32W,TH32CS_SNAPPROCESS},Threading::{OpenProcess,QueryFullProcessImageNameW,GetCurrentProcessId,ProcessIdToSessionId,PROCESS_QUERY_LIMITED_INFORMATION,PROCESS_TERMINATE}}};
  use std::os::windows::ffi::OsStringExt;
  struct Handle(HANDLE);impl Drop for Handle{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
  if !browser_executable(path){bail!("BrowserOS executable not found");}
@@ -298,9 +298,10 @@ fn with_browser_processes<T>(path:&Path,terminate:bool,mut visit:impl FnMut(u32,
  let mut info:PROCESSENTRY32W=unsafe{std::mem::zeroed()};info.dwSize=std::mem::size_of::<PROCESSENTRY32W>() as u32;
  if unsafe{Process32FirstW(snapshot.0,&mut info)}==0{bail!("Process inventory unavailable");}
  let wanted=path.file_name().context("Missing browser executable name")?.to_string_lossy().to_string();
+ let mut session=0u32;if unsafe{ProcessIdToSessionId(GetCurrentProcessId(),&mut session)}==0{bail!("Current Windows session unavailable");}
  let mut out=Vec::new();loop{
   let name=String::from_utf16_lossy(&info.szExeFile[..info.szExeFile.iter().position(|v|*v==0).unwrap_or(info.szExeFile.len())]);
-  if name.eq_ignore_ascii_case(&wanted){
+  let mut candidate_session=0u32;if name.eq_ignore_ascii_case(&wanted)&&unsafe{ProcessIdToSessionId(info.th32ProcessID,&mut candidate_session)}!=0&&candidate_session==session{
    let access=PROCESS_QUERY_LIMITED_INFORMATION|if terminate{PROCESS_TERMINATE}else{0};
    let handle=unsafe{OpenProcess(access,0,info.th32ProcessID)};
    if !handle.is_null(){let handle=Handle(handle);let mut buffer=vec![0u16;32768];let mut len=buffer.len() as u32;

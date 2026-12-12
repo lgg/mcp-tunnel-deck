@@ -228,3 +228,5 @@ mod lan_profile_tests {
         cfg.validate().unwrap();
     }
 }
+
+#[cfg(test)]#[test]fn fresh_install_has_no_fake_configured_profiles(){let d=tempfile::tempdir().unwrap();assert!(Config::load(&d.path().join("config.json")).unwrap().profiles.is_empty());let p:Profile=serde_json::from_value(serde_json::json!({"id":"old","name":"Old"})).unwrap();assert!(!p.stop_with_tunnel);assert!(!p.browser_watch);assert_eq!(p.startup_grace_seconds,0);}
