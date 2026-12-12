@@ -1,7 +1,7 @@
 #![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
 use anyhow::Context;
 use mcp_tunnel_deck::{config::Config,platform,replace_app,relay::Queue,sessions,vault::{DpapiVault,SecretProvider}};
-use std::{fs,path::{Path,PathBuf}};
+use std::{fs,path::Path};
 mod desktop;
 mod ui_io;
 fn main(){
