@@ -41,3 +41,7 @@ Record actual results, account type, provider version, transport and Windows bui
 - [ ] Verify EN/RU profile cards, actual field focus, disabled/unknown/stale status and no confirmation dialogs. Confirm individual clients, restart app/tunnel/owned MCP or change auth/route, preserve stale mark and timestamp, reconfirm/revoke manually. Local or remote protocol success must not change user evidence.
 - [ ] Verify public HTTPS remote Test on an authorized fixture (valid TLS, DNS-only public addresses, independent auth, no redirects) and blocked private address/DNS responses. Verify ChatGPT web, Gemini web and Claude web only with actual supported accounts; record unavailable plans/regions, no Grok web compatibility claim.
 - [ ] Verify the actual Windows portable release archive and SHA-256, native shell, multi-monitor/DPI and update transactions. Physical/live checks remain separate from the automated release gate.
+
+## v0.5.0 native-shell regression
+
+Repeat the physical checklist in [Windows shell](windows-shell.md) on the previously affected PC. Verify that delayed dashboard restoration leaves native controls responsive and that explicit mini Exit works without Task Manager. Automated Win32 smoke does not replace physical input/GPU acceptance.

@@ -56,7 +56,7 @@ Automatic MCP checks default to every 12 hours. Select Events only, 15 minutes, 
 4. Save your profile configuration. Existing services start in observe-only mode; managed launch, tunnels, Relay and Windows autostart require explicit configuration.
 5. Use the tray icon or Mini View to monitor your services without keeping the main dashboard open.
 
-If DirectX initialization fails, start with `TunnelDeck.exe --renderer glow`. See [Windows acceptance & migration](docs/windows-acceptance.md) for existing tunnel profiles and troubleshooting.
+If the dashboard fails to render or restore on your GPU, start with `TunnelDeck.exe --renderer glow`. See [Windows acceptance & migration](docs/windows-acceptance.md) for existing tunnel profiles and troubleshooting.
 
 ### Tunnel providers
 

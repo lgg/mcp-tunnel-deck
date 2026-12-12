@@ -115,7 +115,7 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
  }
 }
 unsafe fn apply_move(hwnd:HWND){if let Some([x,y])=MOVE.with(|v|v.take()){SetWindowPos(hwnd,null_mut(),x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER);}}
-unsafe fn show_aux(hwnd:HWND,visible:bool)->bool{SetWindowPos(hwnd,null_mut(),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOACTIVATE|if visible{SWP_SHOWWINDOW}else{SWP_HIDEWINDOW})!=0}
+unsafe fn show_aux(hwnd:HWND,visible:bool)->bool{if !visible{cancel_press(hwnd);clear_focus(GetWindowLongPtrW(hwnd,GWLP_USERDATA));}SetWindowPos(hwnd,null_mut(),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOACTIVATE|if visible{SWP_SHOWWINDOW}else{SWP_HIDEWINDOW})!=0}
 fn restored_frame(baseline:u64,current:u64,visible:bool)->bool{visible&&baseline!=current}
 fn gray(v:u8)->u32{let n=v as u32;n|(n<<8)|(n<<16)}
 unsafe fn fill(dc:HDC,r:[i32;4],d:u32,color:u32){let r=RECT{left:px(r[0],d),top:px(r[1],d),right:px(r[2],d),bottom:px(r[3],d)};let b=CreateSolidBrush(color);if !b.is_null(){FillRect(dc,&r,b);DeleteObject(b);}}
@@ -190,7 +190,7 @@ unsafe fn save_position(writer:&crate::ui_io::LatestWriter,hwnd:HWND)->Option<[i
 unsafe fn main_visible(hwnd:HWND)->bool{IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0}
 unsafe fn show_main(main:HWND,_mini:HWND,_panel:HWND,wake:&mpsc::SyncSender<()>,view:&AtomicU8){
  // Keep auxiliary controls reachable until the root thread has processed its asynchronous show.
- if ShowWindowAsync(main,if IsIconic(main)!=0{SW_RESTORE}else{SW_SHOW})!=0||main_visible(main){view.store(View::Restoring as u8,Ordering::Release);}
+ view.store(View::Restoring as u8,Ordering::Release);ShowWindowAsync(main,if IsIconic(main)!=0{SW_RESTORE}else{SW_SHOW});
  PostMessageW(main,WM_NULL,0,0);let _=wake.try_send(());
 }
 unsafe fn toggle_mini(main:HWND,mini:HWND,panel:HWND,wake:&mpsc::SyncSender<()>,view:&AtomicU8,saved:Option<[i32;2]>,top:bool){
