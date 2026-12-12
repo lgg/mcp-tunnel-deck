@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify v0.7.0: approved Black Liquid Glass, native discovery, reviewed setup recovery, exact portable smoke.
+# Verify v0.7.0: deterministic live CMD worker readiness and exact selective restart regression.
 
 on:
   workflow_dispatch:

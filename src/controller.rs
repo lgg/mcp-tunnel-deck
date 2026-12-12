@@ -624,23 +624,42 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 
 #[cfg(all(test,windows))]mod reviewed_apply_runtime_tests{
  use super::*;
- fn wait(c:&Controller,p:impl Fn(&Snapshot)->bool){let started=Instant::now();loop{if c.snapshot.lock().ok().is_some_and(|s|p(&s)){break;}assert!(started.elapsed()<Duration::from_secs(20),"reviewed apply did not complete");std::thread::sleep(Duration::from_millis(100));}}
+ const WORKER_READY:&str="TUNNELDECK_TEST_APPLY_READY";
+ const WORKER_EXE:&str="TUNNELDECK_TEST_APPLY_EXE";
+ const COMMAND:&str=r#""%TUNNELDECK_TEST_APPLY_EXE%" --exact controller::reviewed_apply_runtime_tests::reviewed_apply_worker --nocapture"#;
+ // A test-only executable fixture deliberately remains alive; no ICMP, PATH lookup,
+ // or assumption that a newly spawned CMD PID means its command actually initialized.
+ #[test]fn reviewed_apply_worker(){
+  let Some(path)=std::env::var_os(WORKER_READY)else{return;};
+  std::fs::write(path,std::process::id().to_string()).unwrap();
+  std::thread::sleep(Duration::from_secs(120));
+ }
+ fn wait(c:&Controller,p:impl Fn(&Snapshot)->bool){let started=Instant::now();loop{let s=c.snapshot.lock().unwrap();if p(&s){break;}assert!(started.elapsed()<Duration::from_secs(20),"reviewed apply did not complete: revision={}, apply_error={}, entries={:?}",s.config_revision,s.apply_error,s.entries);drop(s);std::thread::sleep(Duration::from_millis(100));}}
  fn pid(s:&Snapshot,id:&str)->Option<u32>{s.entries.iter().find(|e|e.id==id).and_then(|e|e.pid)}
+ fn assert_pid(s:&Snapshot,id:&str,expected:u32){assert_eq!(pid(s,id),Some(expected),"unexpected runtime state for {id}: {:?}",s.entries);}
  #[test]fn apply_rename_and_selective_restart_preserve_unrelated_pid(){
   let temp=tempfile::tempdir().unwrap();let root=temp.path().join("data");let mut cfg=Config::default();
-  cfg.profiles=["one","two"].into_iter().map(|id|crate::config::Profile{id:id.into(),name:id.into(),mode:LaunchMode::Cmd,shell_command:"ping -n 55 127.0.0.1 > nul".into(),hide_console:true,auto_start:true,..Default::default()}).collect();
+  let exe=std::env::current_exe().unwrap().to_string_lossy().into_owned();
+  let ready_one=temp.path().join("one.ready");let ready_two=temp.path().join("two.ready");let ready_restart=temp.path().join("one-restarted.ready");
+  cfg.profiles=[("one",&ready_one),("two",&ready_two)].into_iter().map(|(id,ready)|crate::config::Profile{id:id.into(),name:id.into(),mode:LaunchMode::Cmd,shell_command:COMMAND.into(),env:BTreeMap::from([(WORKER_EXE.into(),exe.clone()),(WORKER_READY.into(),ready.to_string_lossy().into_owned())]),hide_console:true,auto_start:true,..Default::default()}).collect();
   cfg.save(&root.join("config.json")).unwrap();let c=Controller::launch(cfg.clone(),root,false).unwrap();
-  wait(&c,|s|pid(s,"one").is_some()&&pid(s,"two").is_some());
+  wait(&c,|s|pid(s,"one").is_some()&&pid(s,"two").is_some()&&ready_one.is_file()&&ready_two.is_file());
   let (one,two)={let s=c.snapshot.lock().unwrap();(pid(&s,"one").unwrap(),pid(&s,"two").unwrap())};
+  let two_worker=std::fs::read_to_string(&ready_two).unwrap();
+  // Cross a real supervisor tick before editing. A transient CMD launch is not a valid fixture.
+  std::thread::sleep(Duration::from_millis(1250));{let s=c.snapshot.lock().unwrap();assert_pid(&s,"one",one);assert_pid(&s,"two",two);}
   cfg.profiles[0].name="New label".into();c.tx.send(Action::Apply(cfg.clone(),0)).unwrap();
-  wait(&c,|s|s.config_revision==1);{let s=c.snapshot.lock().unwrap();assert_eq!(pid(&s,"one"),Some(one));assert_eq!(pid(&s,"two"),Some(two));assert_eq!(s.entries.iter().find(|e|e.id=="one").unwrap().name,"New label");}
-  cfg.profiles[0].shell_command="ping -n 60 127.0.0.1 > nul".into();
+  wait(&c,|s|s.config_revision==1);{let s=c.snapshot.lock().unwrap();assert_pid(&s,"one",one);assert_pid(&s,"two",two);assert_eq!(s.entries.iter().find(|e|e.id=="one").unwrap().name,"New label");}
+  cfg.profiles[0].shell_command=format!("{COMMAND} --test-threads=1");cfg.profiles[0].env.insert(WORKER_READY.into(),ready_restart.to_string_lossy().into_owned());
   c.tx.send(Action::ApplyReviewed(cfg.clone(),1,ApplyImpact::default(),"reject".into())).unwrap();
-  wait(&c,|s|s.apply_id=="reject");{let s=c.snapshot.lock().unwrap();assert!(!s.apply_error.is_empty());assert_eq!(s.config_revision,1);assert_eq!(pid(&s,"one"),Some(one));assert_eq!(pid(&s,"two"),Some(two));}
+  wait(&c,|s|s.apply_id=="reject");{let s=c.snapshot.lock().unwrap();assert!(!s.apply_error.is_empty());assert_eq!(s.config_revision,1);assert_pid(&s,"one",one);assert_pid(&s,"two",two);}assert!(!ready_restart.exists());
   let approved={let s=c.snapshot.lock().unwrap();preview_apply(s.saved_config.as_ref().unwrap(),&cfg,&s)};
   assert_eq!(approved.restart,BTreeSet::from(["one".to_owned()]));
   c.tx.send(Action::ApplyReviewed(cfg,1,approved,"accepted".into())).unwrap();
-  wait(&c,|s|s.config_revision==2&&pid(s,"one").is_some());{let s=c.snapshot.lock().unwrap();assert_ne!(pid(&s,"one"),Some(one));assert_eq!(pid(&s,"two"),Some(two));assert!(s.apply_error.is_empty());}
+  wait(&c,|s|s.config_revision==2&&pid(s,"one").is_some()&&ready_restart.is_file());
+  let restarted={let s=c.snapshot.lock().unwrap();let new=pid(&s,"one").unwrap();assert_ne!(new,one);assert_pid(&s,"two",two);assert!(s.apply_error.is_empty());new};
+  std::thread::sleep(Duration::from_millis(1250));{let s=c.snapshot.lock().unwrap();assert_pid(&s,"one",restarted);assert_pid(&s,"two",two);}
+  assert_eq!(std::fs::read_to_string(&ready_two).unwrap(),two_worker,"unrelated worker must not be relaunched");
   c.tx.send(Action::StopAll).unwrap();drop(c);
  }
 }
