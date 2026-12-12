@@ -32,7 +32,7 @@ function flush(){frame=0;if(!point||document.hidden||motion.matches||!fine.match
  const r=target.getBoundingClientRect(),p=pointInRect(x,y,r);active.light.style.transform="translate3d("+(p.x-130)+"px,"+(p.y-95)+"px,0)";active.clip.classList.add("lit");
 }
 document.addEventListener("pointermove",e=>{if(e.pointerType==="touch"||e.buttons||motion.matches||!fine.matches||document.hidden){stop();return}const target=e.target instanceof Element?e.target.closest(targets):null;if(!target){stop();return}point={target,x:e.clientX,y:e.clientY};if(!frame)frame=requestAnimationFrame(flush)},{passive:true});
-document.addEventListener("pointerout",e=>{if(!e.relatedTarget||!active?.target.contains(e.relatedTarget))stop()},{passive:true});
+document.addEventListener("pointerout",e=>{if(!e.relatedTarget||!(e.relatedTarget instanceof Element)||e.relatedTarget.closest(targets)!==(point?.target||active?.target))stop()},{passive:true});
 document.addEventListener("visibilitychange",()=>{if(document.hidden){stop();for(const e of [...retired])remove(e)}});window.addEventListener("blur",stop);motion.addEventListener("change",stop);fine.addEventListener("change",stop);
 function svg(tag,attrs){const n=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs||{}))n.setAttribute(k,String(v));return n}
 let defs,serial=0,modal=null,observer=null,timer=0,currentKey="";
@@ -48,10 +48,10 @@ function makeLens(g){const key=[g.w,g.h,g.r,g.bevel].join(":");let entry=cache.g
 }
 function clearLens(){if(modal){modal.classList.remove("td-refractive");modal.style.removeProperty("--td-lens")}currentKey=""}
 function closeDialog(dialog){if(dialog&&dialog!==modal)return;clearTimeout(timer);timer=0;observer?.disconnect();observer=null;clearLens();modal=null}
-function applyLens(){timer=0;if(!modal?.isConnected||!modal.open||transparency.matches||document.hidden)return;const r=parseFloat(getComputedStyle(modal).borderTopLeftRadius)||22;const g=lensGeometry(modal.clientWidth,modal.clientHeight,r);if(!g){clearLens();return}const key=[g.w,g.h,g.r,g.bevel].join(":");if(key===currentKey)return;try{const result=makeLens(g);if(result){modal.style.setProperty("--td-lens",'url("#'+result.entry.id+'")');modal.classList.add("td-refractive");currentKey=result.key}}catch{clearLens()}}
+function applyLens(){timer=0;if(!supported||!modal?.isConnected||!modal.open||transparency.matches||document.hidden)return;const r=parseFloat(getComputedStyle(modal).borderTopLeftRadius)||22;const g=lensGeometry(modal.clientWidth,modal.clientHeight,r);if(!g){clearLens();return}const key=[g.w,g.h,g.r,g.bevel].join(":");if(key===currentKey)return;try{const result=makeLens(g);if(result){modal.style.setProperty("--td-lens",'url("#'+result.entry.id+'")');modal.classList.add("td-refractive");currentKey=result.key}}catch{clearLens()}}
 function scheduleLens(delay){clearTimeout(timer);timer=setTimeout(applyLens,delay)}
 function openDialog(dialog){closeDialog();modal=dialog;if(!supported||transparency.matches)return;observer=new ResizeObserver(()=>{clearLens();scheduleLens(180)});observer.observe(dialog);scheduleLens(220)}
 transparency.addEventListener("change",()=>{if(modal?.open)openDialog(modal)});
-document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(timer);clearLens()}else if(modal?.open)scheduleLens(180)});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(timer);clearLens()}else if(supported&&!transparency.matches&&modal?.open)scheduleLens(180)});
 window.TunnelGlass={openDialog,closeDialog,stop,capabilities:()=>({pointer:fine.matches&&!motion.matches&&!document.hidden,refraction:supported&&!transparency.matches})};
 })();

@@ -16,6 +16,7 @@ impl Queue{
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,request_key TEXT UNIQUE NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,fingerprint TEXT NOT NULL,delay INTEGER NOT NULL,status TEXT NOT NULL,created INTEGER NOT NULL,due INTEGER NOT NULL,expires INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,updated INTEGER NOT NULL,detail TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL); INSERT OR IGNORE INTO settings VALUES('paused',0); CREATE INDEX IF NOT EXISTS job_due ON jobs(status,due);")?;
         Ok(Self{db})
     }
+    pub(crate) fn open_read_only(path:&Path)->Result<Self>{let db=Connection::open_with_flags(path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;db.busy_timeout(std::time::Duration::from_millis(100))?;Ok(Self{db})}
     pub fn paused(&self)->Result<bool>{Ok(self.db.query_row("SELECT value FROM settings WHERE key='paused'",[],|r|r.get::<_,i64>(0))?!=0)}
     pub fn set_paused(&self,paused:bool)->Result<()>{self.db.execute("UPDATE settings SET value=?1 WHERE key='paused'",[if paused{1_i64}else{0_i64}])?;Ok(())}
     pub fn schedule(&mut self,kind:&str,target:&str,fingerprint:&str,key:&str,delay:i64,max_per_day:u32,now:i64)->Result<Job>{
@@ -87,3 +88,5 @@ mod tests{
         for attempt in 1..=5 {let c=q.claim(t).unwrap().unwrap();assert_eq!(c.job.attempts,attempt);q.finish(&j.id,"retry","neo_unavailable",t).unwrap();let state=q.get(&j.id).unwrap().unwrap();if attempt<5{assert_eq!(state.status,"pending");t=state.due;}else{assert_eq!(state.status,"blocked");}}
     }
 }
+
+#[cfg(test)]#[test]fn read_only_queue_never_creates_or_writes(){let d=tempfile::tempdir().unwrap();let p=d.path().join("queue");assert!(Queue::open_read_only(&p).is_err());assert!(!p.exists());let q=Queue::open(&p).unwrap();q.set_paused(true).unwrap();let ro=Queue::open_read_only(&p).unwrap();assert!(ro.paused().unwrap());assert!(ro.set_paused(false).is_err());assert!(q.paused().unwrap());}

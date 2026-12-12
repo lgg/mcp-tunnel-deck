@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.7.1 — Runtime and asynchronous workflow reliability
+
+- Preserve newer drafts during autosave acknowledgement and avoid false external-change conflicts.
+- Fence locally reviewed Relay jobs to the saved configuration revision; discard stale provider and session results.
+- Cancel superseded endpoint inspections; validate LAN host bits using the selected interface prefix and deduplicate equivalent targets.
+- Bound disclosure state, avoid unsupported glass work and repeated visibility handlers, reduce idle queue database churn, and avoid rebuilding unaffected profile health controls on unrelated probes.
+- Add regression coverage for these source findings; physical desktop and live connector acceptance remain separate (#26).
+
 ## v0.7.0 — Black Liquid Glass and guided setup recovery
 
 - Adopt the approved deep-black glass direction, custom metallic SVG icons, cursor-driven highlights and fading, bounded optical displacement for dialogs, and native translucent auxiliary window effects where supported. No static glare wallpaper or continuous animation loop.
