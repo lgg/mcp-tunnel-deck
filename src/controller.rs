@@ -51,11 +51,12 @@ impl Controller{
     }
 }
 impl Drop for Controller{fn drop(&mut self){let _=self.tx.send(Action::Shutdown);if let Some(t)=self.thread.take(){let _=t.join();}}}
-async fn make_supervisors(config:&Config,portable:&Path,vault:&dyn SecretProvider)->(BTreeMap<String,Supervisor>,BTreeMap<String,crate::lan_forwarder::Forwarder>){
+async fn make_supervisors(config:&Config,portable:&Path,root:&Path,vault:&dyn SecretProvider)->(BTreeMap<String,Supervisor>,BTreeMap<String,crate::lan_forwarder::Forwarder>){
     let mut all=BTreeMap::new();let mut forwards=BTreeMap::new();
     for p in &config.profiles{
         let prepared=async{
-            if p.origin==discovery::Origin::Lan&&p.mode==LaunchMode::Direct{
+            if p.router.is_some(){crate::router::prepare(p,root,vault).await}
+            else if p.origin==discovery::Origin::Lan&&p.mode==LaunchMode::Direct{
                 let b=p.tunnel.as_ref().ok_or_else(||anyhow::anyhow!("LAN process management is not supported"))?;
                 let forward=crate::lan_forwarder::Forwarder::start(p,vault).await?;
                 let prepared=if b.provider.is_default(){tunnel::prepare_openai_route(p,&config.tunnel_client,portable,Some(forward.url()))?}
@@ -213,7 +214,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
     let mut startup_pending=defer_start;
     let mut resume_cancelled=false;
     let portable=root.parent().unwrap_or(&root).to_path_buf();
-    let vault=DpapiVault::new(root.join("secrets"));let (mut all,mut forwards)=make_supervisors(&config,&portable,&vault).await;
+    let vault=DpapiVault::new(root.join("secrets"));let (mut all,mut forwards)=make_supervisors(&config,&portable,&root,&vault).await;
     if !defer_start{let initial:Vec<_>=config.profiles.iter().filter(|p|p.auto_start).map(|p|p.id.clone()).collect();for id in initial{request_with_dependencies(&id,&mut all);}}
     let db_path=root.join("relay.sqlite3");let mut relay_snapshot_at:Option<Instant>=None;let mut relay_snapshot=(false,Vec::<Job>::new());
     let mut relay:Option<RelayRuntime>=None;let mut relay_desired=config.relay_enabled&&!defer_start;let mut relay_error=String::new();
@@ -291,7 +292,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                                 let keys=next.profiles.iter().filter_map(ProbeKey::of).collect();if checks.retain_keys(&keys){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}
                                 config_checks(&mut checks,&config,&next,&draft_checks);draft_checks.clear();draft_keys.clear();
                                 let mut delta=next.clone();delta.profiles.retain(|p|rebuild.contains(&p.id));
-                                let (new,mut extra)=make_supervisors(&delta,&portable,&vault).await;all.extend(new);forwards.append(&mut extra);
+                                let (new,mut extra)=make_supervisors(&delta,&portable,&root,&vault).await;all.extend(new);forwards.append(&mut extra);
                                 // Restore previous intent only. Do not start a previously stopped prerequisite on behalf of an edit.
                                 for id in next.start_order().unwrap_or_default(){if resume.contains(&id){if let Some(s)=all.get_mut(&id){s.request_start();}}}
                                 generation=generation.wrapping_add(1);health_pending=false;gate_pending=false;health_time=None;network_at=None;
@@ -450,7 +451,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                           if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}
                           let mut delta=next.clone();delta.profiles.retain(|p|p.mode==LaunchMode::Direct&&p.tunnel.as_ref().is_some_and(|t|t.provider.is_default()));
                           for p in &delta.profiles{if let Some(forward)=forwards.remove(&p.id){forward.close().await;}health.remove(&p.id);tunnel_health.remove(&p.id);}
-                          let (new,mut extra)=make_supervisors(&delta,&portable,&vault).await;all.extend(new);forwards.append(&mut extra);
+                          let (new,mut extra)=make_supervisors(&delta,&portable,&root,&vault).await;all.extend(new);forwards.append(&mut extra);
                           config=next;generation=generation.wrapping_add(1);config_revision=config_revision.wrapping_add(1);health_pending=false;gate_pending=false;health_time=None;update.version=tag;update.client_message="Managed client installed; previous versions retained".into();
                          },Err(e)=>update.client_message=e.to_string()}}
                         },

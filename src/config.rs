@@ -14,6 +14,7 @@ pub struct Profile {
     pub lan_authorized: bool,
     pub id: String,
     pub tunnel: Option<crate::tunnel::Binding>,
+    #[serde(skip_serializing_if="Option::is_none")] pub router: Option<crate::router::Plan>,
     pub name: String,
     pub endpoint: String,
     pub probe_auth_secret: String,
@@ -74,6 +75,7 @@ impl Profile {
         for k in self.env.keys().chain(self.secret_env.keys()) {
             if k.is_empty() || k.contains('=') || k.contains('\0') { bail!("Invalid environment key"); }
         }
+        if let Some(router)=&self.router{router.validate_profile(self)?;}
         if self.depends_on.iter().any(|id| id == &self.id) { bail!("Self dependency"); }
         Ok(())
     }
@@ -135,6 +137,7 @@ impl Config {
             if let Some(f)=&t.profile_file{let key=format!("{}:{}",f.to_string_lossy().to_ascii_lowercase(),if t.provider==crate::tunnel_provider::Kind::Ngrok{t.provider_name.as_str()}else{""});if !profile_files.insert(key){bail!("Duplicate imported tunnel profile");}}
         } }
         if route_ports.iter().any(|port|health_ports.contains(port)){bail!("LAN relay port conflicts with a tunnel health port");}
+        for p in &self.profiles{if let Some(router)=&p.router{router.validate_links(self,&p.id)?;}}
         self.start_order()?;
         Ok(())
     }
