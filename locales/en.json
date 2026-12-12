@@ -757,5 +757,10 @@
   "catalog_hint_github": "Choose least-privilege GitHub authentication. No credentials in launch command.",
   "catalog_install_github": "Download the official native binary or use Docker; configure authentication locally.",
   "catalog_hint_filesystem": "Do not grant access to entire disk or secret folders. Configure allowed directories explicitly.",
-  "catalog_install_filesystem": "Install Node.js; explicitly select allowed directories."
+  "catalog_install_filesystem": "Install Node.js; explicitly select allowed directories.",
+  "doctor_guidance_ui": "Check the selected client, credentials, local MCP endpoint and IP guard in Profiles and Tunnel Clients, then retry.",
+  "doctor_pending_ui": "Doctor has not returned yet. See the diagnostic card.",
+  "doctor_success_ui": "Diagnostic completed",
+  "doctor_failure_ui": "Diagnostic failed",
+  "mini_pass_hint_ui": "Click-through · restore from tray menu"
 }

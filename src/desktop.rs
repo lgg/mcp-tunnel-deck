@@ -50,7 +50,7 @@ fn view(s:&Snapshot,c:&Config,full:bool)->Value{
  out["discovery"]=json!({"scanning":s.scanning,"done":s.scan_done,"total":s.scan_total,"cancelled":s.scan_cancelled,"found":s.found.iter().map(|f|json!({"endpoint":f.endpoint,"pid":f.pid,"process":f.process,"status":f.status.key(),"info":f.info.as_ref().map(info)})).collect::<Vec<_>>(),"inspector":s.inspector.as_ref().map(info),"endpoint":s.inspector_endpoint,"status":s.inspector_status.map(|p|p.key())});
  out["docker"]=json!({"status":s.docker_status,"busy":s.docker_probe_busy,"error":s.docker_probe_error,"profiles":s.docker_inventory.as_ref().map(|d|d.profiles.iter().map(|p|json!({"id":p.id,"servers":p.servers.iter().map(|v|json!({"name":v.name,"kind":v.kind})).collect::<Vec<_>>()})).collect::<Vec<_>>()),"probe":s.docker_probe.as_ref().map(|p|json!({"profile":p.profile,"server":p.server,"tools":p.tools}))});
  out["runner"]=json!({"active":s.runner_active,"paused":s.runner_pause_requested,"message":s.runner_message,"handoffBusy":s.handoff_busy,"handoffResult":s.handoff_result,"handoffError":s.handoff_error,"handoffOwner":s.handoff_owner});
- out["events"]=json!(s.events);out["doctorBusy"]=json!(s.doctor_busy);out
+ out["events"]=json!(s.events);out["doctorBusy"]=json!(s.doctor_busy);out["doctor"]=json!({"profile":s.doctor_profile,"result":s.doctor_result,"ok":s.doctor_ok,"revision":s.doctor_revision});out
 }
 fn open_https(input:&str)->Result<Value>{
  let url=reqwest::Url::parse(input)?;
@@ -359,7 +359,7 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
   install_events(&main,&setup);
   let mini=window(app,MINI,&cache,false,300.,126.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
   let panel=window(app,PANEL,&cache,false,340.,390.)?;install_events(&panel,&setup);
-  let icon=tauri::image::Image::new_owned(icon_rgba(),32,32);
+  let icon=app.default_window_icon().cloned().unwrap_or_else(||tauri::image::Image::new_owned(icon_rgba(),32,32));
   let locale=if setup.initial.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{setup.initial.locale.clone()};
   let catalog=Catalog::load_portable(&locale,&setup.portable,&setup.root).or_else(|_|Catalog::builtin("en"))?;
   let open=MenuItem::with_id(app,"td-open",catalog.get("open_window"),true,None::<&str>)?;
