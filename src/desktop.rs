@@ -90,7 +90,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"restart"=>d.send(Action::Restart(id()?)),
  "save_config"=>{d.editable(&s)?;let expected=field::<u64>(&p,"revision")?;if expected!=s.config_revision{bail!("Configuration changed; reload before saving");}let next:Config=field(&p,"config")?;next.validate()?;let mut pending=d.save_inflight.lock().map_err(|_|anyhow!("Save lock unavailable"))?;if pending.as_ref().is_some_and(|(r,t)|*r==expected&&t.elapsed()<Duration::from_secs(8)){bail!("A configuration save is pending");}let canonical=serde_json::to_value(&next)?;d.send(Action::Apply(next,expected))?;*pending=Some((expected,Instant::now()));Ok(json!({"accepted":true,"config":canonical}))},
  "default_profile"=>val(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Default::default()}),
- "new_tunnel"=>{let cfg:Config=field(&p,"config")?;let local:Option<String>=field(&p,"local")?;val(tunnel::new_binding(&cfg,local.as_deref())?)},
+ "new_tunnel"=>{let cfg:Config=field(&p,"config")?;let local:Option<String>=field(&p,"local")?;let mut profile=tunnel::new_binding(&cfg,local.as_deref())?;let binding=profile.tunnel.as_mut().context("Missing new binding")?;let mut used=std::collections::BTreeSet::new();for v in &cfg.profiles{if let Some(t)=&v.tunnel{used.insert(t.health_port);if let Some(port)=t.lan_forward_port{used.insert(port);}}if v.origin==discovery::Origin::Local{if let Ok(u)=v.endpoint_url(){if let Some(port)=u.port_or_known_default(){used.insert(port);}}}}used.insert(cfg.relay.port);binding.health_port=(binding.health_port..=65535).filter(|p|!used.contains(p)).find(|p|std::net::TcpListener::bind(("127.0.0.1",*p)).is_ok()).context("No free local health port")?;val(profile)},
  "import_openai"=>{let cfg:Config=field(&p,"config")?;let mut next=cfg;let mut count=0;for entry in tunnel::default_inventory()?{if tunnel::add_observed(&mut next,&entry)?{count+=1;}}Ok(json!({"config":next,"count":count}))},
  "draft_keys"=>{let profiles:Vec<Profile>=field(&p,"profiles")?;if profiles.len()>100{bail!("Too many profiles");}d.send(Action::DraftKeys(profiles.iter().filter_map(|p|mcp_health::Key::of(p).map(|k|(p.id.clone(),k))).collect()))},
  "test_mcp"=>{let profile:Profile=field(&p,"profile")?;let manual:bool=field(&p,"manual")?;profile.endpoint_url()?;d.send(Action::TestMcp(profile,manual))},
@@ -104,6 +104,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "relay_start"=>d.send(Action::RelayStart),"relay_stop"=>d.send(Action::RelayStop),"relay_pause"=>d.send(Action::RelayPause(field(&p,"paused")?)),"relay_cancel"=>d.send(Action::RelayCancel(id()?)),"relay_resolve"=>d.send(Action::RelayResolve(id()?)),
  "recommendations"=>val(recommended::load_extensions(&d.root.join("catalog"))?),
  "runtime_candidates"=>val(mcp_tunnel_deck::adapter::runtime_candidates()),
+ "import_candidates"=>val(tunnel::default_inventory()?.iter().filter_map(|v|v.observed().ok()).map(|p|json!({"name":p.name,"endpoint":p.endpoint,"path":p.tunnel.as_ref().and_then(|b|b.profile_file.as_ref())})).collect::<Vec<_>>()),
  "adapter_catalog"=>val(mcp_tunnel_deck::adapter::portable_adapters(&d.portable,&d.root)?.iter().map(|a|json!({"id":a.id,"name":a.name,"endpoint":a.endpoint,"prerequisites":a.prerequisites,"hint":a.setup_hint})).collect::<Vec<_>>()),
  "browser_profile"=>{d.editable(&s)?;if !field::<bool>(&p,"confirmed")?{bail!("Confirm executable ownership");}val(mcp_tunnel_deck::adapter::browser_profile(field(&p,"profile")?,&field::<PathBuf>(&p,"path")?,field(&p,"restart")?,field(&p,"autoStart")?)?)},
  "adapters"=>{let mut rows=Vec::new();for a in mcp_tunnel_deck::adapter::portable_adapters(&d.portable,&d.root)?{rows.push(a.profile()?);}val(rows)},
@@ -142,6 +143,9 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
 async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,payload:Value)->Result<Value,String>{
  let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
  let d=state.inner().clone();
+ if op=="verify_client_path"&&label==MAIN{
+  let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm client executable");}let path:PathBuf=field(&payload,"path")?;let settings=tunnel::ClientSettings{mode:tunnel::ClientMode::External,external_exe:path,managed_version:String::new()};let binary=settings.binary(&d.portable)?;if !binary.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("tunnel-client.exe")){bail!("Select tunnel-client.exe");}val(tunnel::version(&binary).await?)}.await;return result.map_err(|e|e.to_string());
+ }
  if op=="mobile_profile"&&label==MAIN{
   let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm npm package execution");}let profile=mcp_tunnel_deck::adapter::mobile_profile(field(&payload,"profile")?,&field::<PathBuf>(&payload,"node")?,field(&payload,"port")?,field(&payload,"restart")?,field(&payload,"autoStart")?).await?;val(profile)}.await;
   return result.map_err(|e|e.to_string());
