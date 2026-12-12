@@ -21,7 +21,7 @@ struct RelayState{
 pub struct Forwarder{url:String,activation:Arc<Mutex<Option<(CancellationToken,Authorization)>>>,task:Option<JoinHandle<()>>}
 impl Forwarder{
     pub async fn start(p:&Profile,vault:&dyn SecretProvider)->Result<Self>{
-        if p.origin!=Origin::Lan{bail!("LAN relay requires explicit LAN origin");}
+        if p.origin==Origin::Local{bail!("Remote relay requires explicit non-local origin");}
         let target=p.endpoint_url()?;
         if target.path().trim_end_matches('/').ends_with("/sse"){bail!("LAN tunnel forwarding supports Streamable HTTP; legacy SSE may be inspected but requires a separate compatible secure route");}
         let binding=p.tunnel.as_ref().context("LAN tunnel binding missing")?;
@@ -30,7 +30,7 @@ impl Forwarder{
             let secret=vault.get(&binding.lan_forward_secret).context("Generate and save LAN relay capability first")?;
             (port,std::str::from_utf8(&secret).context("Invalid LAN relay capability")?.to_owned())
         };
-        Self::start_target(target,port,&token,binding.lan_forward_auth).await
+        if p.origin==Origin::Remote{let route=route_path(&token)?;let http=crate::discovery::router_client(&target,p.origin).await?;Self::start_guarded(target,http,port,route,binding.lan_forward_auth,None,None).await}else{Self::start_target(target,port,&token,binding.lan_forward_auth).await}
     }
     async fn start_target(target:reqwest::Url,port:u16,token:&str,forward_auth:bool)->Result<Self>{
         let route=route_path(token)?;let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(300)).build()?;

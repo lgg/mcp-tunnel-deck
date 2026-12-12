@@ -831,7 +831,7 @@
   "router_not_configured_ui": "Router is not configured",
   "router_independent_ui": "Stopping the router leaves independently managed source processes untouched.",
   "origin_remote_ui": "Remote HTTPS",
-  "remote_origin_hint_ui": "Use a public HTTPS MCP URL. DNS is restricted to public addresses; redirects are blocked. Remote processes are not managed locally.",
+  "remote_origin_hint_ui": "Public HTTPS MCP URL with DNS and TLS validation. Remote processes are observe-only; configure a router or guarded separate tunnel independently.",
   "remote_origin_ack_ui": "Authorize this exact remote MCP endpoint",
   "browse_path_ui": "Browse…",
   "source_add_ui": "Add MCP source",
@@ -887,5 +887,13 @@
   "recipe_prepare_hint_ui": "Leave the executable empty to detect a runtime or download the pinned Screenshot ZIP. Choose a working folder; npm/uv caches are kept there.",
   "recipe_prepare_ui": "Prepare recipe",
   "recipe_prepare_confirm_ui": "Prepare this pinned upstream recipe. Runtime version checks may execute the selected program; Screenshot may download a verified ZIP. Review the upstream license and permissions first.",
-  "recipe_detect_ui": "Detect installed runtime / official download"
+  "recipe_detect_ui": "Detect installed runtime / official download",
+  "route_choice_ui": "Connection route",
+  "route_mode_none": "No configured route",
+  "route_mode_direct": "Separate tunnel configured",
+  "route_mode_router": "Shared Router configured",
+  "route_mode_both": "Router + direct tunnel configured",
+  "route_direct_ui": "Separate tunnel",
+  "route_both_confirm_ui": "Keep the existing route and explicitly add a second route for this MCP? No existing tunnel is removed.",
+  "route_migration_hint_ui": "The configured route is not proof of cloud availability. Verify the new route and confirm it in your web client before optionally stopping the old tunnel. Existing routes are never automatically removed."
 }

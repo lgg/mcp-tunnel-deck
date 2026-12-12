@@ -56,7 +56,7 @@ async fn make_supervisors(config:&Config,portable:&Path,root:&Path,vault:&dyn Se
     for p in &config.profiles{
         let prepared=async{
             if p.router.is_some(){crate::router::prepare(p,root,vault).await}
-            else if p.origin==discovery::Origin::Lan&&p.mode==LaunchMode::Direct{
+            else if p.origin!=discovery::Origin::Local&&p.mode==LaunchMode::Direct{
                 let b=p.tunnel.as_ref().ok_or_else(||anyhow::anyhow!("LAN process management is not supported"))?;
                 let forward=crate::lan_forwarder::Forwarder::start(p,vault).await?;
                 let prepared=if b.provider.is_default(){tunnel::prepare_openai_route(p,&config.tunnel_client,portable,Some(forward.url()))?}
@@ -182,7 +182,7 @@ async fn health_batch(config:Config,needed:BTreeSet<String>)->(BTreeMap<String,R
     let mut tasks=tokio::task::JoinSet::new();
     for p in config.profiles{if p.endpoint.is_empty(){continue;}let needed=needed.contains(&p.id);if !needed&&p.tunnel.is_none(){continue;}let limit=limit.clone();tasks.spawn(async move{
         let _permit=limit.acquire_owned().await.ok()?;
-        let tcp=if needed{Some(Reading::now(tcp_origin(&p).await))}else{None};
+        let tcp=if needed&&p.origin!=discovery::Origin::Remote{Some(Reading::now(tcp_origin(&p).await))}else{None};
         let ready=match p.tunnel{Some(t)=>Some(Reading::now(tunnel::health(&t).await.unwrap_or(false))),None=>None};
         Some((p.id,tcp,ready))
     });}
@@ -362,7 +362,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         else if let Some(s)=all.get(&id){
                             doctor_profile=id.clone();doctor_result.clear();doctor_ok=None;
                             if s.profile.tunnel.is_none()||s.profile.mode==LaunchMode::Observe{doctor_result="Doctor requires managed tunnel launch profile".into();doctor_ok=Some(false);doctor_revision=doctor_revision.wrapping_add(1);message=doctor_result.clone();continue;}
-                            if s.profile.origin==discovery::Origin::Lan&&s.profile.tunnel.as_ref().is_some_and(|t|t.provider.is_default())&&s.pid().is_none(){message="Start the LAN tunnel before OpenAI doctor; Test MCP checks the LAN origin independently".into();doctor_result=message.clone();doctor_ok=Some(false);doctor_revision=doctor_revision.wrapping_add(1);continue;}
+                            if s.profile.origin!=discovery::Origin::Local&&s.profile.tunnel.as_ref().is_some_and(|t|t.provider.is_default())&&s.pid().is_none(){message="Start the LAN tunnel before OpenAI doctor; Test MCP checks the LAN origin independently".into();doctor_result=message.clone();doctor_ok=Some(false);doctor_revision=doctor_revision.wrapping_add(1);continue;}
                             let p=s.profile.clone();let tx=results_tx.clone();let root=root.clone();let policy=config.ip.clone();doctor_epoch=doctor_epoch.wrapping_add(1);let epoch=doctor_epoch;
                             message="Running provider diagnostics…".into();
                             doctor_task=Some(tokio::spawn(async move{
@@ -486,7 +486,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                        for id in remote_routers{for key in dependent_stop_order(&id,&config){if let Some(f)=forwards.get(&key){f.set_enabled(false);}}stop_dependents(&id,&config,&mut all).await;if let Some(s)=all.get_mut(&id){s.detail="Router source network changed; review and explicitly start again".into();}}
                        // A changed source route revokes LAN exposure; a new explicit Start is required.
                        for f in forwards.values(){f.set_enabled(false);}
-                       for p in &config.profiles{if p.origin==discovery::Origin::Lan{if checks.invalidate_origin(p){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}if let Some(s)=all.get_mut(&p.id){if s.profile.tunnel.is_some()&&(s.desired||s.pid().is_some()){s.stop().await;s.detail="LAN network changed; review the trusted network and start again".into();}}}}
+                       for p in &config.profiles{if p.origin!=discovery::Origin::Local{if checks.invalidate_origin(p){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}if let Some(s)=all.get_mut(&p.id){if s.profile.tunnel.is_some()&&(s.desired||s.pid().is_some()){s.stop().await;s.detail="LAN network changed; review the trusted network and start again".into();}}}}
                        if config.mcp_checks.on_network{enqueue_profiles(&mut checks,&config,None,false);}if web.as_mut().is_some_and(|s|s.mark(None,StaleReason::NetworkChanged)){persist_web(&web,&web_path,&mut web_error);}}
                     network_hint=Some(hint);
                 }

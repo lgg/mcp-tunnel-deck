@@ -105,7 +105,7 @@ impl TunnelProvider for Ngrok{
  }
  fn prepare(&self,p:&Profile,_:&ClientSettings,_:&Path)->Result<Profile>{
   let mut p=base(p)?;if p.mode==LaunchMode::Observe{return Ok(p);}
-  let b=p.tunnel.clone().context("Missing ngrok binding")?;self.validate(&b,&p.mode)?;if p.origin==crate::discovery::Origin::Lan{ngrok_config_route(&b,b.lan_forward_port)?;}else{ngrok_config(&b)?;}
+  let b=p.tunnel.clone().context("Missing ngrok binding")?;self.validate(&b,&p.mode)?;if p.origin!=crate::discovery::Origin::Local{ngrok_config_route(&b,b.lan_forward_port)?;}else{ngrok_config(&b)?;}
   p.args=vec!["start".into(),b.provider_name.clone(),"--config".into(),b.profile_file.as_ref().context("Missing config")?.to_string_lossy().into_owned()];
   if !b.provider_secret.is_empty(){set_secret(&mut p,"NGROK_AUTHTOKEN",&b.provider_secret);}Ok(p)
  }
