@@ -45,7 +45,7 @@ fn run()->anyhow::Result<()> {
         return rt.block_on(mcp_tunnel_deck::codex_adapter::run(Path::new(&args[1]),mode));
     }
     if args.first().and_then(|s|s.to_str())==Some("--router"){
-        anyhow::ensure!(args.len()==2,"Use --router <absolute saved plan>");let exe=std::env::current_exe()?;let portable=exe.parent().context("Missing portable directory")?;let layout=platform::storage_for(portable)?;let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;return rt.block_on(mcp_tunnel_deck::router::run(Path::new(&args[1]),layout.data()));
+        anyhow::ensure!(args.len()==2,"Use --router <absolute saved plan>");let exe=std::env::current_exe()?;let portable=exe.parent().context("Missing portable directory")?;let layout=platform::storage_for(portable)?;let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;return rt.block_on(mcp_tunnel_deck::router::run(Path::new(&args[1]),&layout.data()));
     }
     if args.first().and_then(|s|s.to_str())==Some("--bridge"){
         anyhow::ensure!(args.len()==2,"Use --bridge <absolute settings JSON path>");
