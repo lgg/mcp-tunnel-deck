@@ -222,15 +222,21 @@ fn candidates(explicit:Vec<String>,listeners:Vec<Listener>)->Vec<Candidate>{
     }
     order.into_iter().filter_map(|url|map.remove(&url).map(|meta|(url,meta))).collect()
 }
-pub async fn scan(explicit:Vec<String>)->Result<Vec<Found>>{
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,serde::Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum ScanScope{#[default]All,Ipv4,Ipv6}
+impl ScanScope{fn accepts(self,endpoint:&str)->bool{validate_endpoint(endpoint).ok().is_some_and(|u|match self{Self::All=>true,Self::Ipv4=>u.host_str().is_some_and(|h|h.parse::<std::net::Ipv4Addr>().is_ok()),Self::Ipv6=>u.host_str().is_some_and(|h|h.trim_matches(['[',']']).parse::<std::net::Ipv6Addr>().is_ok())})}}
+pub async fn scan(explicit:Vec<String>)->Result<Vec<Found>>{scan_progress(explicit,ScanScope::All,|_,_,_|{}).await}
+pub async fn scan_progress(explicit:Vec<String>,scope:ScanScope,mut report:impl FnMut(usize,usize,Option<Found>)+Send)->Result<Vec<Found>>{
     // A denied or unavailable Windows listener inventory must not hide known endpoints.
-    let candidates=candidates(explicit,listeners().await.unwrap_or_default());
+    let candidates:Vec<_>=candidates(explicit,listeners().await.unwrap_or_default()).into_iter().filter(|(u,_)|scope.accepts(u)).collect();
+    let total=candidates.len();report(0,total,None);
     let limit=std::sync::Arc::new(tokio::sync::Semaphore::new(8));
     let mut tasks=tokio::task::JoinSet::new();
     for(endpoint,(pid,process))in candidates{
         let limit=limit.clone();tasks.spawn(async move{let _permit=limit.acquire_owned().await.ok()?;let (status,info)=LocalProbe.verify(&endpoint,false,None).await;Some(Found{endpoint,pid,process,info,status})});
     }
-    let mut found=Vec::new();while let Some(result)=tasks.join_next().await{if let Ok(Some(item))=result{found.push(item);}}
+    let mut found=Vec::new();let mut done=0;while let Some(result)=tasks.join_next().await{done+=1;match result{Ok(Some(item))=>{report(done,total,Some(item.clone()));found.push(item);},_=>report(done,total,None)}}
     found.sort_by(|a,b|a.endpoint.cmp(&b.endpoint));Ok(found)
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn rejects_external_and_credentials(){for url in ["https://example.com/mcp","http://127.0.0.1.evil.example/mcp","http://user:pass@127.0.0.1/mcp","http://127.0.0.1/mcp?token=secret"]{assert!(validate_endpoint(url).is_err());}assert!(validate_endpoint("http://[::1]:9030/mcp").is_ok());}}
@@ -317,3 +323,5 @@ mod lan_origin_tests {
   }
  }
 }
+
+#[cfg(test)]#[test]fn discovery_scope_limits_address_family(){assert!(ScanScope::Ipv4.accepts("http://127.0.0.1:9010/mcp"));assert!(!ScanScope::Ipv4.accepts("http://[::1]:9010/mcp"));assert!(ScanScope::Ipv6.accepts("http://[::1]:9010/mcp"));assert!(!ScanScope::All.accepts("http://192.168.1.1:9010/mcp"));}

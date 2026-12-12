@@ -101,3 +101,5 @@ details[open]>summary{border-bottom:1px solid var(--line);margin-bottom:10px}
 
 /* Limit actual tray content, not the native surface, to a predictable height. */
 .tray .rows{max-height:100px}.tray>.row{flex:none}.tray .metrics .metric{padding:4px 2px}.tray>.row button{min-height:30px}
+
+.scan-progress{width:100%;height:7px;accent-color:var(--accent);border:0}.loading-ring{display:inline-block;width:15px;height:15px;flex:none;border:2px solid var(--line);border-top-color:var(--text);border-radius:50%;animation:spin .8s linear infinite}.inline-progress{display:flex;align-items:center;gap:8px}.discovery-identity{min-width:0}.discovery-identity h3{font-size:15px}.inspector-content{border-top:1px solid var(--line);padding-top:12px}.scan-progress::-webkit-progress-bar{background:var(--field);border-radius:9px}.scan-progress::-webkit-progress-value{background:var(--accent);border-radius:9px}

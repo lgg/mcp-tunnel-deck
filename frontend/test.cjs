@@ -71,3 +71,5 @@ assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:true,healthy:
 
 assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:false,state:"failed",healthy:false}])',env),"waiting");
 assert.equal(vm.runInContext('widgetHealth([{mode:"observe",state:"external",healthy:false}])',env),"waiting");
+
+assert.equal(vm.runInContext('discoveryName({endpoint:"http://127.0.0.1:9010/mcp",process:"browser",info:{name:"BrowserOS Neo"}})',env),"BrowserOS Neo");
