@@ -317,7 +317,7 @@ pub fn install_native_zip(selected:&Path,archive:&Path,sha256:&str,exe:&str,data
  let scratch=tempfile::tempdir_in(&root)?;let copy=scratch.path().join("reviewed.zip");
  let size=fs::metadata(archive)?.len();anyhow::ensure!(size>0&&size<=500*1024*1024,"Native ZIP exceeds size limit");
  let mut src=fs::File::open(archive)?;let mut dst=fs::OpenOptions::new().create_new(true).write(true).open(&copy)?;
- let copied=std::io::copy(&mut src.by_ref().take(size+1),&mut dst)?;anyhow::ensure!(copied==size,"Archive size changed");dst.sync_all()?;drop(dst);
+ let copied=std::io::copy(&mut std::io::Read::by_ref(&mut src).take(size+1),&mut dst)?;anyhow::ensure!(copied==size,"Archive size changed");dst.sync_all()?;drop(dst);
  anyhow::ensure!(digest_file(&copy)?.eq_ignore_ascii_case(sha256),"Native ZIP digest mismatch");
  let extracted=scratch.path().join("verified");extract_verified(&copy,&extracted)?;
  let binary=crate::tunnel::find_binary(&extracted,exe)?;let relative=binary.strip_prefix(&extracted)?.to_path_buf();

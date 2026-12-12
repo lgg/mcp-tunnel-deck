@@ -923,5 +923,9 @@
   "native_zip_exe_ui": "Exact EXE filename",
   "native_zip_hint_ui": "Select a trusted local archive and enter the publisher's expected SHA-256. Installation does not run code. Review and test the resulting executable separately.",
   "native_zip_install_ui": "Verify and extract",
-  "native_zip_confirm_ui": "Extract this exact archive into a managed version directory without running it?"
+  "native_zip_confirm_ui": "Extract this exact archive into a managed version directory without running it?",
+  "package_setup_ui": "Pinned npm / uv package",
+  "package_exact_ui": "Exact package version",
+  "package_hint_ui": "Select a trusted package with an exact version. Prepare checks the local runtime and fills an editable command; the package starts only after separate MCP preview confirmation. Shared caches and external runtimes are never removed automatically.",
+  "package_confirm_ui": "Check the selected runtime and prepare this exact package command?"
 }

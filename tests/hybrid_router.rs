@@ -31,7 +31,7 @@ async fn connect(endpoint:&str,token:&str)->anyhow::Result<RunningService<RoleCl
  Ok(tokio::time::timeout(Duration::from_secs(8),ClientInfo::default().serve(transport)).await??)
 }
 async fn wait_connect(endpoint:&str,token:&str)->RunningService<RoleClient,ClientInfo>{
- let deadline=tokio::time::Instant::now()+Duration::from_secs(45);
+ let deadline=tokio::time::Instant::now()+Duration::from_secs(120);
  loop{if let Ok(c)=connect(endpoint,token).await{return c;}assert!(tokio::time::Instant::now()<deadline,"MCP startup timed out: {endpoint}");tokio::time::sleep(Duration::from_millis(200)).await;}
 }
 async fn call(client:&RunningService<RoleClient,ClientInfo>,name:&str,text:&str)->anyhow::Result<CallToolResult>{

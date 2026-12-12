@@ -171,7 +171,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  #[cfg(windows)]
  if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
  if op=="pick_archive"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_archive(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
- if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status"|"docker_profiles_now"|"source_recipe"|"source_load")&&label==MAIN{
+ if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status"|"docker_profiles_now"|"source_recipe"|"source_package"|"source_load")&&label==MAIN{
   let result:Result<Value>=async{
    use mcp_tunnel_deck::source_setup::{self,Draft};
    use std::collections::BTreeSet;
@@ -186,6 +186,14 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm exact source or Docker operation");
    let cfg=d.config(&s);let vault=DpapiVault::new(d.root.join("secrets"));
    if op=="source_load"{let id:String=field(&payload,"id")?;let profile=cfg.profiles.iter().find(|p|p.id==id).context("Source profile no longer exists")?;return val(Draft::from_profile(profile,&d.root)?);}
+   if op=="source_package"{
+    let runtime:source_setup::PackageRuntime=field(&payload,"runtime_kind")?;
+    let directory:PathBuf=field(&payload,"directory")?;
+    let selected=payload.get("runtime").and_then(Value::as_str).filter(|v|!v.is_empty()).map(PathBuf::from);
+    let spec:String=field(&payload,"package")?;let draft=runtime.prepare(selected.as_deref(),&directory,field(&payload,"id")?,field(&payload,"port")?,&spec).await?;
+    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during package preparation");
+    draft.validate_links(&cfg)?;return val(draft);
+   }
    if op=="source_recipe"{
     let recipe:source_setup::Recipe=field(&payload,"recipe")?;
     let directory:PathBuf=field(&payload,"directory")?;

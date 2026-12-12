@@ -237,3 +237,45 @@ impl Recipe{
 }
 
 #[cfg(test)]#[test]fn docker_socket_is_not_an_ordinary_catalog_grant(){assert!(blocked_docker_server("docker"));let raw=br#"[{"id":"a","servers":[{"type":"image","snapshot":{"server":{"name":"other","run":{"volumes":["/var/run/docker.sock:/var/run/docker.sock"]}}}}]}]"#;assert!(profile_digest(raw,"a").is_err());}
+
+#[derive(Clone,Copy,Debug,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum PackageRuntime{Npm,Uv}
+fn exact_package(runtime:PackageRuntime,spec:&str)->Result<()>{
+ anyhow::ensure!(spec.len()<=256&&spec.is_ascii()&&!spec.starts_with('-'),"Enter an exact package and version");
+ let safe_name=|s:&str|!s.is_empty()&&s.as_bytes()[0].is_ascii_alphanumeric()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'));
+ match runtime{
+  PackageRuntime::Npm=>{let(name,version)=spec.rsplit_once('@').context("Use package@version or @scope/package@version")?;let valid=if let Some(scoped)=name.strip_prefix('@'){scoped.split_once('/').is_some_and(|(scope,name)|safe_name(scope)&&safe_name(name))}else{safe_name(name)};anyhow::ensure!(valid&&semver::Version::parse(version).is_ok(),"Use an exact npm version, not a URL, tag or range");}
+  PackageRuntime::Uv=>{let(name,version)=spec.split_once("==").context("Use package==version")?;anyhow::ensure!(safe_name(name)&&!version.is_empty()&&version.as_bytes()[0].is_ascii_digit()&&version.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'|b'+')),"Use an exact Python package version, not a URL or range");}
+ }Ok(())
+}
+impl PackageRuntime{
+ pub async fn prepare(self,selected:Option<&Path>,directory:&Path,id:String,port:u16,spec:&str)->Result<Draft>{
+  exact_package(self,spec)?;
+  anyhow::ensure!(directory.is_absolute()&&crate::sessions::plain_directory(directory),"Choose an existing working directory");
+  let candidates=crate::adapter::runtime_candidates();let mut env=BTreeMap::new();
+  let (executable,args)=match self{
+   Self::Npm=>{
+    let exe=selected.map(Path::to_owned).or(candidates.node).context("Install Node.js and select node.exe")?;
+    anyhow::ensure!(exe.is_absolute()&&crate::sessions::plain_file(&exe)&&exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("node.exe")),"Select node.exe");
+    let npx=exe.parent().context("Missing Node.js directory")?.join("node_modules/npm/bin/npx-cli.js");anyhow::ensure!(crate::sessions::plain_file(&npx),"npm/NPX missing beside Node.js");
+    let mut cmd=tokio::process::Command::new(&exe);cmd.arg(&npx).arg("--version");let out=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;anyhow::ensure!(out.status.success()&&semver::Version::parse(String::from_utf8_lossy(&out.stdout).trim()).is_ok(),"NPX version check failed");
+    env.insert("npm_config_cache".into(),directory.join(".tunneldeck-npm-cache").to_string_lossy().into_owned());
+    (exe,vec![npx.to_string_lossy().into_owned(),"-y".into(),spec.into()])
+   }
+   Self::Uv=>{
+    let exe=selected.map(Path::to_owned).or(candidates.uvx).context("Install uv/uvx and select uvx.exe")?;
+    anyhow::ensure!(exe.is_absolute()&&crate::sessions::plain_file(&exe)&&exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("uvx.exe")),"Select uvx.exe");
+    let mut cmd=tokio::process::Command::new(&exe);cmd.arg("--version");let out=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;anyhow::ensure!(out.status.success()&&{let v=String::from_utf8_lossy(&out.stdout);v.starts_with("uv ")||v.starts_with("uvx ")},"Unable to verify uvx");
+    env.insert("UV_CACHE_DIR".into(),directory.join(".tunneldeck-uv-cache").to_string_lossy().into_owned());
+    (exe,vec![spec.into()])
+   }
+  };
+  let draft=Draft{id,name:spec.into(),port,source:SourceKind::Native{executable,cwd:directory.to_owned(),args,env,secret_env:BTreeMap::new()},auto_start:false};draft.validate()?;Ok(draft)
+ }
+}
+#[cfg(test)]#[test]fn generic_package_rejects_urls_tags_ranges_and_option_injection(){
+ for spec in ["@scope/server@1.2.3","server@2.0.0-beta.1"]{assert!(exact_package(PackageRuntime::Npm,spec).is_ok());}
+ for spec in ["server@latest","server@^1.0.0","--package=foo@1.0.0","https://example.com/a@1.0.0","server@1.0.0 && whoami"]{assert!(exact_package(PackageRuntime::Npm,spec).is_err());}
+ assert!(exact_package(PackageRuntime::Uv,"mcp-server==1.2.3").is_ok());for spec in ["server>=1.2","server","--from=foo==1","https://example.com/foo==1","server==1;cmd"]{assert!(exact_package(PackageRuntime::Uv,spec).is_err());}
+}
