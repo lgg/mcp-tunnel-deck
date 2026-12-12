@@ -9,11 +9,12 @@ use tauri::menu::{Menu,MenuItem,PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
+struct SourceReview{revision:u64,draft_hash:String,review:String,settings:mcp_tunnel_deck::bridge::Settings,tools:std::collections::BTreeSet<String>}
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
  ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,String,handoff_backend::Settings,String)>>,
- save_inflight:Mutex<Option<(u64,String)>>,router_installing:AtomicBool,
+ save_inflight:Mutex<Option<(u64,String)>>,router_installing:AtomicBool,source_operation:AtomicBool,source_review:Mutex<Option<SourceReview>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
 impl Desktop{
@@ -165,6 +166,59 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  let d=state.inner().clone();
  #[cfg(windows)]
  if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
+ if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status")&&label==MAIN{
+  let result:Result<Value>=async{
+   use mcp_tunnel_deck::source_setup::{self,Draft};
+   use std::collections::BTreeSet;
+   let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s),"Configuration save pending");
+   anyhow::ensure!(!d.source_operation.swap(true,Ordering::AcqRel),"A source or Docker operation is already running");
+   struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}
+   let _reset=Reset(&d.source_operation);
+   if op=="docker_status"{return val(source_setup::docker_status().await);}
+   if op=="docker_catalog"{return val(source_setup::docker_catalog().await?);}
+   let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision,"Configuration changed; review again");
+   anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm exact source or Docker operation");
+   let cfg=d.config(&s);let vault=DpapiVault::new(d.root.join("secrets"));
+   if op=="docker_change"{
+    let id:String=field(&payload,"id")?;let server:String=field(&payload,"server")?;
+    // Refuse to edit Docker's persisted membership while our managed gateway
+    // may use it. A changed allowlist must be explicitly reviewed afterwards.
+    anyhow::ensure!(!cfg.profiles.iter().any(|p|p.env.get("TUNNELDECK_DOCKER_PROFILE")==Some(&id)),"Remove the managed source after reviewing its routes before changing this Docker profile");
+    anyhow::ensure!(!s.docker_probe_busy,"A Docker metadata probe is active");
+    source_setup::docker_change(field(&payload,"operation")?,&id,&server).await?;
+    d.send(Action::DockerInventory)?;return Ok(json!({"completed":true}));
+   }
+   let draft:Draft=field(&payload,"draft")?;draft.validate_links(&cfg)?;
+   let raw=serde_json::to_vec(&draft)?;use sha2::{Digest,Sha256};let draft_hash=format!("{:x}",Sha256::digest(&raw));
+   if op=="source_preview"{
+    *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=None;
+    let settings=draft.settings(&d.root,cfg.ip.clone(),BTreeSet::from(["preview-only".into()])).await?;
+    let tools=mcp_tunnel_deck::bridge::preview_with_vault(&settings,Some(&vault)).await?;
+    let reviewed=tools.iter().cloned().collect::<BTreeSet<_>>();
+    anyhow::ensure!(!reviewed.is_empty()&&reviewed.len()==tools.len()&&reviewed.len()<=1000,"Invalid or duplicate upstream tool inventory");
+    let review=draft.digest(revision,&settings,&reviewed)?;
+    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during source preview");
+    *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=Some(SourceReview{revision,draft_hash,review:review.clone(),settings,tools:reviewed});
+    return Ok(json!({"review":review,"tools":tools,"revision":revision}));
+   }
+   let review:String=field(&payload,"review")?;let selected:BTreeSet<String>=field(&payload,"tools")?;
+   let settings={
+    let guard=d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?;
+    let stored=guard.as_ref().context("Inspect the source before saving")?;
+    anyhow::ensure!(stored.revision==revision&&stored.draft_hash==draft_hash&&stored.review==review&&!selected.is_empty()&&selected.is_subset(&stored.tools),"Source or selected tools changed; review again");
+    let mut settings=stored.settings.clone();settings.allowed_tools=selected;settings
+   };
+   let root=d.root.clone();let profile=tauri::async_runtime::spawn_blocking(move||{
+    let vault=DpapiVault::new(root.join("secrets"));
+    let _listener=std::net::TcpListener::bind(("127.0.0.1",draft.port)).context("Source port already occupied")?;
+    draft.stage(&settings,&root,&vault)
+   }).await??;
+   let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during source staging");
+   let mut next=cfg.clone();next.profiles.push(profile.clone());next.validate()?;
+   *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=None;
+   val(profile)
+  }.await;return result.map_err(|e|e.to_string());
+ }
  if op=="router_install"&&label==MAIN{
   let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm installation of the pinned router");anyhow::ensure!(!d.router_installing.swap(true,Ordering::AcqRel),"Router installation is already running");
    struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}
@@ -405,7 +459,7 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
  let onboarding_done=setup_completed(&root);
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),source_operation:AtomicBool::new(false),source_review:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1000.,680.)?;

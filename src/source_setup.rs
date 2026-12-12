@@ -8,12 +8,14 @@ use crate::{bridge::Settings,config::{Config,Profile,LaunchMode},vault::SecretPr
 pub fn valid_id(s:&str)->bool{!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))}
 fn env_key(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')}
 fn sensitive(s:&str)->bool{let s=s.to_ascii_uppercase();["TOKEN","SECRET","PASSWORD","API_KEY","AUTHORIZATION","CREDENTIAL","PRIVATE_KEY"].iter().any(|p|s.contains(p))}
+pub fn executable_digest(path:&Path)->Result<String>{anyhow::ensure!(crate::sessions::plain_file(path)&&std::fs::metadata(path)?.len()<=512*1024*1024,"Invalid or oversized source executable");crate::updates::digest_file(path)}
 pub fn validate_environment(env:&BTreeMap<String,String>,secrets:&BTreeMap<String,String>)->Result<()>{
  anyhow::ensure!(env.len()+secrets.len()<=64,"Too many environment entries");let mut seen=BTreeSet::new();
  for key in env.keys().chain(secrets.keys()){anyhow::ensure!(env_key(key)&&seen.insert(key.to_ascii_uppercase()),"Invalid or duplicate environment name");}
  for(key,value)in env{anyhow::ensure!(!sensitive(key)&&value.len()<=32768&&!value.contains('\0'),"Use a vault reference for sensitive environment values");}
  for reference in secrets.values(){anyhow::ensure!(!reference.is_empty()&&reference.len()<=100&&reference.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')),"Invalid vault reference");}Ok(())
 }
+fn sensitive_argument(value:&str)->bool{let key=value.split('=').next().unwrap_or("").to_ascii_lowercase();matches!(key.as_str(),"--token"|"--api-key"|"--api_key"|"--password"|"--secret"|"--authorization"|"--credential"|"--access-token")||reqwest::Url::parse(value).is_ok_and(|u|matches!(u.scheme(),"http"|"https")&&(!u.username().is_empty()||u.password().is_some()||u.query().is_some()))}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
 pub enum SourceKind{
@@ -30,7 +32,7 @@ impl Draft{
    SourceKind::Native{executable,cwd,args,env,secret_env}=>{
     anyhow::ensure!(executable.is_absolute()&&crate::sessions::plain_file(executable)&&cwd.is_absolute()&&crate::sessions::plain_directory(cwd),"Select an existing executable and working directory");
     #[cfg(windows)]anyhow::ensure!(executable.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe")),"Select an EXE or explicit interpreter");
-    anyhow::ensure!(args.len()<=100&&args.iter().all(|s|s.len()<=4096&&!s.contains('\0')),"Invalid argument list");validate_environment(env,secret_env)?;
+    anyhow::ensure!(args.len()<=100&&args.iter().all(|s|s.len()<=4096&&!s.contains('\0')&&!sensitive_argument(s)),"Invalid argument list; credentials belong in the vault");validate_environment(env,secret_env)?;
    },SourceKind::Docker{profile}=>anyhow::ensure!(crate::recommended::safe_identifier(profile),"Invalid Docker profile ID")
   }Ok(())
  }
@@ -54,9 +56,11 @@ impl Draft{
     (exe,root.to_owned(),args,BTreeMap::from([("DOCKER_CONTEXT".into(),context)]),BTreeMap::new())
    }
   };
-  let s=Settings{executable,args,cwd,port:self.port,env,secret_env,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone())};s.validate()?;Ok(s)
+  let path=executable.clone();let executable_sha256=Some(tokio::task::spawn_blocking(move||executable_digest(&path)).await??);
+  let s=Settings{executable,args,cwd,port:self.port,env,secret_env,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone()),executable_sha256};s.validate()?;Ok(s)
  }
  pub fn stage(&self,settings:&Settings,root:&Path,vault:&dyn SecretProvider)->Result<Profile>{
+  anyhow::ensure!(settings.executable_sha256.as_ref().is_some_and(|expected|executable_digest(&settings.executable).is_ok_and(|actual|actual.eq_ignore_ascii_case(expected))),"Source executable changed; review again");
   self.validate()?;settings.validate()?;anyhow::ensure!(settings.owner_profile.as_deref()==Some(self.id.as_str()),"Source review mismatch");
   let directory=root.join("bridge-config");crate::platform::secure_private_directory(&directory)?;
   let raw=serde_json::to_vec_pretty(settings)?;let hash=format!("{:x}",Sha256::digest(&raw));let file=directory.join(format!("{hash}.json"));

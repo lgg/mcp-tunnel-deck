@@ -7,7 +7,7 @@ use rmcp::{ServiceExt,ServerHandler,Peer,RoleClient,RoleServer,ErrorData as McpE
 use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
 use crate::{gate::{IpPolicy,HttpsIpProvider},vault::{DpapiVault,SecretProvider}};
 use sha2::{Digest,Sha256};
-#[derive(Deserialize,serde::Serialize)]
+#[derive(Clone,Deserialize,serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings{
  pub executable:PathBuf,pub args:Vec<String>,pub cwd:PathBuf,pub port:u16,
@@ -18,6 +18,7 @@ pub struct Settings{
  #[serde(default)]pub managed_config:bool,
  #[serde(default)]pub secret_env:std::collections::BTreeMap<String,String>,
  #[serde(default)]pub owner_profile:Option<String>,
+ #[serde(default)]pub executable_sha256:Option<String>,
 }
 impl Settings{
  pub fn validate(&self)->Result<()>{
@@ -27,7 +28,7 @@ impl Settings{
   if self.allow_unauthenticated_local==!self.token_secret_ref.is_empty(){bail!("Choose exactly one authentication policy: vault token or explicit local unauthenticated access");}
   if self.env.len()>32||self.env.iter().any(|(k,v)|k.is_empty()||k.contains(['=','\0'])||v.len()>32768||v.contains('\0')){bail!("Invalid bridge environment");}
   if self.owner_profile.is_some(){crate::source_setup::validate_environment(&self.env,&self.secret_env)?;}else if !self.secret_env.is_empty(){bail!("Legacy bridge may not carry generic secret references");}
-  if let Some(id)=&self.owner_profile{anyhow::ensure!(self.managed_config&&crate::source_setup::valid_id(id),"Invalid managed bridge owner");}
+  if let Some(id)=&self.owner_profile{anyhow::ensure!(self.managed_config&&crate::source_setup::valid_id(id)&&self.executable_sha256.as_ref().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid managed bridge owner or executable digest");}
   self.ip.validate()
  }
  pub fn load(path:&Path)->Result<Self>{if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
@@ -85,6 +86,7 @@ fn begin_dispatch(marker:&Path)->Result<()>{
  f.sync_all()?;Ok(())
 }
 fn configure_child(cmd:&mut tokio::process::Command,settings:&Settings,vault:Option<&dyn SecretProvider>)->Result<()>{
+ if let Some(expected)=&settings.executable_sha256{anyhow::ensure!(crate::source_setup::executable_digest(&settings.executable)?.eq_ignore_ascii_case(expected),"Managed source executable changed; inspect and review again");}
  if settings.owner_profile.is_some(){
   cmd.env_clear();
   for key in ["SystemRoot","WINDIR","TEMP","TMP","PATH","PATHEXT","USERPROFILE","HOME","APPDATA","LOCALAPPDATA","ProgramFiles","ProgramFiles(x86)","ProgramData","COMSPEC","HOMEDRIVE","HOMEPATH"]{if let Some(value)=std::env::var_os(key){cmd.env(key,value);}}
