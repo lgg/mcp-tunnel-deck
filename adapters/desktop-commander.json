@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "id": "desktop-commander",
+  "name": "Desktop Commander MCP",
+  "endpoint": "http://127.0.0.1:9043/mcp",
+  "mode": "observe",
+  "setup_hint": "Node.js 22.12+, NPX; local STDIO requires guarded HTTP bridge and explicit allowed tools."
+}

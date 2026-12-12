@@ -61,7 +61,7 @@ mod tests {
 
 pub fn portable_adapters(portable:&Path,data:&Path)->Result<Vec<Adapter>>{
  let mut rows:BTreeMap<String,Adapter>=BTreeMap::new();
- for raw in [include_str!("../adapters/browser-neo.json"),include_str!("../adapters/mobile-mcp.json")]{let a:Adapter=serde_json::from_str(raw)?;a.build_profile()?;rows.insert(a.id.clone(),a);}
+ for raw in [include_str!("../adapters/browser-neo.json"),include_str!("../adapters/mobile-mcp.json"),include_str!("../adapters/android-us-all.json"),include_str!("../adapters/android-minhalvp.json"),include_str!("../adapters/desktop-commander.json")]{let a:Adapter=serde_json::from_str(raw)?;a.build_profile()?;rows.insert(a.id.clone(),a);}
  for a in load_directory(&portable.join("adapters"))?{rows.entry(a.id.clone()).or_insert(a);}
  for a in load_directory(&data.join("adapters"))?{rows.insert(a.id.clone(),a);}
  Ok(rows.into_values().collect())
@@ -89,7 +89,7 @@ impl LaunchAdapterV1 for Adapter{
 pub const MOBILE_PACKAGE:&str="@mobilenext/mobile-mcp@1.0.21";
 #[derive(Clone,Debug,serde::Serialize)]
 pub struct RuntimeCandidates{
- pub browser:Option<std::path::PathBuf>,pub node:Option<std::path::PathBuf>,pub npx:Option<std::path::PathBuf>,pub adb:Option<std::path::PathBuf>,pub client:Option<std::path::PathBuf>,
+ pub browser:Option<std::path::PathBuf>,pub node:Option<std::path::PathBuf>,pub npx:Option<std::path::PathBuf>,pub adb:Option<std::path::PathBuf>,pub client:Option<std::path::PathBuf>,pub uvx:Option<std::path::PathBuf>,
 }
 fn candidate(path:&Path)->Option<std::path::PathBuf>{
  if !path.is_absolute()||!crate::sessions::plain_file(path){return None;}path.canonicalize().ok()
@@ -101,6 +101,9 @@ pub fn runtime_candidates()->RuntimeCandidates{
  use std::path::PathBuf;
  let mut dirs:Vec<PathBuf>=std::env::var_os("PATH").map(|v|std::env::split_paths(&v).take(256).collect()).unwrap_or_default();
  let mut browsers=Vec::new();
+ #[cfg(windows)]{use winreg::{RegKey,enums::{HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE,KEY_READ,KEY_WOW64_32KEY,KEY_WOW64_64KEY}};for (hive,key) in [(HKEY_LOCAL_MACHINE,"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),(HKEY_CURRENT_USER,"Environment")]{if let Ok(k)=RegKey::predef(hive).open_subkey(key){if let Ok(path)=k.get_value::<String,_>("Path"){for path in std::env::split_paths(&path){let raw=path.to_string_lossy();let mut expanded=raw.to_string();for var in ["USERPROFILE","LOCALAPPDATA","APPDATA","SystemRoot","ProgramFiles","ProgramFiles(x86)"]{if let Ok(value)=std::env::var(var){expanded=expanded.replace(&format!("%{var}%"),&value);}}dirs.push(PathBuf::from(expanded));}}}}for hive in [HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE]{for flag in [KEY_READ|KEY_WOW64_64KEY,KEY_READ|KEY_WOW64_32KEY]{for name in ["browseros.exe","browseros-neo.exe","node.exe"]{let key=format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{name}");if let Ok(k)=RegKey::predef(hive).open_subkey_with_flags(key,flag){if let Ok(value)=k.get_value::<String,_>(""){if let Some(dir)=PathBuf::from(value.trim_matches('"')).parent(){dirs.push(dir.to_path_buf());browsers.push(dir.to_path_buf());}}}}}}}
+ if let Some(home)=std::env::var_os("USERPROFILE").map(PathBuf::from){dirs.push(home.join(".local/bin"));dirs.push(home.join(".cargo/bin"));}
+
  for key in ["LOCALAPPDATA","ProgramFiles","ProgramFiles(x86)"]{if let Some(root)=std::env::var_os(key).map(PathBuf::from){
   dirs.push(root.join("nodejs"));dirs.push(root.join("Android/Sdk/platform-tools"));dirs.push(root.join("Programs/nodejs"));
   for sub in ["BrowserOS/Application","BrowserOS Neo/Application","Programs/BrowserOS/Application","Programs/BrowserOS Neo/Application","BrowserOS","Programs/BrowserOS"]{browsers.push(root.join(sub));}
@@ -108,10 +111,11 @@ pub fn runtime_candidates()->RuntimeCandidates{
  for key in ["ANDROID_HOME","ANDROID_SDK_ROOT"]{if let Some(root)=std::env::var_os(key).map(PathBuf::from){dirs.push(root.join("platform-tools"));}}
  browsers.extend(dirs.iter().cloned());
  let node=find_in_dirs(&dirs,&["node.exe"]);let npx=node.as_ref().and_then(|p|p.parent()).and_then(|p|candidate(&p.join("node_modules/npm/bin/npx-cli.js")));
- RuntimeCandidates{browser:find_in_dirs(&browsers,&["browseros.exe","browseros-neo.exe"]),node,npx,adb:find_in_dirs(&dirs,&["adb.exe"]),client:find_in_dirs(&dirs,&["tunnel-client.exe"])}
+ RuntimeCandidates{browser:find_in_dirs(&browsers,&["browseros.exe","browseros-neo.exe"]),node,npx,adb:find_in_dirs(&dirs,&["adb.exe"]),client:find_in_dirs(&dirs,&["tunnel-client.exe"]),uvx:find_in_dirs(&dirs,&["uvx.exe"])}
 }
 /// Resolve a real Node/npm pair without invoking a shell or accepting arbitrary package arguments.
-pub async fn mobile_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool)->Result<Profile>{
+pub async fn mobile_profile(p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool)->Result<Profile>{node_profile(p,node,port,restart,auto_start,false).await}
+pub async fn node_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool,android:bool)->Result<Profile>{
  if port<1024{bail!("Mobile MCP port must be 1024–65535");}
  if p.tunnel.is_some()||p.origin!=crate::discovery::Origin::Local{bail!("Choose a local MCP profile");}
  let node=candidate(node).context("Select an existing absolute Node.js executable")?;
@@ -120,12 +124,13 @@ pub async fn mobile_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_
  let mut cmd=tokio::process::Command::new(&node);cmd.arg("--version");
  let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(5)).await?;
  let version=semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v')).context("Unrecognized Node.js version")?;
- if !output.status.success()||version.major<20{bail!("Mobile MCP requires Node.js 20 or newer");}
+ if !output.status.success()||version.major<if android{22}else{20}{bail!("Node.js version is too old");}
  let mut cmd=tokio::process::Command::new(&node);cmd.arg(&npx).arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(5)).await?;if !output.status.success()||semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim()).is_err(){bail!("Unable to verify NPX");}
  let endpoint=format!("http://127.0.0.1:{port}/mcp");
  // Never silently change credentials or dependency references on an existing profile.
  p.endpoint=endpoint;p.mode=LaunchMode::Direct;p.executable=node.to_string_lossy().into_owned();
- p.args=vec![npx.to_string_lossy().into_owned(),"-y".into(),MOBILE_PACKAGE.into(),"--listen".into(),format!("127.0.0.1:{port}")];
+ p.args=if android{vec![npx.to_string_lossy().into_owned(),"-y".into(),"@us-all/android-mcp@1.14.4".into()]}else{vec![npx.to_string_lossy().into_owned(),"-y".into(),MOBILE_PACKAGE.into(),"--listen".into(),format!("127.0.0.1:{port}")]};
+ if android{p.env.insert("MCP_TRANSPORT".into(),"http".into());p.env.insert("MCP_HTTP_PORT".into(),port.to_string());p.env.insert("MCP_HTTP_HOST".into(),"127.0.0.1".into());p.env.insert("ANDROID_MCP_ALLOW_WRITE".into(),"false".into());p.env.insert("ANDROID_MCP_ALLOW_SHELL".into(),"false".into());p.env.insert("MCP_HTTP_SKIP_AUTH".into(),"false".into());let secret=format!("{}-local-auth",p.id);p.probe_auth_secret=secret.clone();p.secret_env.insert("MCP_HTTP_TOKEN".into(),secret);}
  p.shell_command.clear();p.cwd=None;p.hide_console=true;p.restart=restart;p.auto_start=auto_start;
  if let Some(adb)=runtime_candidates().adb{if let Some(dir)=adb.parent(){let mut paths=vec![dir.to_path_buf()];if let Some(old)=p.env.iter().find(|(k,_)|k.eq_ignore_ascii_case("PATH")).map(|(_,v)|v.clone()).or_else(||std::env::var("PATH").ok()){paths.extend(std::env::split_paths(&old));}p.env.retain(|k,_|!k.eq_ignore_ascii_case("PATH"));p.env.insert("PATH".into(),std::env::join_paths(paths)?.to_string_lossy().into_owned());}}
  p.validate()?;Ok(p)

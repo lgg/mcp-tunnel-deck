@@ -28,8 +28,10 @@ pub struct Profile {
     pub auto_start: bool,
     pub restart: bool,
     pub hide_console: bool,
+    #[serde(skip_serializing_if="is_false")] pub stop_with_tunnel: bool,
 }
 
+fn is_false(value:&bool)->bool{!*value}
 impl Profile {
     pub fn endpoint_url(&self) -> Result<reqwest::Url> {
         crate::discovery::validate_origin(&self.endpoint, self.origin, self.lan_authorized)
