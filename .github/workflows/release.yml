@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify v0.7.0: deterministic live CMD worker readiness and exact selective restart regression.
+# Verify v0.7.0: relative CMD worker launch, one-shot diagnostic preflight and exact selective restart regression.
 
 on:
   workflow_dispatch:
