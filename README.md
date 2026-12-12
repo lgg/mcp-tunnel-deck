@@ -109,3 +109,7 @@ Report reproducible bugs in [GitHub Issues](https://github.com/lgg/mcp-tunnel-de
 The supported distribution is Windows x64 Portable. Physical multi-monitor, live provider handover and actual cross-version upgrade are separate acceptance checks; macOS/Linux distribution and encrypted cross-machine migration remain roadmap work. See [Issues](https://github.com/lgg/mcp-tunnel-deck/issues).
 
 <div align="center"><sub>Local infrastructure. Clear status. Explicit control.</sub></div>
+
+### Guided setup and compact desktop
+
+On first launch, follow Getting started to select/add a local MCP, verify the protocol, optionally configure an authorized tunnel and manually confirm each web client. You may skip or reopen it from the sidebar. The dashboard adapts to a compact window; Settings → Window & startup includes a compact-size action. Settings, Sessions, Relay and Diagnostics use separate tabs. Storage paths are collapsed, with copy/open actions. The mini and tray use separate translucent Tauri surfaces.

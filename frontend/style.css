@@ -21,3 +21,7 @@ button.pending::after{position:absolute;left:calc(50% - 6px);top:calc(50% - 6px)
 button.pending .button-label,button.pending .icon{opacity:.15}
 .sidebar button.pending::after{left:10px}
 @media(max-width:760px){.sidebar button.pending::after{left:calc(50% - 6px)}}
+
+.mini-indicator[data-ready="false"]{background:var(--muted)}
+/* Keep both auxiliary surfaces within their fixed native client rectangles. */
+.tray .metrics .metric-label small{font-size:10px;overflow-wrap:anywhere}.tray .row{flex-shrink:0}.tray .rows{overflow-x:hidden}.tray .entry{grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:center}.tray .entry-actions{align-items:flex-end}.mini .metric{min-height:45px}

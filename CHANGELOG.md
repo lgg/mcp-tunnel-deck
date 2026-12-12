@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6.2 — Guided setup and complete desktop UI refresh
+
+- Compact responsive monochrome dashboard with icon navigation and window actions, centered status counts, readable profile actions and no permanent startup message.
+- HomeRun-inspired native transparent Mini View and tray; short metric labels, keyboard-accessible controls and saved positioning.
+- First-run setup guides a local MCP profile, real protocol test, optional provider configuration and explicitly confirmed web clients. OpenAI setup can use an existing verified client and local DPAPI references; no automatic public exposure or tool execution.
+- Tabbed settings, sessions, task Relay and diagnostics; clearer recommended/discovery cards and application/client update status.
+- Storage location is collapsed by default with copy and Explorer actions restricted to the active data directory. Keep v0.6.1 private-storage fallback and updater policy intact.
+- Gate the exact Windows portable binary on rendered compact Russian/dark and standard English/light views, mini/tray fit, persistent setup marker, previous shared-parent and updater checks.
+
 ## v0.6.1 — Safe startup from shared Windows folders
 
 - Select a stable private per-user workspace when the portable parent is writable by other users; keep ordinary private portable layouts unchanged.

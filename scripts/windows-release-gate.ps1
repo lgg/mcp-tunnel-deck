@@ -139,9 +139,14 @@ switch ($Phase) {
             if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
             if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-ok'))) { throw 'Tauri frontend window interaction marker missing' }
             if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-quit'))) { throw 'Tauri frontend Quit action marker missing' }
+            foreach ($name in @('layout-smoke-compact.txt','layout-smoke-standard.txt','layout-smoke-mini.txt','layout-smoke-tray-panel.txt','onboarding-v1')) {
+                $marker=Join-Path $data $name
+                if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Required frontend marker missing: $name" }
+                Write-Host "$name : $(Get-Content -LiteralPath $marker -Raw)"
+            }
         } finally {
             if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
-            foreach ($name in @('startup-error.txt','data/native-shell-error.txt','data/native-shell-smoke-phase.txt')) {
+            foreach ($name in @('startup-error.txt','data/native-shell-error.txt','data/native-shell-smoke-phase.txt','data/layout-smoke-error.txt')) {
                 $p=Join-Path $root $name
                 if (Test-Path -LiteralPath $p) { Write-Host "$name : $(Get-Content -LiteralPath $p -Raw)" }
             }
@@ -175,6 +180,11 @@ switch ($Phase) {
                     if ($workspaces.Count -ne 1) { throw 'Expected one persistent private workspace' }
                     $data=Join-Path $workspaces[0].FullName 'data'
                     if (!(Test-Path (Join-Path $data 'gui-smoke-ok')) -or !(Test-Path (Join-Path $data 'gui-smoke-quit'))) { throw 'Shared-parent Tauri smoke markers missing' }
+                    foreach ($name in @('layout-smoke-compact.txt','layout-smoke-standard.txt','layout-smoke-mini.txt','layout-smoke-tray-panel.txt','onboarding-v1')) {
+                        $marker=Join-Path $data $name
+                        if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Shared-parent frontend marker missing: $name" }
+                        Write-Host "Shared $attempt $name : $(Get-Content -LiteralPath $marker -Raw)"
+                    }
                     if ($attempt -eq 0) { $first=$data; $configHash=(Get-FileHash (Join-Path $data 'config.json')).Hash }
                     elseif ($first -ne $data -or (Get-FileHash (Join-Path $data 'config.json')).Hash -ne $configHash) { throw 'Fallback data not reused' }
                     Remove-Item (Join-Path $data 'gui-smoke-ok'),(Join-Path $data 'gui-smoke-quit') -Force

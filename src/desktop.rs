@@ -129,7 +129,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "onboarding_finish"=>{mcp_tunnel_deck::config::atomic_write(&d.root.join("onboarding-v1"),b"done")?;d.onboarding_done.store(true,Ordering::Release);Ok(Value::Null)},
  "setup_client_ready"=>{c.tunnel_client.binary(&d.portable)?;Ok(Value::Null)},
  "smoke_catalog" if d.smoke=>{let locale=field::<String>(&p,"locale")?;anyhow::ensure!(matches!(locale.as_str(),"en"|"ru"),"Invalid smoke locale");val(Catalog::builtin(&locale)?.dictionary())},
- "smoke_layout_report" if d.smoke=>{let pass=field::<String>(&p,"pass")?;anyhow::ensure!(matches!(pass.as_str(),"compact"|"standard"),"Invalid smoke pass");let error=field::<String>(&p,"error")?;let width=field::<u32>(&p,"width")?;let count=field::<u32>(&p,"count")?;if !error.is_empty(){mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),error.chars().take(2000).collect::<String>().as_bytes())?;bail!("Frontend layout smoke failed");}anyhow::ensure!(count>=24&&if pass=="compact"{width>=630&&width<=760}else{width>=900},"Incomplete or incorrectly sized layout smoke");mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("layout-smoke-{pass}.txt")),format!("{count} rendered views, viewport {width}px").as_bytes())?;Ok(Value::Null)},
+ "smoke_layout_report" if d.smoke=>{let pass=field::<String>(&p,"pass")?;anyhow::ensure!(matches!(pass.as_str(),"compact"|"standard"),"Invalid smoke pass");let error=field::<String>(&p,"error")?;let width=field::<u32>(&p,"width")?;let count=field::<u32>(&p,"count")?;if !error.is_empty(){mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),error.chars().take(2000).collect::<String>().as_bytes())?;bail!("Frontend layout smoke failed");}anyhow::ensure!(count==31&&if pass=="compact"{width>=630&&width<=760}else{width>=900},"Incomplete or incorrectly sized layout smoke");mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("layout-smoke-{pass}.txt")),format!("{count} rendered views, viewport {width}px").as_bytes())?;Ok(Value::Null)},
  _=>bail!("Unknown operation")
  }
 }
@@ -137,6 +137,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
 async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,payload:Value)->Result<Value,String>{
  let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
  let d=state.inner().clone();
+ if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
  if op=="window"{
@@ -258,7 +259,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
  let main=get(app,MAIN)?;let mini=get(app,MINI)?;let panel=get(app,PANEL)?;
  // Exercise the real packaged frontend at two logical widths, in both locales/themes.
  // Clear markers from an earlier start of the same disposable fixture.
- for file in ["layout-smoke-compact.txt","layout-smoke-standard.txt","layout-smoke-error.txt"]{let path=d.root.join(file);if path.exists(){fs::remove_file(path)?;}}
+ for file in ["layout-smoke-compact.txt","layout-smoke-standard.txt","layout-smoke-error.txt","layout-smoke-mini.txt","layout-smoke-tray-panel.txt"]{let path=d.root.join(file);if path.exists(){fs::remove_file(path)?;}}
  for (pass,width,height,locale,dark) in [("compact",660.,520.,"ru",true),("standard",1000.,680.,"en",false)]{
   main.unmaximize()?;main.set_size(tauri::LogicalSize::new(width,height))?;keep_on_screen(&main,None)?;
   tokio::time::sleep(Duration::from_millis(300)).await;
@@ -271,10 +272,12 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
 
  for cycle in 0..3{
   click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
+  if cycle==0{mini.eval("runAuxLayoutSmoke()")?;wait_for(||{if d.root.join("layout-smoke-error.txt").is_file(){bail!("Mini layout: {}",fs::read_to_string(d.root.join("layout-smoke-error.txt"))?);}Ok(d.root.join("layout-smoke-mini.txt").is_file())}).await?;}
   let before=mini.outer_position()?;mini.set_position(PhysicalPosition::new(before.x-5,before.y+5))?;
   tokio::time::sleep(Duration::from_millis(180)).await;
   click(&mini,"mini-open")?;wait_for(||Ok(main.is_visible()?&&!mini.is_visible()?)).await?;
   panel_near(app,500,500,520)?;wait_for(||Ok(panel.is_visible()?)).await?;
+  if cycle==0{panel.eval("runAuxLayoutSmoke()")?;wait_for(||{if d.root.join("layout-smoke-error.txt").is_file(){bail!("Tray layout: {}",fs::read_to_string(d.root.join("layout-smoke-error.txt"))?);}Ok(d.root.join("layout-smoke-tray-panel.txt").is_file())}).await?;}
   click(&panel,"tray-hide")?;wait_for(||Ok(!main.is_visible()?&&!mini.is_visible()?&&!panel.is_visible()?)).await?;
   show_main(app)?;wait_for(||Ok(main.is_visible()?)).await?;
   fs::write(d.root.join("native-shell-smoke-phase.txt"),format!("{}",cycle+1))?;
@@ -288,7 +291,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
 pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool,relocated:bool,legacy_data:bool)->Result<()>{
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
- let done_path=root.join("onboarding-v1");let onboarding_done=mcp_tunnel_deck::sessions::plain_file_for_ui(&done_path)&&fs::metadata(&done_path).is_ok_and(|m|m.len()==4)&&fs::read(&done_path).is_ok_and(|b|b==b"done");
+ let done_path=root.join("onboarding-v1");let onboarding_done=mcp_tunnel_deck::sessions::plain_file_for_ui(&done_path)&&fs::metadata(&done_path).is_ok_and(|m|m.len()==4)&&fs::read(&done_path).is_ok_and(|b|b.as_slice()==b"done");
  let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{

@@ -16,8 +16,10 @@ function tabbed(group,items){
  const item=items.find(([key])=>key===tabs[group]);const content=el("div","tab-content stack");content.id="panel-"+group+"-"+item[0];content.setAttribute("role","tabpanel");content.setAttribute("aria-labelledby","tab-"+group+"-"+item[0]);content.append(item[2]);return append(el("div","stack"),bar,content)
 }
 function intro(title,hint,...actions){return append(el("div","section-intro"),append(el("div"),el("h2","",title),text(hint)),actions.length?row(...actions):null)}
-const isManaged=e=>e.mode!=="observe";
-function metricCounts(entries){const counts=[0,0,0,0];for(const e of entries){if(e.healthy===true){counts[e.provider?1:0]++;continue}if(["waiting","dependency","backoff"].includes(e.state)||["probe_timeout","probe_unknown","probe_auth_required","probe_auth_failed","probe_unsupported","probe_non_mcp"].includes(e.mcp)){counts[2]++;continue}if(e.state==="failed"||e.state==="stopped"||e.healthy===false){counts[3]++;continue}counts[2]++}return counts}
+const isManaged=e=>["direct","cmd","power_shell"].includes(e.mode);
+const uncertainMcp=e=>["probe_timeout","probe_unknown","probe_auth_required","probe_auth_failed","probe_unsupported","probe_non_mcp"].includes(e.mcp);
+const entryTone=e=>!e.provider&&uncertainMcp(e)?null:e.healthy;
+function metricCounts(entries){const counts=[0,0,0,0];for(const e of entries){if(e.healthy===true){counts[e.provider?1:0]++;continue}if(["waiting","dependency","backoff"].includes(e.state)||(!e.provider&&uncertainMcp(e))||(e.provider&&e.desired&&e.state!=="failed")){counts[2]++;continue}if(e.state==="failed"||e.state==="stopped"||e.healthy===false){counts[3]++;continue}counts[2]++}return counts}
 function readableMessage(message){const known={"Waiting for update verification or interruption acknowledgement":"runtime_starting","Update verified; requested profiles will start through the IP gate":"runtime_ready","Update verified; automatic startup cancelled by user":"runtime_cancelled","Configuration saved":"runtime_saved","Display preferences saved without stopping workloads":"runtime_saved","Stop managed profiles and Relay before changing configuration":"runtime_stop_first","Configuration is locked during update":"runtime_locked"};return known[message]?t(known[message]):message}
 let lastMessage=null;
 function announceRuntime(){const message=S?.message||"";if(lastMessage===null){lastMessage=message;return}if(message===lastMessage)return;lastMessage=message;if(!message||message==="Update verified; requested profiles will start through the IP gate"||message==="Waiting for update verification or interruption acknowledgement")return;if(isMain)toast(readableMessage(message),/failed|not saved|rejected|cancelled|error/i.test(message))}
@@ -71,13 +73,13 @@ function liveEntries(full){
   const managed=isManaged(e);
   const info=append(el("div","entry-info"),append(el("div","entry-title"),el("b","",e.name),el("small","",e.provider||"MCP")),full&&e.endpoint?el("p","muted endpoint",e.endpoint):null);
   if(full){const marks=row();for(const c of e.confirmations||[]){const mark=stateBadge(c.checked?(c.stale?"web_needs_recheck":"web_confirmed"):"web_not_confirmed",c.checked&&!c.stale?true:null);mark.prepend(el("span","consumer-name",c.label));marks.append(mark)}info.append(marks);if(e.detail)info.append(detail(t("details_ui"),text(e.detail)))}
-  const actions=append(el("div","entry-actions"),stateBadge(e.provider?(e.healthy===true?"provider_ready":e.state):e.mcp||e.state,e.healthy));
+  const actions=append(el("div","entry-actions"),stateBadge(e.provider?(e.healthy===true?"provider_ready":e.state):e.mcp||e.state,entryTone(e)));
   if(full)actions.append(row(managed?act(e.desired?"stop":"start",e.desired?"stop":"start",{id:e.id},{disabled:S.busy||S.startupPending}):btn(t("test_mcp"),async()=>{const p=C.profiles.find(p=>p.id===e.id);if(p)await probe(p,true)},{disabled:S.startupPending||!e.endpoint}),managed&&e.desired?act("restart_now","restart",{id:e.id}):null,btn(t("edit_profile"),()=>{openProfiles.add(e.id);navigate("profiles")},{subtle:true})));
   list.append(append(el("div","entry"),info,actions));
  }
  return list;
 }
-function updateLive(){if(!S)return;document.body.classList.toggle("light",!(isMain&&C?C.dark:S.dark));const context=document.querySelector(".head-context");if(context)context.textContent=S.startupPending?t("runtime_starting"):"";
+function updateLive(){if(!S)return;document.body.classList.toggle("light",!(isMain&&C?C.dark:S.dark));const context=document.querySelector(".head-context");if(context)context.textContent=S.startupPending?t("runtime_starting"):"";const dot=document.querySelector(".mini-indicator");if(dot){dot.dataset.ready=String(!S.startupPending);dot.title=t(S.startupPending?"runtime_starting":"mini_runtime_ready")}
  patchLive("metrics",[(S.entries||[]).map(e=>[e.provider,e.healthy,e.state,e.mcp]),dict],metrics);
  patchLive("entries",[S.entries,S.busy,S.startupPending,dict],()=>liveEntries(isMain));
  patchLive("gate",[S.gate,dict],()=>append(el("div","gate-line"),icon("shield"),el("span","",t("ip_guard")),stateBadge(S.gate,S.gate==="ip_allowed"?true:S.gate==="ip_mismatch"?false:null)));
@@ -135,7 +137,7 @@ function storageNotice(){
  const expanded=detail(t("storage_show"),pre(s.dataPath),controls,s.relocated?text(t("storage_relocated_hint")):null,s.legacyData?text(t("storage_legacy_hint")):null);
  return panel(null,append(el("div","storage-title"),icon("folder"),append(el("div"),el("h2","",t(s.relocated?"storage_relocated":"storage_path")),text(s.relocated?t("storage_relocated_short"):t("storage_portable_short")))),expanded);
 }
-function overview(){return append(el("div","stack"),panel(null,intro(t("quick_actions"),t("overview_hint")),row(act("start_all","start_all",{},{primary:true,disabled:S.busy||S.startupPending}),act("stop_all","stop_all"),act("restart_all","restart_all",{},{disabled:S.busy||S.startupPending})),live("gate")),live("metrics"),panel(null,intro(t("profiles"),t("overview_profiles_hint"),btn(t("add_mcp_ui"),()=>{wizardStep=1;wizardNew=true;navigate("welcome")},{icon:"plus"})),live("entries")),storageNotice())}
+function overview(){const canManage=(S.entries||[]).some(isManaged);return append(el("div","stack"),panel(null,intro(t("quick_actions"),t("overview_hint")),row(act("start_all","start_all",{},{primary:true,disabled:!canManage||S.busy||S.startupPending}),act("stop_all","stop_all",{},{disabled:!canManage}),act("restart_all","restart_all",{},{disabled:!canManage||S.busy||S.startupPending})),live("gate")),live("metrics"),panel(null,intro(t("profiles"),t("overview_profiles_hint"),btn(t("add_mcp_ui"),()=>{wizardStep=1;wizardNew=true;navigate("welcome")},{icon:"plus"})),live("entries")),storageNotice())}
 function profiles(){
  const add=async(op,payload={})=>{const p=await call(op,payload);C.profiles.push(p);openProfiles.add(p.id);changed("config");draw()};
  const tools=row(btn(t("add_mcp_ui"),()=>add("default_profile"),{primary:true,icon:"plus"}),btn(t("add_tunnel"),()=>add("new_tunnel",{config:C,local:null}),{icon:"plus"}),btn(t("import_openai"),async()=>{if(!confirm(t("import_observe_hint")))return;const r=await call("import_openai",{config:C});C=r.config;changed("config");draw();toast(t("import_added")+": "+r.count)}),btn(t("adapters","Launch adapters"),async()=>{const rows=await call("adapters");const box=document.getElementById("adapters-list");box.replaceChildren(...rows.map(p=>row(el("span","",p.name),btn(t("add"),()=>{C.profiles.push(p);openProfiles.add(p.id);changed("config");draw()},{icon:"plus"}))))}));
@@ -180,14 +182,14 @@ function diagnosticsResults(){
   for(const e of events){const name=S.entries.find(p=>p.id===e.profile)?.name||e.profile;box.append(append(el("div","event-row"),el("small","",date(e.at)),el("span","",name),stateBadge(({Observed:"external",Stopped:"stopped",WaitingForIp:"waiting",WaitingForDependency:"dependency",Running:"running",Backoff:"backoff",Failed:"failed"})[e.state]||"health_unknown"),el("small","","PID "+(e.pid??"—"))))}
   return panel(t("events"),events.length?box:text(t("events_empty_ui")),events.length?detail(t("details_ui"),pre(events)):null,S.message?detail(t("operation_result_ui"),text(readableMessage(S.message))):null);
  }
- return append(el("div","stack"),...S.entries.map(e=>panel(e.name,spread(stateBadge(e.provider?(e.healthy===true?"provider_ready":e.state):e.mcp||e.state,e.healthy),text("PID "+(e.pid??"—")+" · "+t("failures")+" "+e.failures)),row(e.provider?act("doctor","doctor",{id:e.id},{disabled:S.doctorBusy||S.busy||S.startupPending}):btn(t("test_mcp"),async()=>{const p=C.profiles.find(p=>p.id===e.id);if(p)await probe(p,true)},{disabled:S.startupPending||!e.endpoint})),e.detail?detail(t("details_ui"),text(e.detail)):null)),S.entries.length?null:panel(null,text(t("empty_profiles"))));
+ return append(el("div","stack"),...S.entries.map(e=>panel(e.name,spread(stateBadge(e.provider?(e.healthy===true?"provider_ready":e.state):e.mcp||e.state,entryTone(e)),text("PID "+(e.pid??"—")+" · "+t("failures")+" "+e.failures)),row(e.provider?act("doctor","doctor",{id:e.id},{disabled:S.doctorBusy||S.busy||S.startupPending}):btn(t("test_mcp"),async()=>{const p=C.profiles.find(p=>p.id===e.id);if(p)await probe(p,true)},{disabled:S.startupPending||!e.endpoint})),e.detail?detail(t("details_ui"),text(e.detail)):null)),S.entries.length?null:panel(null,text(t("empty_profiles"))));
 }
 function diagnosticsPage(){const health=live("diagnostics-live");return append(el("div","stack"),panel(null,intro(t("diagnostics"),t("diagnostics_hint_ui"),act("export_diagnostics","export_diagnostics"))),tabbed("diagnostics",[["health",t("health_ui"),health],["events",t("events"),health],["storage",t("storage_path"),storageNotice()||text(t("health_unknown"))]]))}
 async function loadSession(id){if(sessionDirty&&!confirm(t("discard_draft")+"?"))return;session=await call(id?"session_load":"session_new",id?{session:id}:{});sessionBase=clone(session);selectedSession=session.id;sessionDirty=false;clearInvalid("session");summary=null;runnerReport=null;sessionMeta=null;try{sessionMeta=await call("runner_state",{session:selectedSession},true)}catch{}draw()}
 async function refreshSessions(){sessionList=await call("sessions")}
 function runnerLive(){const r=S.runner||{};return append(el("div","stack"),text(r.message),r.active?row(text(t("running")+": "+r.active),act(r.paused?"runner_resume":"runner_pause","runner_pause",{paused:!r.paused}),act("stop","runner_stop")):null)}
 function summaryResult(){const r=S.runner||{};return append(el("div"),r.handoffBusy?text(t("running")):null,r.handoffError?text(r.handoffError):null,r.handoffResult?pre(r.handoffResult):null)}
-function sessionsRaw(){if(!session)return panel(t("sessions"),btn(t("session_new"),()=>loadSession(null)),btn(t("refresh"),async()=>{await refreshSessions();await loadSession(sessionList[0]?.[0]||"legacy")}));
+function sessionsRaw(){if(!session)return panel(null,append(el("div","empty"),icon("sessions"),el("h2","",t("sessions_empty_ui")),text(t("sessions_empty_hint")),row(btn(t("session_new"),()=>loadSession(null),{primary:true,icon:"plus"}),btn(t("refresh"),async()=>{await refreshSessions();if(sessionList.length)await loadSession(sessionList[0][0]);else draw()},{icon:"updates"}))));
  const cp=session.checkpoint,r=session.runner,b=session.backend;
  const sessionSave=async()=>{if(invalid.size)throw Error(t("invalid_json"));await call("session_save",{session:selectedSession,checkpoint:cp});sessionBase.checkpoint=clone(cp);sessionDirty=!equal(session,sessionBase);await refreshSessions();toast(t("session_saved"));draw()};
  const runnerSave=async(op)=>{if(invalid.size)throw Error(t("invalid_json"));if(op==="runner_start"&&!confirm(t("runner_confirm")))return;await call(op,{session:selectedSession,settings:r,checkpoint:cp,confirmed:op==="runner_start"});if(op==="runner_save"||op==="runner_start"){sessionBase.runner=clone(r);if(op==="runner_start")sessionBase.checkpoint=clone(cp);sessionDirty=!equal(session,sessionBase)}toast(t(op==="runner_dry"?"runner_dry_ok":"session_saved"));await poll(true)};
@@ -264,7 +266,7 @@ function welcomePage(){
 }
 
 const pages={overview,profiles,discovery:discoveryPage,recommended:recommendationPage,sessions:sessionsPage,settings,relay:relayPage,diagnostics:diagnosticsPage,updates:()=>live("updates-live"),welcome:welcomePage};
-async function navigate(next){if(!pages[next])return;if(invalid.size&&next!==page){toast(t("invalid_json"),true);return}page=next;draw();const scroll=document.querySelector(".content");if(scroll)scroll.scrollTop=0;if(next==="recommended"&&!recommendations.length){recommendations=await call("recommendations");draw()}if(next==="sessions"&&!session){await refreshSessions();await loadSession(sessionList[0]?.[0]||"legacy")}}
+async function navigate(next){if(!pages[next])return;if(invalid.size&&next!==page){toast(t("invalid_json"),true);return}page=next;draw();const scroll=document.querySelector(".content");if(scroll)scroll.scrollTop=0;if(next==="recommended"&&!recommendations.length){recommendations=await call("recommendations");draw()}if(next==="sessions"&&!session){await refreshSessions();if(sessionList.length)await loadSession(sessionList[0][0]);else draw()}}
 function draw(){
  if(!S)return;const previousScroll=document.querySelector(".content")?.scrollTop||0;root.replaceChildren();document.body.classList.toggle("aux",!isMain);document.documentElement.classList.toggle("aux",!isMain);
  if(view==="mini"){const header=append(el("div","head"),append(el("div","mini-brand"),el("span","mini-indicator"),el("b","","TunnelDeck")),row(win("main","mini-open","↗"),win("quit","mini-quit","⏻")));header.addEventListener("pointerdown",e=>{if(e.button===0&&!e.target.closest("button"))call("window",{action:"drag"}).catch(()=>{})});root.append(append(el("div","mini"),header,live("metrics"),live("gate")))}
@@ -310,6 +312,7 @@ async function runLayoutSmoke(pass,locale,dark){
   for(const step of [0,1,2,3,4,5]){page="welcome";wizardStep=step;draw();await nextFrame();check("welcome "+step)}
   for(const key of ["overview","profiles","discovery","recommended","sessions","settings","relay","diagnostics","updates"]){
    await navigate(key);await nextFrame();check(key);
+   if(key==="sessions"&&!session){session=await invoke("session_new");sessionBase=clone(session);selectedSession=session.id;draw();await nextFrame()}
    const sets={settings:["general","windows","network","checks","client","secrets","storage"],sessions:["checkpoint","runner","handoff"],relay:["queue","settings","targets"],diagnostics:["health","events","storage"]};
    for(const tab of sets[key]||[]){const node=document.getElementById("tab-"+key+"-"+tab);if(!node)throw Error("Missing "+key+"/"+tab);node.click();await nextFrame();if(tabs[key]!==tab)throw Error("Tab did not activate "+key+"/"+tab);check(key+"/"+tab)}
   }
@@ -320,6 +323,16 @@ async function runLayoutSmoke(pass,locale,dark){
   C=saved.C;base=saved.base;page="overview";dict=saved.dict;document.documentElement.lang=saved.locale;tabs=saved.tabs;wizardStep=saved.wizardStep;wizardId=saved.wizardId;wizardTarget=saved.wizardTarget;wizardNew=saved.wizardNew;session=saved.session;sessionBase=saved.sessionBase;selectedSession=saved.selectedSession;sessionList=saved.sessionList;sessionMeta=saved.sessionMeta;runnerReport=saved.runnerReport;summary=saved.summary;draw();
   try{await invoke("smoke_layout_report",{pass,error,width:document.documentElement.clientWidth,count})}catch(e){toast(e,true)}
  }
+}
+
+async function runAuxLayoutSmoke(){
+ if(isMain)return;
+ const target=document.querySelector(view==="mini"?".mini":".tray");let error="";
+ try{if(!target||target.scrollWidth>target.clientWidth+3||target.scrollHeight>target.clientHeight+3)throw Error("Auxiliary window overflow");
+  const bounds=target.getBoundingClientRect();for(const n of target.querySelectorAll(".head button,.metric,.gate-line,button#tray-hide,button#tray-quit")){const r=n.getBoundingClientRect();if(r.left<bounds.left-2||r.right>bounds.right+2||r.bottom>bounds.bottom+2)throw Error("Auxiliary control clipped "+(n.id||n.className))}
+  if(getComputedStyle(document.body).backgroundColor!=="rgba(0, 0, 0, 0)")throw Error("Auxiliary body is not transparent");
+ }catch(e){error=String(e)}
+ await invoke("smoke_aux_layout",{error});
 }
 
 // Native exit and update actions guard unsaved drafts; do not install a blocking browser unload dialog.

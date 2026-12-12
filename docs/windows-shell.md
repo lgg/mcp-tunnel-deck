@@ -17,3 +17,7 @@ On the affected Windows machine, test clean and migrated directories, repeat mai
 ## v0.6.1 storage fallback
 
 The private portable layout is unchanged. For a shared writable or untrusted parent ACL the runtime selects a separate owner-only workspace under LocalAppData, keyed by the canonical executable directory. The choice is sticky for that directory, including after ACL changes. The controller, managed binaries, bridge, data, logs and WebView2 cache use the same workspace. No untrusted legacy data, adapters or locales are automatically loaded; the main UI identifies the active directory and warns about adjacent legacy data. Move the old portable directory to a private location and review it for recovery; do not merge two data trees blindly. Manual verified EXE replacement at the same original path preserves fallback data. Automatic app replacement is forbidden there because another user could replace the target; release checks and managed client updates remain available. No junction, hardlink or parent ACL validation is disabled.
+
+## v0.6.2 UI pass
+
+See [UX implementation and acceptance roadmap](UX_REDESIGN_0.6.2.md). Native mini/tray transparency follows HomeRun; preserve the existing window lifecycle and position handling. Real packaged layout smoke covers both narrow RU/dark and standard EN/light surfaces, navigation, subtabs and welcome screens. Native desktop blur and physical input remain manual acceptance.
