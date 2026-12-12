@@ -20,11 +20,16 @@ struct Desktop{
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
 impl Desktop{
- fn snapshot(&self)->Result<Snapshot>{self.controller.snapshot.try_lock().map(|s|s.clone()).map_err(|_|anyhow!("Runtime snapshot busy; try again"))}
+ fn snapshot(&self)->Result<Snapshot>{read_runtime_snapshot(&self.controller.snapshot)}
  fn config(&self,s:&Snapshot)->Config{s.saved_config.clone().unwrap_or_else(||self.initial.clone())}
  fn send(&self,a:Action)->Result<Value>{if self.quitting.load(Ordering::Acquire){bail!("TunnelDeck is shutting down");}self.controller.tx.send(a).map_err(|_|anyhow!("Controller unavailable"))?;Ok(json!({"accepted":true}))}
  fn applying(&self,s:&Snapshot)->bool{self.save_inflight.lock().map(|pending|pending.as_ref().is_some_and(|(revision,id)|*revision==s.config_revision&&s.apply_id!=*id)).unwrap_or(true)}
  fn editable(&self,s:&Snapshot)->Result<()>{if s.startup_pending||s.updates.busy||s.updates.exit_for_update||self.quitting.load(Ordering::Acquire){bail!("Configuration is locked during startup/update/shutdown");}Ok(())}
+}
+fn read_runtime_snapshot(snapshot:&Mutex<Snapshot>)->Result<Snapshot>{
+ // The controller publishes an already constructed in-memory snapshot under this lock.
+ // Wait for that short critical section instead of rejecting an otherwise valid IPC request.
+ snapshot.lock().map(|s|s.clone()).map_err(|_|anyhow!("Runtime snapshot unavailable"))
 }
 type Shared=Arc<Desktop>;
 fn field<T:DeserializeOwned>(v:&Value,key:&str)->Result<T>{serde_json::from_value(v.get(key).cloned().ok_or_else(||anyhow!("Missing field: {key}"))?).with_context(||format!("Invalid field: {key}"))}
@@ -590,6 +595,17 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
 }
 fn icon_rgba()->Vec<u8>{let mut out=Vec::with_capacity(4096);for y in 0..32{for x in 0..32{let edge=(3..=28).contains(&x)&&(3..=28).contains(&y);let line=((7..=24).contains(&x)&&matches!(y,9|10|21|22))||((9..=22).contains(&y)&&matches!(x,7|8|23|24))||((13..=18).contains(&x)&&(14..=17).contains(&y));let v=if line{235}else{35};out.extend([v,v,v,if edge{255}else{0}]);}}out}
 #[cfg(test)]mod tests{use super::*;
+ #[test]fn snapshot_read_waits_for_inflight_publication(){
+  let snapshot=Mutex::new(Snapshot::default());let mut publishing=snapshot.lock().unwrap();
+  std::thread::scope(|scope|{
+   let(started,ready)=std::sync::mpsc::channel();let(done,result)=std::sync::mpsc::channel();let shared=&snapshot;
+   scope.spawn(move||{started.send(()).unwrap();done.send(read_runtime_snapshot(shared).map(|s|s.config_revision).unwrap()).unwrap();});
+   ready.recv().unwrap();let premature=result.recv_timeout(Duration::from_millis(50));
+   publishing.config_revision=7;drop(publishing);
+   assert!(matches!(premature,Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+   assert_eq!(result.recv_timeout(Duration::from_secs(2)).unwrap(),7);
+  });
+ }
  #[test]fn negative_monitor_coordinates(){assert_eq!(clamp_axis(-1500,350,-1920,1920,12),-1500);assert_eq!(clamp_axis(-2500,350,-1920,1920,12),-1908);}
  #[test]fn mini_snapshot_does_not_expose_config(){let v=view(&Snapshot::default(),&Config::default(),false);assert!(v.get("config").is_none());assert!(v.get("records").is_none());}
 }
