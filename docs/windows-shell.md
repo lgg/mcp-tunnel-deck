@@ -13,3 +13,7 @@ The exact portable executable is tested using actual frontend button dispatch th
 ## Physical acceptance
 
 On the affected Windows machine, test clean and migrated directories, repeat main/mini/tray switching and dragging across monitors/DPI boundaries, leave mini visible, test normal exit and update. Confirm actual startup stage in startup-error.txt if needed. Record results in #26. WebView2 must be installed. The exact original freeze stack was never captured; a passing VM test does not prove that the physical issue is gone.
+
+## v0.6.1 storage fallback
+
+The private portable layout is unchanged. For a shared writable or untrusted parent ACL the runtime selects a separate owner-only workspace under LocalAppData, keyed by the canonical executable directory. The choice is sticky for that directory, including after ACL changes. The controller, managed binaries, bridge, data, logs and WebView2 cache use the same workspace. No untrusted legacy data, adapters or locales are automatically loaded; the main UI identifies the active directory and warns about adjacent legacy data. Move the old portable directory to a private location and review it for recovery; do not merge two data trees blindly. Manual verified EXE replacement at the same original path preserves fallback data. Automatic app replacement is forbidden there because another user could replace the target; release checks and managed client updates remain available. No junction, hardlink or parent ACL validation is disabled.

@@ -1,7 +1,8 @@
 #![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
 use anyhow::Context;
 use mcp_tunnel_deck::{config::Config,platform,replace_app,relay::Queue,sessions,vault::{DpapiVault,SecretProvider}};
-use std::{fs,path::Path};
+use std::{fs,path::{Path,PathBuf},sync::OnceLock};
+static ERROR_LOCATION:OnceLock<PathBuf>=OnceLock::new();
 mod desktop;
 mod ui_io;
 fn main(){
@@ -11,9 +12,9 @@ fn main(){
  if let Err(error)=run(){
   let detail=format!("{error:#}").chars().take(3500).collect::<String>();
   eprintln!("{detail}");
-  if let Ok(exe)=std::env::current_exe(){if let Some(dir)=exe.parent(){let _=fs::write(dir.join("startup-error.txt"),format!("TunnelDeck {}\n{detail}\n",env!("CARGO_PKG_VERSION")));}}
+  let report=ERROR_LOCATION.get().filter(|path|mcp_tunnel_deck::config::atomic_write(path,format!("TunnelDeck {}\n{detail}\n",env!("CARGO_PKG_VERSION")).as_bytes()).is_ok());
   #[cfg(windows)]if !headless{
-   let summary=format!("TunnelDeck could not start.\n\n{}\n\nDetails: startup-error.txt beside TunnelDeck.exe. Review before sharing.",error.to_string());
+   let summary=format!("TunnelDeck could not start.\n\n{detail}\n\n{}",report.map(|p|format!("Details: {}. Review before sharing.",p.display())).unwrap_or_else(||"No safe error-log location was available.".into()));
    let message:Vec<u16>=summary.encode_utf16().filter(|v|*v!=0).chain(Some(0)).collect();
    let title:Vec<u16>="TunnelDeck".encode_utf16().chain(Some(0)).collect();
    unsafe{windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),message.as_ptr(),title.as_ptr(),windows_sys::Win32::UI::WindowsAndMessaging::MB_OK|windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR);}
@@ -43,7 +44,8 @@ fn run()->anyhow::Result<()> {
         let settings=mcp_tunnel_deck::bridge::Settings::load(path)?;
         let exe=std::env::current_exe()?;let portable=exe.parent().ok_or_else(||anyhow::anyhow!("Missing portable directory"))?;
         let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-        return rt.block_on(mcp_tunnel_deck::bridge::run(settings,&portable.join("data/secrets")));
+        let layout=platform::storage_for(portable).context("Bridge: select trusted data directory")?;
+        return rt.block_on(mcp_tunnel_deck::bridge::run(settings,&layout.data().join("secrets")));
     }
     if args.first().and_then(|s|s.to_str())==Some("--apply-update"){
         anyhow::ensure!(args.len()==5,"Invalid update arguments");
@@ -56,22 +58,25 @@ fn run()->anyhow::Result<()> {
     let autostart=args.first().and_then(|s|s.to_str())==Some("--autostart");
     let smoke=args.iter().any(|a|a=="--smoke-gui");
     let portable=std::env::current_exe()?.parent().context("No executable directory")?.to_path_buf();
-    let root=portable.join("data");
-    platform::secure_private_directory(&root).context("Startup: secure data directory")?;
+    let layout=platform::storage_for(&portable).context("Startup: select secure data directory")?;
+    anyhow::ensure!(!layout.fallback||post_update.is_none(),"Cannot finish a portable update in relocated storage; restore the original private directory");
+    let root=layout.data();
+    let workspace=layout.workspace.clone();
+    let _=ERROR_LOCATION.set(workspace.join("startup-error.txt"));
     let lock_path=root.join("instance.lock");
     anyhow::ensure!(!lock_path.exists()||sessions::plain_file_for_ui(&lock_path),"Startup: invalid instance lock path");
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(&lock_path).context("Startup: open instance lock")?;
     fs2::FileExt::try_lock_exclusive(&lock).context("Startup: another instance is running or the lock cannot be acquired")?;
     if post_update.is_none()&&replace_app::helper_active(&root){anyhow::bail!("Startup: an update helper is still active; do not start a second instance");}
     platform::secure_private_tree(&root).context("Startup: protect existing data (NTFS ownership, ACL and link checks)")?;
-    platform::secure_private_tree(&portable.join("logs")).context("Startup: protect logs directory")?;
+    platform::secure_private_tree(&workspace.join("logs")).context("Startup: protect logs directory")?;
     replace_app::cleanup_helpers(&root);
     let config=Config::load(&root.join("config.json")).context("Startup: load and validate config.json")?;
     if require_intent{let nonce=post_update.as_deref().context("Startup: missing update nonce")?;anyhow::ensure!(replace_app::helper_active(&root)&&mcp_tunnel_deck::update_resume::Plan::read(&root,&config,nonce)?.is_some(),"Startup: approved update transaction is not active");}
     if smoke{anyhow::ensure!(!config.relay_enabled&&!config.profiles.iter().any(|p|p.auto_start),"Smoke requires no managed autostart");}
     if !root.join("config.json").exists(){config.save(&root.join("config.json")).context("Startup: write initial configuration")?;}
     // Browser cache is deliberately separate from protected config/vault data and the updater.
-    let webview=portable.join("webview-cache");
+    let webview=workspace.join("webview-cache");
     platform::secure_private_directory(&webview).context("Startup: secure WebView2 cache directory")?;
-    desktop::run(config,root,portable,webview,lock,autostart,post_update,require_intent,smoke).context("Startup: Tauri/WebView2 desktop")
+    desktop::run(config,root,workspace,webview,lock,autostart,post_update,require_intent,smoke,layout.fallback,layout.legacy_data).context("Startup: Tauri/WebView2 desktop")
 }

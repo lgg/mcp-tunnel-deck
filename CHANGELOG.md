@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.1 — Safe startup from shared Windows folders
+
+- Select a stable private per-user workspace when the portable parent is writable by other users; keep ordinary private portable layouts unchanged.
+- Keep existing untrusted adjacent data untouched, show its presence and the active data directory, and use the same storage for the bridge and desktop.
+- Keep managed client updates and release checks available. Automatic application replacement remains restricted to private portable folders; use manual verified updates at the same executable path in fallback mode.
+- Exercise shared-parent startup and storage reuse without relaxing ACL or updater regression tests.
+
 ## v0.6.0 — Tauri desktop migration
 
 - Replace egui/eframe, WGPU and the custom Win32 shell with Tauri 2 and bundled local WebView2 views, matching the HomeRun architecture.

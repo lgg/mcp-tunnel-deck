@@ -51,12 +51,12 @@ Automatic MCP checks default to every 12 hours. Select Events only, 15 minutes, 
 ## Getting started
 
 1. Download the latest **TunnelDeck-vX.Y.Z-windows-x64.zip** from [Releases](https://github.com/lgg/mcp-tunnel-deck/releases/latest).
-2. Extract into a private, user-owned writable local NTFS directory and run **TunnelDeck.exe**. No installer or elevation is required.
+2. Extract into a writable local NTFS directory and run **TunnelDeck.exe**. No installer or elevation is required.
 3. Review the default BrowserOS Neo and Mobile MCP profiles in **Profiles**, or use **Discovery** to inspect your existing services.
 4. Save your profile configuration. Existing services start in observe-only mode; managed launch, tunnels, Relay and Windows autostart require explicit configuration.
 5. Use the tray icon or Mini View to monitor your services without keeping the main dashboard open.
 
-Windows requires the Microsoft Edge WebView2 Runtime (normally already present on Windows 10/11). If startup fails, review `startup-error.txt` beside the executable for the exact failed stage. Use a private local NTFS directory, not a shared or redirected folder. See [Windows acceptance & migration](docs/windows-acceptance.md) for existing tunnel profiles and troubleshooting.
+Windows requires the Microsoft Edge WebView2 Runtime (normally already present on Windows 10/11). If startup fails, review `startup-error.txt` beside the executable for the exact failed stage. Private folders keep data beside the executable. If the parent is writable by other users, TunnelDeck uses `%LOCALAPPDATA%\\TunnelDeck-Data\\<installation-key>` instead, shows the active data folder, and requires manual executable replacement at the same path. Existing adjacent data is never silently imported or deleted. Redirected and non-local paths remain unsupported. Before a manual update, close TunnelDeck and verify the release checksum. See [Windows acceptance & migration](docs/windows-acceptance.md) for existing tunnel profiles and troubleshooting.
 
 ### Tunnel providers
 
