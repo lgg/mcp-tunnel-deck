@@ -117,15 +117,15 @@ fn display_only(previous:&Config,next:&Config)->bool{
 fn local_delta(previous:&Config,next:&Config,all:&BTreeMap<String,Supervisor>)->Option<Config>{
  let mut same=previous.clone();same.profiles=next.profiles.clone();
  if serde_json::to_value(same).ok()!=serde_json::to_value(next).ok(){return None;}
- let mut delta=next.clone();delta.profiles.clear();
+ let mut delta=next.clone();delta.profiles.clear();let mut removed=false;
  for old in &previous.profiles{
-  let new=next.profiles.iter().find(|p|p.id==old.id)?;
+  let Some(new)=next.profiles.iter().find(|p|p.id==old.id)else{if old.origin!=discovery::Origin::Local||old.mode!=LaunchMode::Observe||old.tunnel.is_some()||all.get(&old.id).is_none_or(|s|s.desired||s.pid().is_some())||previous.profiles.iter().any(|p|p.depends_on.contains(&old.id)){return None;}removed=true;continue;};
   if serde_json::to_value(old).ok()==serde_json::to_value(new).ok(){continue;}
   if old.origin!=discovery::Origin::Local||new.origin!=discovery::Origin::Local||old.tunnel.is_some()!=new.tunnel.is_some()||all.get(&old.id).is_none_or(|s|s.desired||s.pid().is_some())||previous.profiles.iter().any(|p|p.depends_on.contains(&old.id)&&(all.get(&p.id).is_none_or(|s|s.desired||s.pid().is_some())||ProbeKey::of(old)!=ProbeKey::of(new))){return None;}
   delta.profiles.push(new.clone());
  }
  for p in &next.profiles{if !previous.profiles.iter().any(|v|v.id==p.id){if p.origin!=discovery::Origin::Local{return None;}delta.profiles.push(p.clone());}}
- if delta.profiles.is_empty(){return None;}Some(delta)
+ if delta.profiles.is_empty()&&!removed{return None;}Some(delta)
 }
 fn client_only(previous:&Config,next:&Config)->bool{let mut same=previous.clone();same.tunnel_client=next.tunnel_client.clone();serde_json::to_value(same).ok()==serde_json::to_value(next).ok()}
 fn client_install_allowed(config:&Config,all:&BTreeMap<String,Supervisor>)->bool{
@@ -249,6 +249,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                             match save_config(&config,&next,&root){
                              Ok(())=>{
                               if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}
+                              let removed:Vec<_>=config.profiles.iter().filter(|p|!next.profiles.iter().any(|v|v.id==p.id)).map(|p|p.id.clone()).collect();for id in removed{all.remove(&id);health.remove(&id);tunnel_health.remove(&id);if let Some(f)=forwards.remove(&id){f.close().await;}}
                               let keys=next.profiles.iter().filter_map(ProbeKey::of).collect();for changed in &delta.profiles{if let Some(old)=config.profiles.iter().find(|p|p.id==changed.id){if checks.invalidate_origin(old){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}}}if checks.retain_keys(&keys){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}
                               config_checks(&mut checks,&config,&next,&draft_checks);draft_checks.clear();draft_keys.clear();
                               let (new,mut extra)=make_supervisors(&delta,&portable,&vault).await;
@@ -538,6 +539,12 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
   next.profiles[1].name="Edited".into();assert_eq!(local_delta(&old,&next,&all).unwrap().profiles.len(),2);
   all.get_mut("mobile-mcp").unwrap().desired=true;assert!(local_delta(&old,&next,&all).is_none());
   next.profiles[1]=old.profiles[1].clone();next.ip.enabled=!next.ip.enabled;assert!(local_delta(&old,&next,&all).is_none());
+ }
+ #[test]fn removing_unconfigured_observation_preserves_unrelated_process(){
+  let old=Config::default();let mut all=old.profiles.iter().map(|p|(p.id.clone(),Supervisor::new(p.clone()))).collect::<BTreeMap<_,_>>();
+  all.get_mut("browser-neo").unwrap().desired=true;let mut next=old.clone();next.profiles.retain(|p|p.id!="mobile-mcp");
+  assert!(local_delta(&old,&next,&all).is_some());all.get_mut("mobile-mcp").unwrap().desired=true;assert!(local_delta(&old,&next,&all).is_none());
+  all.get_mut("mobile-mcp").unwrap().desired=false;let mut linked=old.clone();linked.profiles.push(tunnel::new_binding(&linked,Some("mobile-mcp")).unwrap());assert!(local_delta(&linked,&next,&all).is_none());
  }
  #[test]fn installing_client_does_not_require_stopping_local_mcp(){
   let mut c=Config::default();let mut all=c.profiles.iter().map(|p|(p.id.clone(),Supervisor::new(p.clone()))).collect::<BTreeMap<_,_>>();

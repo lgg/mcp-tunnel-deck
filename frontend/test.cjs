@@ -50,3 +50,10 @@ assert.equal(vm.runInContext('miniDragDistance({pointerId:1,clientX:0,clientY:0}
 assert.equal(vm.runInContext('miniDragDistance({pointerId:1,clientX:0,clientY:0},{pointerId:1,buttons:0,clientX:10,clientY:0})',env),false);
 assert.equal(vm.runInContext('(()=>{wizardId="one";wizardTarget="";const a=credentialScope();wizardId="two";return a!==credentialScope()})()',env),true);
 assert.equal(vm.runInContext('(()=>{resetRuntime({id:"desktop-commander",endpoint:"http://127.0.0.1:9043/mcp",mode:"direct",executable:"D:/TunnelDeck.exe",env:{TUNNELDECK_ADAPTER_RUNTIME:"D:/node/node.exe"}},"desktop-commander");return setupPath})()',env),"D:/node/node.exe");
+
+assert.equal(vm.runInContext('removablePlaceholder("x",["x"],[{id:"x",mode:"observe",origin:"local"}],[])',env),true);
+assert.equal(vm.runInContext('removablePlaceholder("x",[],[{id:"x",mode:"observe",origin:"local"}],[])',env),false);
+assert.equal(vm.runInContext('removablePlaceholder("x",["x"],[{id:"x",mode:"direct",origin:"local"}],[])',env),false);
+assert.equal(vm.runInContext('removablePlaceholder("x",["x"],[{id:"x",mode:"observe",origin:"local"},{id:"t",depends_on:["x"]}],[])',env),false);
+assert.equal(vm.runInContext('removablePlaceholder("x",["x"],[{id:"x",mode:"observe",origin:"local"}],[{id:"x",desired:true}])',env),false);
+assert.equal(vm.runInContext('(()=>{base={profiles:[{id:"x",mode:"observe",endpoint:"http://127.0.0.1:9020/mcp"}]};restoreSetup({step:2,id:"x",choice:"mobile-mcp",created:["x"],draft:{path:"D:/node/node.exe",adb:"D:/adb.exe",port:9040,restart:false,autoStart:true,stop:false}});return setupPath==="D:/node/node.exe"&&setupAdbPath==="D:/adb.exe"&&setupPort===9040&&!setupRestart&&setupAutostart&&!setupStop&&setupCreated.includes("x")})()',env),true);
