@@ -23,4 +23,13 @@ assert.equal(vm.runInContext('entryTone({healthy:false,mcp:"probe_timeout"})',en
 assert.equal(vm.runInContext('entryTone({provider:"OpenAI",healthy:false,mcp:"probe_timeout"})',env),false);
 assert.equal(vm.runInContext('entryStatus({mode:"observe",state:"external"})',env),"health_unknown");
 assert.equal(vm.runInContext('entryStatus({provider:"OpenAI",healthy:true,state:"running"})',env),"provider_ready");
-console.log("28 frontend helper, locale and status assertions passed");
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(Object.keys(pages))',env)).filter(k=>k==="welcome"||k==="settings"),["welcome","settings"]);
+assert.equal(vm.runInContext('Object.keys(pages)[0]',env),"welcome");
+assert.equal(vm.runInContext('Object.keys(pages).at(-1)',env),"settings");
+assert.equal(vm.runInContext('builtins.length',env),5);
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(pendingTunnelIds(["a","b","c"],["b"],[{id:"a",endpoint:"http://127.0.0.1:8000/mcp"},{id:"b",endpoint:"http://127.0.0.1:8001/mcp"}]))',env)),["a"]);
+assert.equal(vm.runInContext('connectionGroups([{id:"a"},{id:"t",tunnel:{},depends_on:["a"]},{id:"u",tunnel:{},depends_on:["x"]}]).groups[0].tunnels[0].id',env),"t");
+assert.equal(vm.runInContext('connectionGroups([{id:"a"},{id:"u",tunnel:{},depends_on:["x"]}]).unlinked[0].id',env),"u");
+assert.equal(vm.runInContext('JSON.stringify(setupProgress()).includes("credentials")',env),false);
+for(const k of [...new Set(src.match(/["'][a-z][a-z0-9_]*_ui["']/g)||[])].map(k=>k.slice(1,-1)))assert.ok(en[k]&&ru[k],k);
+console.log("Frontend helpers, five adapters, locale parity and setup state assertions passed");

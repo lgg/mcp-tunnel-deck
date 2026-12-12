@@ -97,3 +97,12 @@ async fn start_tree(mode:&str,dir:&Path)->(Supervisor,ProcessHandle,ProcessHandl
  let child=ProcessHandle::open(marker(&f).await.parse().unwrap());task.abort();assert!(task.await.unwrap_err().is_cancelled());assert_eq!(child.wait(5000),0,"runner cancellation must terminate owned descendants");
  runner::mark_uncertain(d.path(),&id).unwrap();assert!(runner::state(d.path(),&id).unwrap().unwrap().uncertain());
 }
+
+#[tokio::test]async fn browser_monitor_preserves_external_process_and_restart_targets_exact_executable(){
+ let d=tempfile::tempdir().unwrap();let a=d.path().join("a");let b=d.path().join("b");std::fs::create_dir(&a).unwrap();std::fs::create_dir(&b).unwrap();
+ let a=a.join("browseros.exe");let b=b.join("browseros.exe");std::fs::copy(exe(),&a).unwrap();std::fs::copy(exe(),&b).unwrap();
+ let mut first=tokio::process::Command::new(&a).arg("sleep").kill_on_drop(true).spawn().unwrap();let mut second=tokio::process::Command::new(&b).arg("sleep").kill_on_drop(true).spawn().unwrap();
+ let pid=first.id().unwrap();let other=second.id().unwrap();let ids=mcp_tunnel_deck::platform::browser_pids(&a).unwrap();assert!(ids.contains(&pid));assert!(!ids.contains(&other));
+ let mut p=direct(vec![],d.path());p.executable=a.to_string_lossy().into_owned();p.browser_watch=true;let mut s=Supervisor::new(p);s.request_start();s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;
+ assert_eq!(s.runtime_pid(),Some(pid));s.stop().await;assert!(first.try_wait().unwrap().is_none());mcp_tunnel_deck::platform::stop_browser(&a).unwrap();assert!(tokio::time::timeout(Duration::from_secs(4),first.wait()).await.unwrap().is_ok());assert!(second.try_wait().unwrap().is_none());second.kill().await.unwrap();
+}
