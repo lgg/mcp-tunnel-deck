@@ -547,3 +547,22 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 }
 
 #[cfg(test)]#[test]fn stop_pair_is_opt_in_and_tunnel_only_is_independent(){let mut c=Config::default();let p=tunnel::new_binding(&c,Some("mobile-mcp")).unwrap();let id=p.id.clone();c.profiles.push(p);assert_eq!(pair_stop_order(&id,&c),vec![id.clone()]);c.profiles[1].stop_with_tunnel=true;assert_eq!(pair_stop_order(&id,&c),vec![id.clone(),"mobile-mcp".to_owned()]);assert_eq!(dependent_stop_order(&id,&c),vec![id]);}
+
+#[cfg(all(test,windows))]mod incremental_workflow_runtime_tests{
+ use super::*;
+ fn wait_for(c:&Controller,check:impl Fn(&Snapshot)->bool){let start=Instant::now();loop{if c.snapshot.lock().ok().is_some_and(|s|check(&s)){break;}assert!(start.elapsed()<Duration::from_secs(12),"Runtime did not reach expected state");std::thread::sleep(Duration::from_millis(100));}}
+ #[test]fn adding_tunnel_and_selecting_client_keeps_unrelated_process(){
+  let temp=tempfile::tempdir().unwrap();let root=temp.path().join("data");let mut cfg=Config::default();
+  let p=cfg.profiles.iter_mut().find(|p|p.id=="browser-neo").unwrap();p.endpoint.clear();p.mode=LaunchMode::Cmd;p.shell_command="ping -n 55 127.0.0.1 > nul".into();p.hide_console=true;p.auto_start=true;
+  cfg.save(&root.join("config.json")).unwrap();let c=Controller::launch(cfg.clone(),root,false).unwrap();
+  wait_for(&c,|s|s.entries.iter().find(|e|e.id=="browser-neo").and_then(|e|e.pid).is_some());
+  let pid=c.snapshot.lock().unwrap().entries.iter().find(|e|e.id=="browser-neo").unwrap().pid;
+  cfg.profiles.push(tunnel::new_binding(&cfg,Some("mobile-mcp")).unwrap());
+  c.tx.send(Action::Apply(cfg.clone(),0)).unwrap();wait_for(&c,|s|s.config_revision==1);
+  assert_eq!(c.snapshot.lock().unwrap().entries.iter().find(|e|e.id=="browser-neo").unwrap().pid,pid);
+  let mut stale=cfg.clone();stale.dark=!stale.dark;c.tx.send(Action::Apply(stale,0)).unwrap();wait_for(&c,|s|s.message.contains("Configuration changed"));assert_eq!(c.snapshot.lock().unwrap().config_revision,1);
+  cfg.tunnel_client.external_exe=temp.path().join("tunnel-client.exe");c.tx.send(Action::Apply(cfg,1)).unwrap();wait_for(&c,|s|s.config_revision==2);
+  assert_eq!(c.snapshot.lock().unwrap().entries.iter().find(|e|e.id=="browser-neo").unwrap().pid,pid);
+  c.tx.send(Action::StopAll).unwrap();drop(c);
+ }
+}

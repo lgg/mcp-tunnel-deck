@@ -131,7 +131,7 @@ pub async fn node_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_st
  if !output.status.success()||version.major<if android{22}else{20}{bail!("Node.js version is too old");}
  let mut cmd=tokio::process::Command::new(&node);cmd.arg(&npx).arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(5)).await?;if !output.status.success()||semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim()).is_err(){bail!("Unable to verify NPX");}
  let endpoint=format!("http://127.0.0.1:{port}/mcp");
- // Never silently change credentials or dependency references on an existing profile.
+ // Rebuild the explicitly selected built-in launch profile. Replace its old environment and probe token, preserving dependencies.
  p.env.clear();p.secret_env.clear();p.probe_auth_secret.clear();p.endpoint=endpoint;p.mode=LaunchMode::Direct;p.browser_watch=false;p.executable=node.to_string_lossy().into_owned();
  p.args=if android{vec![npx.to_string_lossy().into_owned(),"-y".into(),"@us-all/android-mcp@1.14.4".into()]}else{vec![npx.to_string_lossy().into_owned(),"-y".into(),MOBILE_PACKAGE.into(),"--listen".into(),format!("127.0.0.1:{port}")]};
  if android{p.env.insert("MCP_TRANSPORT".into(),"http".into());p.env.insert("MCP_HTTP_PORT".into(),port.to_string());p.env.insert("MCP_HTTP_HOST".into(),"127.0.0.1".into());p.env.insert("ANDROID_MCP_ALLOW_WRITE".into(),"false".into());p.env.insert("ANDROID_MCP_ALLOW_SHELL".into(),"false".into());p.env.insert("MCP_HTTP_SKIP_AUTH".into(),"false".into());let secret=format!("{}-local-auth",p.id);p.probe_auth_secret=secret.clone();p.secret_env.insert("MCP_HTTP_TOKEN".into(),secret);}
