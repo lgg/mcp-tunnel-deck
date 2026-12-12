@@ -17,7 +17,7 @@ impl ClientSettings{
             ClientMode::External=>self.external_exe.clone(),
             ClientMode::Managed=>{crate::updates::parse_tag(&self.managed_version)?;find_binary(&portable.join("bin/tunnel-client").join(&self.managed_version),"tunnel-client.exe")?}
         };
-        if !path.is_absolute()||!path.is_file(){bail!("Select a valid tunnel-client executable or install the managed client");}
+        if !path.is_absolute()||!crate::sessions::plain_file(&path){bail!("Select a valid tunnel-client executable or install the managed client");}
         Ok(path)
     }
 }

@@ -121,18 +121,19 @@ pub async fn mobile_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_
  let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(5)).await?;
  let version=semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v')).context("Unrecognized Node.js version")?;
  if !output.status.success()||version.major<20{bail!("Mobile MCP requires Node.js 20 or newer");}
+ let mut cmd=tokio::process::Command::new(&node);cmd.arg(&npx).arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(5)).await?;if !output.status.success()||semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim()).is_err(){bail!("Unable to verify NPX");}
  let endpoint=format!("http://127.0.0.1:{port}/mcp");
  // Never silently change credentials or dependency references on an existing profile.
  p.endpoint=endpoint;p.mode=LaunchMode::Direct;p.executable=node.to_string_lossy().into_owned();
  p.args=vec![npx.to_string_lossy().into_owned(),"-y".into(),MOBILE_PACKAGE.into(),"--listen".into(),format!("127.0.0.1:{port}")];
  p.shell_command.clear();p.cwd=None;p.hide_console=true;p.restart=restart;p.auto_start=auto_start;
- p.env.insert("MOBILEMCP_DISABLE_TELEMETRY".into(),"1".into());
+ if let Some(adb)=runtime_candidates().adb{if let Some(dir)=adb.parent(){let mut paths=vec![dir.to_path_buf()];if let Some(old)=p.env.iter().find(|(k,_)|k.eq_ignore_ascii_case("PATH")).map(|(_,v)|v.clone()).or_else(||std::env::var("PATH").ok()){paths.extend(std::env::split_paths(&old));}p.env.retain(|k,_|!k.eq_ignore_ascii_case("PATH"));p.env.insert("PATH".into(),std::env::join_paths(paths)?.to_string_lossy().into_owned());}}
  p.validate()?;Ok(p)
 }
 pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Result<Profile>{
  if p.tunnel.is_some()||p.origin!=crate::discovery::Origin::Local{bail!("Choose a local MCP profile");}
  let exe=candidate(exe).context("Select the installed BrowserOS executable")?;
- if !exe.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("exe")){bail!("Select a Windows executable");}
+ if !exe.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("browseros.exe")||v.eq_ignore_ascii_case("browseros-neo.exe")){bail!("Select browseros.exe or browseros-neo.exe");}
  p.mode=LaunchMode::Direct;p.executable=exe.to_string_lossy().into_owned();p.args.clear();p.shell_command.clear();p.cwd=None;p.hide_console=false;p.restart=restart;p.auto_start=auto_start;p.validate()?;Ok(p)
 }
 #[cfg(test)]mod runtime_tests{
