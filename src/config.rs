@@ -138,7 +138,9 @@ impl Config {
             if let Some(f)=&t.profile_file{let key=format!("{}:{}",f.to_string_lossy().to_ascii_lowercase(),if t.provider==crate::tunnel_provider::Kind::Ngrok{t.provider_name.as_str()}else{""});if !profile_files.insert(key){bail!("Duplicate imported tunnel profile");}}
         } }
         if route_ports.iter().any(|port|health_ports.contains(port)){bail!("LAN relay port conflicts with a tunnel health port");}
-        for p in &self.profiles{if let Some(router)=&p.router{router.validate_links(self,&p.id)?;}}
+        for p in &self.profiles{if let Some(router)=&p.router{router.validate_links(self,&p.id)?;}
+            if p.tunnel.is_some(){for id in &p.depends_on{if let Some(router)=self.profiles.iter().find(|r|&r.id==id&&r.router.is_some()){anyhow::ensure!(p.origin==router.origin&&p.endpoint_url()?==router.endpoint_url()?&&p.probe_auth_secret==router.probe_auth_secret,"Linked tunnel must use its router endpoint and credential reference");}}}
+        }
         self.start_order()?;
         Ok(())
     }

@@ -133,12 +133,13 @@ fn live_profile_fields(target:&mut crate::config::Profile,next:&crate::config::P
 }
 fn rebuild_ids(old:&Config,next:&Config)->BTreeSet<String>{
  let client_changed=!same_json(&old.tunnel_client,&next.tunnel_client);
+ let ip_changed=!same_json(&old.ip,&next.ip);
  let mut ids=BTreeSet::new();
  for p in &old.profiles{
   match next.profiles.iter().find(|n|n.id==p.id){
    None=>{ids.insert(p.id.clone());},
    Some(n)=>{let mut comparison=p.clone();live_profile_fields(&mut comparison,n);
-    if !same_json(&comparison,n)||(client_changed&&n.mode==LaunchMode::Direct&&n.tunnel.as_ref().is_some_and(|t|t.provider.is_default())){ids.insert(p.id.clone());}
+    if !same_json(&comparison,n)||(ip_changed&&n.router.is_some())||(client_changed&&n.mode==LaunchMode::Direct&&n.tunnel.as_ref().is_some_and(|t|t.provider.is_default())){ids.insert(p.id.clone());}
    }
   }
  }
@@ -332,7 +333,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                                 generation=generation.wrapping_add(1);health_pending=false;gate_pending=false;health_time=None;network_at=None;
                             }
                             for p in &next.profiles{if !rebuild.contains(&p.id){if let Some(s)=all.get_mut(&p.id){live_profile_fields(&mut s.profile,p);}}}
-                            if web.as_mut().is_some_and(|s|s.reconcile(&next)){persist_web(&web,&web_path,&mut web_error);}
+                            if web.as_mut().is_some_and(|s|s.reconcile(&next)|s.mark(Some(&rebuild),StaleReason::RuntimeChanged)){persist_web(&web,&web_path,&mut web_error);}
                             if client_changed{update.version.clear();update.client_message.clear();}
                             config=next;config_revision=config_revision.wrapping_add(1);message="Configuration saved".into();
                         }

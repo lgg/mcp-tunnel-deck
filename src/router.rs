@@ -155,7 +155,10 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
  let plan:Plan=serde_json::from_slice(&bytes)?;let config=Config::load(&root.join("config.json"))?;
  anyhow::ensure!(config.profiles.iter().any(|p|p.router.as_ref()==Some(&plan)),"Router plan is not part of the current saved configuration");plan.binary.verify_registered(root)?;
  let vault=crate::vault::DpapiVault::new(root.join("secrets"));let ingress=read_token(&vault,&plan.ingress_secret)?;
- anyhow::ensure!(config.ip.check(&crate::gate::HttpsIpProvider::new(config.ip.lookup_url.clone())).await.permits_start(),"IP guard blocks router startup");
+ let policy=config.ip.clone();let provider=crate::gate::HttpsIpProvider::new(policy.lookup_url.clone());
+ let gate=policy.check(&provider).await;
+ let initial=crate::gate::Authorization::from_gate(policy.enabled,&gate,Some(crate::gate::ObservedAt::now()));
+ anyhow::ensure!(initial.permits(),"IP guard blocks router startup");
  // Expose only the exact MCP route. Upstream admin/health paths and the
  // internal token are inaccessible through the user's tunnel endpoint.
  let private=std::net::TcpListener::bind(("127.0.0.1",0))?;let internal_port=private.local_addr()?.port();
@@ -168,14 +171,46 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
   let http=discovery::router_client(&target,source.origin).await?;
   let token=zeroize::Zeroizing::new(crate::lan_forwarder::new_capability());
   let upstream=if source.secret_ref.is_empty(){None}else{Some(read_token(&vault,&source.secret_ref)?)};
-  let guard=crate::lan_forwarder::Forwarder::start_router(target,http,token.as_str(),upstream.as_ref().map(|v|v.as_str())).await?;guard.set_enabled(true);
+  let guard=crate::lan_forwarder::Forwarder::start_router(target,http,token.as_str(),upstream.as_ref().map(|v|v.as_str())).await?;guard.set_authorization(initial);
   routes.insert(source.selection.namespace.clone(),guard.url().to_owned());caps.insert(env_key(&source.selection.namespace),token);guards.push(guard);
  }
  let scratch=tempfile::tempdir_in(root)?;let file=scratch.path().join("proxy.toml");crate::config::atomic_write(&file,plan.render_routes(Some(&routes),internal_port)?.as_bytes())?;
  let mut cmd=command(&plan,&file);cmd.env(INGRESS_ENV,internal.as_str()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
  for(key,token)in &caps{cmd.env(key,token.as_str());}
  let mut wrapped=crate::owned_process::command(cmd,true);drop(private);let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Unable to launch pinned MCP router")?;
- ingress_guard.set_enabled(true);let status=child.wait_root().await?;ingress_guard.close().await;for guard in guards{guard.close().await;}anyhow::ensure!(status.success(),"Pinned MCP router exited: {status}");Ok(())
+ let ready=std::sync::atomic::AtomicBool::new(false);
+ let lease=std::sync::Mutex::new(initial);
+ let status={
+  let monitor=async{
+   if !policy.enabled{std::future::pending::<()>().await;}
+   loop{
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let gate=policy.check(&provider).await;
+    let next=crate::gate::Authorization::from_gate(true,&gate,Some(crate::gate::ObservedAt::now()));
+    if let Ok(mut current)=lease.lock(){*current=next;for guard in &guards{guard.set_authorization(next);}if ready.load(std::sync::atomic::Ordering::Acquire){ingress_guard.set_authorization(next);}}
+   }
+  };
+  let serve=async{
+   wait_owned_listener(&mut child,internal_port).await?;
+   {let current=lease.lock().map_err(|_|anyhow::anyhow!("Router authorization unavailable"))?;ready.store(true,std::sync::atomic::Ordering::Release);ingress_guard.set_authorization(*current);}
+   Ok::<_,anyhow::Error>(child.wait_root().await?)
+  };
+  tokio::select!{result=serve=>result?,_=monitor=>unreachable!()}
+ };
+ ingress_guard.close().await;for guard in guards{guard.close().await;}anyhow::ensure!(status.success(),"Pinned MCP router exited: {status}");Ok(())
+}
+async fn wait_owned_listener(child:&mut crate::owned_process::OwnedChild,port:u16)->Result<()>{
+ #[cfg(windows)]{
+  let pid=child.id().context("Pinned router has no process ID")?;
+  let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(110);
+  loop{
+   anyhow::ensure!(child.try_wait_root()?.is_none(),"Pinned router exited before opening its listener");
+   if discovery::owns_loopback_listener(port,pid).await?{return Ok(());}
+   anyhow::ensure!(tokio::time::Instant::now()<deadline,"Pinned router did not open its owned loopback listener");
+   tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+  }
+ }
+ #[cfg(not(windows))]{let _=(child,port);anyhow::bail!("Router listener ownership verification requires Windows");}
 }
 #[cfg(test)]mod tests{
  use super::*;

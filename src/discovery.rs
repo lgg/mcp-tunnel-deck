@@ -224,7 +224,7 @@ pub async fn probe_origin(input:&str,origin:Origin,authorized:bool,metadata:bool
  }}
 }
 #[cfg(windows)]
-fn native_listeners()->Result<Vec<Listener>>{
+fn native_listeners(filter:Option<(u16,u32)>)->Result<Vec<Listener>>{
  use windows_sys::Win32::{NetworkManagement::IpHelper::{GetExtendedTcpTable,TCP_TABLE_OWNER_PID_LISTENER,MIB_TCPROW_OWNER_PID,MIB_TCP6ROW_OWNER_PID},Networking::WinSock::{AF_INET,AF_INET6},Foundation::ERROR_INSUFFICIENT_BUFFER};
  use std::mem::size_of;
  let mut result=Vec::new();
@@ -251,13 +251,16 @@ fn native_listeners()->Result<Vec<Listener>>{
     let v=unsafe{std::ptr::read_unaligned(row.cast::<MIB_TCP6ROW_OWNER_PID>())};
     (IpAddr::V6(std::net::Ipv6Addr::from(v.ucLocalAddr)),u16::from_be(v.dwLocalPort as u16),v.dwOwningPid)
    };
+   if let Some((wanted_port,wanted_pid))=filter{if port!=wanted_port||pid!=wanted_pid||ip!=IpAddr::V4(std::net::Ipv4Addr::LOCALHOST){continue;}}
    if ip.is_loopback()||ip.is_unspecified(){result.push(Listener{local_address:ip.to_string(),local_port:port,owning_process:pid,process_name:String::new()});if result.len()>=256{break;}}
   }
  }
  Ok(result)
 }
 #[cfg(windows)]
-pub async fn listeners()->Result<Vec<Listener>>{tokio::task::spawn_blocking(native_listeners).await?}
+pub async fn listeners()->Result<Vec<Listener>>{tokio::task::spawn_blocking(||native_listeners(None)).await?}
+#[cfg(windows)]
+pub(crate) async fn owns_loopback_listener(port:u16,pid:u32)->Result<bool>{Ok(!tokio::task::spawn_blocking(move||native_listeners(Some((port,pid)))).await??.is_empty())}
 #[cfg(not(windows))]
 pub async fn listeners()->Result<Vec<Listener>>{Ok(vec![])}
 #[derive(Clone,Debug,Serialize,PartialEq,Eq)]
