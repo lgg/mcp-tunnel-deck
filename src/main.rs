@@ -7,6 +7,7 @@ use mcp_tunnel_deck::{tunnel,platform,replace_app,relay::Queue,i18n,recommended,
 use zeroize::Zeroizing;
 mod ui_design;
 mod ui_draft;
+mod ui_io;
 #[cfg(windows)]mod native_shell;
 
 fn main(){
@@ -88,8 +89,8 @@ fn run()->anyhow::Result<()> {
 enum Page {Overview,Profiles,Discovery,Recommended,Sessions,Settings,Relay,Diagnostics,Updates}
 struct Deck {
     config:Config, controller:Controller,root:PathBuf,portable:PathBuf,_lock:fs::File,
-    page:Page,json_drafts:Vec<ui_draft::ProfileDraft>,applied_dark:Option<bool>,applied_locale:String, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
-    checkpoint:checkpoint::Checkpoint,saved_checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,saved_runner_settings:runner::Settings,runner_args_draft:ui_draft::JsonDraft,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,saved_backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,adapters:Vec<adapter::Adapter>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,asset_checks:std::collections::BTreeMap<String,std::sync::mpsc::Receiver<anyhow::Result<Option<String>>>>,asset_results:std::collections::BTreeMap<String,anyhow::Result<Option<String>>>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,post_update_started:std::time::Instant,smoke_frames:Option<u32>,smoke_requested:bool,smoke_quit_requested:bool,
+    page:Page,cached_snapshot:mcp_tunnel_deck::controller::Snapshot,bounds_writer:Option<ui_io::LatestWriter>,json_drafts:Vec<ui_draft::ProfileDraft>,sent_draft_keys:Vec<(String,mcp_tunnel_deck::mcp_health::Key)>,applied_dark:Option<bool>,applied_locale:String, catalog:Catalog, ip_input:String, message:String, secret_id:String,secret_value:Zeroizing<String>,target_alias:String,
+    checkpoint:checkpoint::Checkpoint,saved_checkpoint:checkpoint::Checkpoint,session_id:String,session_list:Vec<(String,String)>,runner_report:Option<sessions::RunnerReport>,runner_settings:runner::Settings,saved_runner_settings:runner::Settings,runner_args_draft:ui_draft::JsonDraft,runner_confirm:bool,codex_exe:String,codex_thread:String,backend:handoff_backend::Settings,saved_backend:handoff_backend::Settings,summary_preview:Option<(handoff_backend::Settings,String)>,recommendations:Vec<recommended::Recommendation>,adapters:Vec<adapter::Adapter>,rec_search:String,docker_confirm:Option<String>,rec_endpoints:std::collections::BTreeMap<String,String>,asset_checks:std::collections::BTreeMap<String,std::sync::mpsc::Receiver<anyhow::Result<Option<String>>>>,asset_results:std::collections::BTreeMap<String,anyhow::Result<Option<String>>>,imports:Vec<tunnel::ImportedProfile>,last_bounds:Option<[f32;4]>,seen_revision:u64,exit:Arc<AtomicBool>,hide_first:bool,post_update:Option<String>,require_intent:bool,post_update_frames:u8,post_update_ready:bool,post_update_started:std::time::Instant,smoke_frames:Option<u32>,smoke_requested:bool,smoke_quit_requested:bool,smoke_delay_injected:bool,
     #[cfg(windows)] shell:Option<native_shell::Shell>,
 }
 impl Deck {
@@ -102,19 +103,19 @@ impl Deck {
             use raw_window_handle::{HasWindowHandle,RawWindowHandle};
             let result=cc.window_handle().map_err(|e|anyhow::anyhow!("Window handle unavailable: {e}")).and_then(|h|{
                 let RawWindowHandle::Win32(w)=h.as_raw()else{anyhow::bail!("Expected native Windows handle");};
-                native_shell::Shell::start(w.hwnd.get(),root.clone(),portable.clone(),config.clone(),controller.snapshot.clone(),controller.tx.clone(),cc.egui_ctx.clone(),exit.clone())
+                native_shell::Shell::start(w.hwnd.get(),root.clone(),portable.clone(),config.clone(),controller.snapshot.clone(),controller.tx.clone(),controller.stopped.clone(),cc.egui_ctx.clone(),exit.clone())
             });
             match result{Ok(shell)=>(Some(shell),String::new()),Err(e)=>(None,format!("Native shell unavailable; main window stays visible: {e}"))}
         };
         #[cfg(not(windows))]let shell_error=String::new();
         let store=sessions::SessionStore::new(&root);let checkpoint=store.load(sessions::LEGACY).unwrap_or_default();let session_list=store.list().unwrap_or_default();let runner_settings=runner::Settings::load(&root,sessions::LEGACY).unwrap_or_default();let backend=handoff_backend::Settings::load(&root,sessions::LEGACY).unwrap_or_default();
         let (recommendations,catalog_error)=match recommended::load_extensions(&root.join("catalog")){Ok(rows)=>(rows,String::new()),Err(e)=>(recommended::bundled().unwrap_or_default(),format!("Catalog extension rejected: {e}"))};
-        let adapters=adapter::portable_adapters(&portable,&root).unwrap_or_default();
-        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,json_drafts:Vec::new(),applied_dark:None,applied_locale:locale,catalog,ip_input,message:if shell_error.is_empty(){catalog_error}else{shell_error},secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),saved_checkpoint:checkpoint.clone(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,saved_runner_settings:runner_settings.clone(),runner_settings,runner_args_draft:Default::default(),runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),saved_backend:backend.clone(),backend,summary_preview:None,recommendations,adapters,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),asset_checks:Default::default(),asset_results:Default::default(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_requested:false,smoke_quit_requested:false,#[cfg(windows)] shell}
+        let adapters=adapter::portable_adapters(&portable,&root).unwrap_or_default();let bounds_writer=ui_io::LatestWriter::start(root.join("window.json")).ok();
+        Self{config,controller,root,portable,_lock:lock,page:Page::Overview,cached_snapshot:Default::default(),bounds_writer,json_drafts:Vec::new(),sent_draft_keys:Vec::new(),applied_dark:None,applied_locale:locale,catalog,ip_input,message:if shell_error.is_empty(){catalog_error}else{shell_error},secret_id:String::new(),secret_value:Zeroizing::new(String::new()),target_alias:String::new(),saved_checkpoint:checkpoint.clone(),checkpoint,session_id:sessions::LEGACY.into(),session_list,runner_report:None,saved_runner_settings:runner_settings.clone(),runner_settings,runner_args_draft:Default::default(),runner_confirm:false,codex_exe:String::new(),codex_thread:String::new(),saved_backend:backend.clone(),backend,summary_preview:None,recommendations,adapters,rec_search:String::new(),docker_confirm:None,rec_endpoints:std::collections::BTreeMap::new(),asset_checks:Default::default(),asset_results:Default::default(),imports:vec![],last_bounds:None,seen_revision:0,exit,hide_first:autostart,post_update,require_intent,post_update_frames:0,post_update_ready:false,post_update_started:std::time::Instant::now(),smoke_frames:if smoke{Some(0)}else{None},smoke_requested:false,smoke_quit_requested:false,smoke_delay_injected:false,#[cfg(windows)] shell}
     }
     fn tray_available(&self)->bool{#[cfg(windows)] {return self.shell.as_ref().is_some_and(|s|s.alive());} #[cfg(not(windows))] {false}}
     fn save(&mut self){
-        let blocked=self.controller.snapshot.lock().map(|s|s.startup_pending||s.updates.busy||s.updates.exit_for_update).unwrap_or(true);
+        let blocked=self.controller.snapshot.try_lock().map(|s|s.startup_pending||s.updates.busy||s.updates.exit_for_update).unwrap_or(true);
         if blocked{self.message=self.catalog.get("save_blocked").into();return;}
         match mcp_tunnel_deck::config::parse_ip_list(&self.ip_input).and_then(|ips|{self.config.ip.allowed=ips;self.config.validate()}) {
             Ok(())=>{match self.controller.tx.send(Action::Apply(self.config.clone())){Ok(())=>self.message=self.catalog.get("save_requested").into(),Err(_)=>self.message=self.catalog.get("controller_unavailable").into()}}
@@ -128,7 +129,9 @@ impl Drop for Deck{fn drop(&mut self){self.exit.store(true,Ordering::Release);#[
 impl eframe::App for Deck {
     fn clear_color(&self,_:&egui::Visuals)->[f32;4]{if self.config.dark{[0.07,0.07,0.07,1.]}else{[0.98,0.98,0.98,1.]}}
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
-        let snapshot=self.controller.snapshot.lock().map(|s|s.clone()).unwrap_or_default();
+        if let Ok(s)=self.controller.snapshot.try_lock(){self.cached_snapshot=s.clone();}
+        let snapshot=self.cached_snapshot.clone();
+        #[cfg(windows)]if self.smoke_frames.is_some()&&!self.smoke_delay_injected&&self.shell.as_ref().is_some_and(|s|s.view()==native_shell::View::Restoring){self.smoke_delay_injected=true;std::thread::sleep(Duration::from_millis(1800));}
         if snapshot.config_revision!=self.seen_revision{self.seen_revision=snapshot.config_revision;if let Some(c)=&snapshot.saved_config{self.config=c.clone();self.json_drafts.clear();self.ip_input=c.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");let locale=if c.locale=="system"{system_locale()}else{c.locale.clone()};match Catalog::load_portable(&locale,&self.portable,&self.root){Ok(catalog)=>{self.catalog=catalog;self.applied_locale=locale;self.message.clear();},Err(e)=>self.message=e.to_string()}}}
         if snapshot.updates.exit_for_update{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
         #[cfg(windows)]{
@@ -137,6 +140,7 @@ impl eframe::App for Deck {
                 if self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::Hide)){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
             }
         }
+        #[cfg(windows)]if self.post_update.is_none()&&(self.smoke_frames.is_none()||self.smoke_requested)&&!self.exit.load(Ordering::Acquire)&&self.shell.as_ref().is_some_and(|s|s.alive()&&matches!(s.view(),native_shell::View::Mini|native_shell::View::Hidden)){ctx.request_repaint_after(Duration::from_secs(1));return;}
         let effective_locale=if self.config.locale=="system"{system_locale()}else{self.config.locale.clone()};
         if effective_locale!=self.applied_locale{match Catalog::load_portable(&effective_locale,&self.portable,&self.root){Ok(cat)=>{self.catalog=cat;self.applied_locale=effective_locale;},Err(e)=>self.message=e.to_string()}}
         if self.applied_dark!=Some(self.config.dark){ui_design::style(ctx,self.config.dark);self.applied_dark=Some(self.config.dark);}
@@ -395,7 +399,7 @@ impl eframe::App for Deck {
                             if self.config.tunnel_client.mode==tunnel::ClientMode::External{let mut exe=self.config.tunnel_client.external_exe.to_string_lossy().into_owned();if field(ui,catalog.get("executable"),&mut exe){self.config.tunnel_client.external_exe=PathBuf::from(exe);}}
                             else{field(ui,catalog.get("managed_version"),&mut self.config.tunnel_client.managed_version);}
                         });
-                        ui_design::section(ui,catalog.get("app_update_settings"),"",|ui|{field(ui,catalog.get("github_ref"),&mut self.config.github_token_secret);});
+                        ui_design::section(ui,catalog.get("app_update_settings"),"",|ui|{ui.small(catalog.get("public_updates_hint"));});
                         if ui.add_sized([180.,38.],ui_design::primary(ui,catalog.get("save"))).clicked(){save=true;}
                         ui_design::section(ui,catalog.get("vault_title"),catalog.get("vault_hint"),|ui|{
                             field(ui,catalog.get("secret_name"),&mut self.secret_id);
@@ -640,13 +644,13 @@ impl eframe::App for Deck {
         });
         #[cfg(windows)]let main_view=self.shell.as_ref().filter(|s|s.alive()).map(|s|s.view()==native_shell::View::Main).unwrap_or(true);
         #[cfg(not(windows))]let main_view=true;
-        if main_view{if let Some(rect)=ctx.input(|i|if i.viewport().minimized==Some(true){None}else{i.viewport().inner_rect}){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[0].abs()<30000.&&bounds[1].abs()<30000.&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){let _=mcp_tunnel_deck::config::atomic_write(&self.root.join("window.json"),&bytes);}}}}
+        if main_view{if let Some(rect)=ctx.input(|i|if i.viewport().minimized==Some(true){None}else{i.viewport().inner_rect}){let bounds=[rect.min.x,rect.min.y,rect.width(),rect.height()];if bounds.iter().all(|n|n.is_finite())&&bounds[0].abs()<30000.&&bounds[1].abs()<30000.&&bounds[2]>=640.&&bounds[3]>=460.&&self.last_bounds!=Some(bounds){self.last_bounds=Some(bounds);if let Ok(bytes)=serde_json::to_vec(&bounds){if let Some(writer)=&self.bounds_writer{writer.submit(bytes);}}}}}
         if let Some(frames)=self.smoke_frames.as_mut(){
             *frames+=1;
             #[cfg(windows)]{
                 if *frames>=3&&!self.smoke_requested{self.smoke_requested=true;if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::Smoke)){self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}
                 match self.shell.as_ref().filter(|s|s.alive()).map(|s|s.smoke_status()).unwrap_or(2){
-                    1=>{if !self.smoke_quit_requested{self.smoke_quit_requested=true;if mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"native mini hidden-root drag hit-test, canceled input, tray actions and main recovery").is_ok(){if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::SmokeQuit)){let _=fs::remove_file(self.root.join("gui-smoke-ok"));self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}else{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}},
+                    1=>{if !self.smoke_quit_requested{self.smoke_quit_requested=true;if self.smoke_delay_injected&&mcp_tunnel_deck::config::atomic_write(&self.root.join("gui-smoke-ok"),b"three native hidden-root cycles, delayed root update, captured drag, canceled input, tray actions and main recovery").is_ok(){if !self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::SmokeQuit)){let _=fs::remove_file(self.root.join("gui-smoke-ok"));self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}else{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}},
                     2=>{self.exit.store(true,Ordering::SeqCst);ctx.send_viewport_cmd(egui::ViewportCommand::Close);},
                     _=>{ctx.request_repaint_after(Duration::from_millis(100));}
                 }
@@ -674,6 +678,8 @@ impl eframe::App for Deck {
         if self.post_update.is_some()&&self.post_update_started.elapsed()>Duration::from_secs(60){self.post_update=None;self.message="Update verification timed out; automatic startup blocked. Review Updates and backups.".into();}
         // Finish borrowing catalog and drawing before mutating the entire application.
         if discard_draft{if let Some(saved)=snapshot.saved_config{self.ip_input=saved.ip.allowed.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");self.config=saved;self.json_drafts.clear();self.message=self.catalog.get("draft_discarded").into();}}else if save{if self.json_drafts.iter().any(ui_draft::ProfileDraft::invalid){self.message=self.catalog.get("invalid_json").into();}else{self.save();}}
+         let draft_keys:Vec<_>=self.config.profiles.iter().filter_map(|p|mcp_tunnel_deck::mcp_health::Key::of(p).map(|k|(p.id.clone(),k))).collect();if draft_keys!=self.sent_draft_keys{self.sent_draft_keys=draft_keys.clone();let _=self.controller.tx.send(Action::DraftKeys(draft_keys));}
+         #[cfg(windows)]if let Some(shell)=&self.shell{shell.frame_completed();}
     }
 }
 fn state_key(state:State)->&'static str{match state{State::Observed=>"external",State::Stopped=>"stopped",State::WaitingForIp=>"waiting",State::WaitingForDependency=>"dependency",State::Running=>"running",State::Backoff=>"backoff",State::Failed=>"failed"}}
@@ -701,7 +707,7 @@ fn show_web_confirmations(ui:&mut egui::Ui,catalog:&Catalog,snapshot:&mcp_tunnel
     });}
 }
 fn show_remote_check(ui:&mut egui::Ui,catalog:&Catalog,snapshot:&mcp_tunnel_deck::controller::Snapshot,tx:&tokio::sync::mpsc::UnboundedSender<Action>,t:&tunnel::Binding){
-    let key=(t.remote_url.clone(),t.remote_probe_secret.clone());
+    let key=(t.remote_url.clone(),t.remote_probe_secret.to_ascii_lowercase());
     let valid=mcp_tunnel_deck::discovery::validate_remote(&key.0).is_ok();
     ui.horizontal_wrapped(|ui|{
         if ui.add_enabled(valid&&snapshot.remote_pending.is_none(),egui::Button::new(catalog.get("remote_test"))).clicked(){let _=tx.send(Action::TestRemote(key.0.clone(),key.1.clone()));}

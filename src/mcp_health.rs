@@ -49,7 +49,7 @@ impl Key {
         let url=p.endpoint_url().ok()?;
         let reference=&p.probe_auth_secret;
         if reference.len()>100||!reference.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){return None;}
-        Some(Self{endpoint:url.to_string(),origin:p.origin,secret_ref:reference.clone()})
+        Some(Self{endpoint:url.to_string(),origin:p.origin,secret_ref:reference.to_ascii_lowercase()})
     }
 }
 #[derive(Clone,Debug)]
@@ -107,7 +107,16 @@ impl Queue {
     pub fn record(&self,p:&Profile)->Option<&Record>{self.records.get(&Key::of(p)?)}
     pub fn fresh_success(&self,p:&Profile)->bool{self.record(p).is_some_and(|r|r.fresh(Duration::from_secs(60))&&r.status==ProbeStatus::Reachable)}
     pub fn invalidate_origin(&mut self,p:&Profile)->bool{let Some(key)=Key::of(p)else{return false;};if let Some(r)=self.records.get_mut(&key){r.invalidated=true;}self.waiting.remove(&key);if self.running.as_ref().is_some_and(|(k,_)|*k==key){self.running=None;true}else{false}}
+    pub fn retain_keys(&mut self,keys:&std::collections::BTreeSet<Key>)->bool{
+        self.records.retain(|k,_|keys.contains(k));self.waiting.retain(|k,_|keys.contains(k));
+        if self.running.as_ref().is_some_and(|(k,_)|!keys.contains(k)){self.running=None;true}else{false}
+    }
+    pub fn launch_check(&mut self,p:&Profile){
+        let eligible=self.record(p).is_none_or(|r|!r.fresh(Duration::from_secs(60))&&(r.status==ProbeStatus::Reachable||r.age()>=Duration::from_secs(900)));
+        if eligible{self.enqueue(p,false,false);}
+    }
     pub fn invalidate_secret(&mut self,id:&str)->bool{
+        let id=id.to_ascii_lowercase();
         self.records.retain(|k,_|k.secret_ref!=id);self.waiting.retain(|k,_|k.secret_ref!=id);
         if self.running.as_ref().is_some_and(|(k,_)|k.secret_ref==id){self.running=None;true}else{false}
     }
@@ -150,5 +159,8 @@ mod tests{
     #[test]fn disabled_cancels_only_automatic(){let p=profile();let mut q=Queue::default();q.enqueue(&p,false,false);let (k,_)=q.next().unwrap();assert!(q.disable_auto());q.finish(k,ProbeStatus::Reachable);assert!(q.record(&p).is_none());}
     #[test]fn changed_endpoint_or_secret_cannot_reuse_old_result(){let mut p=profile();let mut q=Queue::default();q.enqueue(&p,true,false);let (k,_)=q.next().unwrap();p.endpoint="http://127.0.0.1:9020/mcp".into();q.finish(k,ProbeStatus::Reachable);assert!(q.record(&p).is_none());p.endpoint="http://127.0.0.1:9010/mcp".into();p.probe_auth_secret="different".into();assert!(q.record(&p).is_none());}
     #[test]fn process_transition_revokes_cached_authority_without_erasing_history(){let p=profile();let mut q=Queue::default();q.enqueue(&p,true,false);let (k,_)=q.next().unwrap();q.finish(k,ProbeStatus::Reachable);assert!(q.fresh_success(&p));q.invalidate_origin(&p);assert!(!q.fresh_success(&p));assert!(q.record(&p).unwrap().last_success.is_some());}
+    #[test]fn case_insensitive_secret_replacement_revokes_cached_authority(){let mut p=profile();p.probe_auth_secret="My-Key".into();let mut q=Queue::default();q.enqueue(&p,true,false);let(k,_)=q.next().unwrap();q.finish(k,ProbeStatus::Reachable);assert!(q.fresh_success(&p));q.invalidate_secret("MY-KEY");assert!(q.record(&p).is_none());}
+    #[test]fn discarded_draft_cancels_running_and_queued_checks(){let p=profile();let mut q=Queue::default();q.enqueue(&p,true,false);let(k,_)=q.next().unwrap();assert!(q.retain_keys(&Default::default()));q.finish(k,ProbeStatus::Reachable);assert!(q.record(&p).is_none());}
+    #[test]fn launch_check_refreshes_expired_success_but_backs_off_failures(){let p=profile();let mut q=Queue::default();let k=Key::of(&p).unwrap();q.records.insert(k.clone(),Record{status:ProbeStatus::Reachable,at:ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()-Duration::from_secs(61)},last_success:None,invalidated:false});q.launch_check(&p);assert_eq!(q.pending().len(),1);let(k,_)=q.next().unwrap();q.finish(k,ProbeStatus::AuthFailed);q.launch_check(&p);assert!(q.pending().is_empty());}
     #[test]fn stale_is_not_launch_authority(){let p=profile();let mut q=Queue::default();q.records.insert(Key::of(&p).unwrap(),Record{status:ProbeStatus::Reachable,at:ObservedAt{monotonic:Instant::now(),wall:SystemTime::now()-Duration::from_secs(61)},last_success:None,invalidated:false});assert!(!q.fresh_success(&p));assert_eq!(q.record(&p).unwrap().status,ProbeStatus::Reachable);}
 }

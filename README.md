@@ -6,6 +6,7 @@
   <p>
     <a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest"><img src="assets/download.svg" alt="Download Windows x64 Portable" width="228" height="42"></a>
   </p>
+  <p><a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/lgg/mcp-tunnel-deck?style=flat-square"></a> <img alt="Windows x64 portable" src="https://img.shields.io/badge/Windows-x64%20Portable-555?style=flat-square"></p>
   <p>
     <a href="#getting-started">Getting started</a> ·
     <a href="CHANGELOG.md">Changelog</a> ·
@@ -23,7 +24,7 @@
 
 TunnelDeck brings local Model Context Protocol (MCP) services and their tunnel connections into a single control center. See what is running, distinguish local service health from tunnel readiness, start or stop managed processes, and investigate failures without juggling terminal windows.
 
-The main dashboard, a compact always-on-top Mini View and a system tray panel give you three ways to manage the same infrastructure.
+The main dashboard, a compact always-on-top Mini View and a system tray panel give you three ways to manage the same infrastructure. Mini View keeps its controls available until the dashboard completes a new frame; the power button requests a normal application shutdown. TunnelDeck is a bridge and diagnostic application, not an AI model or universal cloud connector.
 
 ## Features
 
@@ -36,7 +37,7 @@ The main dashboard, a compact always-on-top Mini View and a system tray panel gi
 | **Process management** | Configure executable/arguments, shell commands, working directories, environment, dependencies and bounded recovery. |
 | **Network guard** | Optionally permit managed starts only when observed public IP matches an approved address. |
 | **Sessions & Relay** | Save checkpoints, export handoffs, explicitly configure bounded local runners and optional reviewed summaries; opt-in one-shot task scheduling. |
-| **Local vault & updates** | Protect local secret references with Windows DPAPI and private data ACLs; check private releases, verify downloads, stage replacements and recover from failed startup. |
+| **Local vault & updates** | Protect local secret references with Windows DPAPI and private data ACLs; check public stable releases, verify downloads, stage replacements and recover from failed startup. |
 
 ## Connect your MCP to a web AI client
 
@@ -55,7 +56,7 @@ Automatic MCP checks default to every 12 hours. Select Events only, 15 minutes, 
 4. Save your profile configuration. Existing services start in observe-only mode; managed launch, tunnels, Relay and Windows autostart require explicit configuration.
 5. Use the tray icon or Mini View to monitor your services without keeping the main dashboard open.
 
-If DirectX initialization fails, start with `TunnelDeck.exe --renderer glow`. See [Windows acceptance & migration](docs/windows-acceptance.md) for existing tunnel profiles and troubleshooting.
+If the dashboard fails to render or restore on your GPU, start with `TunnelDeck.exe --renderer glow`. See [Windows acceptance & migration](docs/windows-acceptance.md) for existing tunnel profiles and troubleshooting.
 
 ### Tunnel providers
 
@@ -78,7 +79,7 @@ See [provider setup](docs/tunnel-providers.md), [STDIO bridge](docs/stdio-bridge
 
 ## Updating
 
-Use **Updates** to check stable releases. Because this repository is private, automatic release checks require a locally stored, repository-scoped GitHub token with Contents: read. Manual downloads remain available. Existing settings are preserved during binary replacement; see [update and rollback](docs/update-and-migration.md).
+Use **Updates** to check stable releases. This public repository supports automatic stable-release checks and verified downloads without a GitHub token. Manual downloads remain available. Existing settings are preserved during binary replacement; see [update and rollback](docs/update-and-migration.md).
 
 ## Development
 
@@ -89,7 +90,11 @@ cargo test --locked --target x86_64-pc-windows-msvc --release --all-targets --fe
 cargo build --locked --release --bin mcp-tunnel-deck # standalone development build only
 ```
 
-Release automation runs only on the dedicated Windows x64 self-hosted runner (`mcp-tunnel-deck-runner-ci`). One release-profile Cargo test invocation builds the integration-test executable and application; the exact resulting application is packaged once and subjected to native GUI and updater smoke tests. The publication job consumes the verified ZIP and checksum without recompiling or retesting. No ordinary push, merge, or tag triggers another build. Linux/macOS jobs are deferred.
+Release automation runs on GitHub-hosted Windows x64 (`windows-2022`). One release-profile Cargo test invocation builds the integration-test executable and application; the exact resulting application is packaged once and subjected to native GUI and updater smoke tests. The publication job consumes the verified ZIP and checksum without recompiling or retesting. No ordinary push, merge, or tag triggers another build. Linux/macOS jobs are deferred.
+
+## Support & contributions
+
+Report reproducible bugs in [GitHub Issues](https://github.com/lgg/mcp-tunnel-deck/issues), including your Windows version, TunnelDeck version and renderer. Do not attach credentials, private URLs or vault files. For suspected security issues, contact the maintainer privately rather than publishing secrets. Contributions should include regression tests and keep platform-specific changes scoped. No license file is currently published; public visibility alone does not grant an open-source license.
 
 ## Documentation
 

@@ -1,4 +1,4 @@
-//! Verified release downloads. Official client and private app use separate trust/auth scopes.
+//! Verified release downloads. Official client and public app use separate trust/auth scopes.
 use anyhow::{bail,Context,Result};
 use serde::Deserialize;
 use sha2::{Digest,Sha256};
@@ -46,7 +46,8 @@ async fn download_at(client:&reqwest::Client,api:&str,repo:&str,release:&Release
     let asset=release.asset(repo)?;let expected=asset.digest.as_deref().and_then(|s|s.strip_prefix("sha256:")).context("Release has no SHA-256 asset digest; use manual download")?;
     if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||asset.size==0||asset.size>200*1024*1024{bail!("Invalid release asset metadata");}
     fs::create_dir_all(directory)?;
-    let mut request=client.get(format!("{api}/repos/{repo}/releases/assets/{}",asset.id)).header("Accept","application/octet-stream");
+    let url=if api==API&&token.is_none(){format!("https://github.com/{repo}/releases/download/{}/{}",release.tag_name,asset.name)}else{format!("{api}/repos/{repo}/releases/assets/{}",asset.id)};
+    let mut request=client.get(url).header("Accept","application/octet-stream");
     if let Some(token)=token{request=request.bearer_auth(token);}
     let mut response=request.send().await.map_err(|_|anyhow::anyhow!("Release asset request failed"))?;
     if response.status().is_redirection(){
@@ -106,12 +107,12 @@ pub fn digest_file(path:&Path)->Result<String>{
     #[test]fn tags_strict(){assert!(parse_tag("v0.1.0").is_ok());assert!(parse_tag("../bad").is_err());assert!(parse_tag("v0.1.0-beta.1").is_err());}
 }
 
-pub async fn stage_app(portable:&Path,release:&Release,token:&str)->Result<(PathBuf,String)>{
+pub async fn stage_app(portable:&Path,release:&Release,token:Option<&str>)->Result<(PathBuf,String)>{
     let current=semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
     if parse_tag(&release.tag_name)?<=current{bail!("Release is not newer than the running application");}
     // Each attempt has its own directory. An interrupted or failed preflight never blocks a retry.
     let root=portable.join("data/staged").join(format!("{}-{}",release.tag_name,uuid::Uuid::new_v4().simple()));
-    let archive=download(APP_REPO,release,Some(token),&portable.join("data/downloads")).await?;
+    let archive=download(APP_REPO,release,token,&portable.join("data/downloads")).await?;
     verify_stage(&archive,&root,&release.tag_name).await
 }
 async fn verify_stage(archive:&Path,root:&Path,tag:&str)->Result<(PathBuf,String)>{
@@ -178,7 +179,7 @@ async fn verify_stage(archive:&Path,root:&Path,tag:&str)->Result<(PathBuf,String
  let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let base=format!("http://{}",l.local_addr().unwrap());
  let task=tokio::spawn(async move{let _=axum::serve(l,Router::new().route("/repos/lgg/mcp-tunnel-deck/releases/latest",get(||async{"x".repeat(2*1024*1024+1)}))).await;});
  let client=reqwest::Client::builder().no_proxy().build().unwrap();assert!(latest_at(&client,&base,APP_REPO,None).await.unwrap_err().to_string().contains("too large"));task.abort();
- let d=tempfile::tempdir().unwrap();for tag in ["v0.0.1",concat!("v",env!("CARGO_PKG_VERSION")),"v9.0.0-beta.1"]{let r=Release{tag_name:tag.into(),name:None,body:None,draft:false,prerelease:false,assets:vec![]};assert!(stage_app(d.path(),&r,"fixture").await.is_err());}assert!(!d.path().join("data").exists());
+ let d=tempfile::tempdir().unwrap();for tag in ["v0.0.1",concat!("v",env!("CARGO_PKG_VERSION")),"v9.0.0-beta.1"]{let r=Release{tag_name:tag.into(),name:None,body:None,draft:false,prerelease:false,assets:vec![]};assert!(stage_app(d.path(),&r,None).await.is_err());}assert!(!d.path().join("data").exists());
 }
 #[cfg(test)]#[tokio::test]async fn invalid_staged_executable_leaves_current_files_unchanged(){
  use zip::{ZipWriter,write::SimpleFileOptions};

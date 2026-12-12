@@ -354,5 +354,8 @@
   "provider_setup_custom": "Install a trusted provider yourself. Supply an absolute executable and argument array with exact substitution tokens plus a loopback readiness path. Configure a secured remote route separately; Save, Start and Doctor.",
   "copy_command": "Copy command / tokens",
   "probe_auth_failed": "Authentication failed or not accepted",
-  "probe_non_mcp": "Non-MCP HTTP response"
+  "probe_non_mcp": "Non-MCP HTTP response",
+  "public_updates_hint": "Public stable releases can be checked and downloaded without a GitHub token.",
+  "shell_root_unresponsive": "Dashboard not responding · use Exit",
+  "shell_quitting": "Stopping TunnelDeck…"
 }

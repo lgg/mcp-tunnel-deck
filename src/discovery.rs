@@ -108,20 +108,21 @@ pub enum ProbeStatus{Reachable,AuthRequired,AuthFailed,NonMcp,Unsupported,Unknow
 impl ProbeStatus{pub fn key(self)->&'static str{match self{Self::Reachable=>"reachable",Self::AuthRequired=>"probe_auth_required",Self::AuthFailed=>"probe_auth_failed",Self::NonMcp=>"probe_non_mcp",Self::Unsupported=>"probe_unsupported",Self::Unknown=>"probe_unknown",Self::Unreachable=>"unreachable",Self::Timeout=>"probe_timeout"}}}
 #[derive(Clone,Debug)]pub struct Found{pub endpoint:String,pub pid:Option<u32>,pub process:String,pub info:Option<ServerInfo>,pub status:ProbeStatus}
 /// An unsuccessful MCP handshake is not evidence that an endpoint is offline.
-/// Use a bounded, credential-free protocol diagnostic only after failed initialization.
+/// Use a bounded, bounded protocol diagnostic using the same explicitly selected credential only after failed initialization.
 pub async fn diagnose(input:&str)->ProbeStatus{
  let Ok(url)=validate_endpoint(input)else{return ProbeStatus::Unknown;};
  diagnose_url(url).await
 }
 async fn diagnose_url(url:reqwest::Url)->ProbeStatus{
  let Ok(client)=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build()else{return ProbeStatus::Unknown;};
- diagnose_client(url,client).await
+ diagnose_client(url,client,None).await
 }
-async fn diagnose_client(url:reqwest::Url,client:reqwest::Client)->ProbeStatus{
+async fn diagnose_client(url:reqwest::Url,client:reqwest::Client,token:Option<&str>)->ProbeStatus{
  let sse=url.path().trim_end_matches('/').ends_with("/sse");
  // HEAD cannot establish a transport. SSE GET and HTTP POST with an invalid JSON-RPC
  // request (no initialize/tool call) give conservative HTTP-level evidence.
  let request=if sse{client.get(url).header("Accept","text/event-stream")}else{client.post(url).header("Accept","application/json, text/event-stream").json(&serde_json::json!({"jsonrpc":"2.0","id":0}))};
+ let request=if let Some(token)=token{request.bearer_auth(token)}else{request};
  match request.send().await{
   Ok(response)=>match response.status().as_u16(){401|403=>ProbeStatus::AuthRequired,405|415|426|501=>ProbeStatus::Unsupported,_ if response.status().is_success()&&response.headers().get("content-type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("application/json")&&!v.starts_with("text/event-stream"))=>ProbeStatus::NonMcp,_=>ProbeStatus::Unknown},
   Err(e) if e.is_timeout()=>ProbeStatus::Timeout,
@@ -155,7 +156,7 @@ pub async fn probe_remote(input:&str,token:Option<&str>)->ProbeStatus{
     let Ok(client)=remote_client(&url).await else{return ProbeStatus::Unknown;};
     match connect_client(url.clone(),false,token,client.clone()).await{
         Ok(_)=>ProbeStatus::Reachable,
-        Err(e)=>{let status=diagnose_client(url,client).await;let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status}}
+        Err(e)=>{let status=diagnose_client(url,client,token).await;let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status}}
     }
 }
 #[cfg(test)]
@@ -188,7 +189,7 @@ pub async fn probe_origin(input:&str,origin:Origin,authorized:bool,metadata:bool
  let Ok(url)=validate_origin(input,origin,authorized)else{return (ProbeStatus::Unknown,None);};
  let result=connect_url(url.clone(),metadata,token).await;
  match result{Ok(info)=>(ProbeStatus::Reachable,Some(info)),Err(e)=>{
-  let status=diagnose_url(url).await;let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};
+  let status=match reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build(){Ok(client)=>diagnose_client(url,client,token).await,Err(_)=>ProbeStatus::Unknown};let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};
   (if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status},None)
  }}
 }
@@ -278,6 +279,13 @@ mod protocol_integration_tests{
 
 #[cfg(test)]mod typed_probe_tests{
  use super::*;
+ #[tokio::test]async fn authenticated_non_mcp_is_not_reported_as_auth_failure(){
+   use axum::{Router,routing::post,http::{HeaderMap,StatusCode},response::IntoResponse};
+   let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let a=l.local_addr().unwrap();
+   let t=tokio::spawn(async move{let _=axum::serve(l,Router::new().route("/mcp",post(|h:HeaderMap|async move{if h.get("authorization").and_then(|v|v.to_str().ok())==Some("Bearer valid"){(StatusCode::OK,"ordinary").into_response()}else{StatusCode::UNAUTHORIZED.into_response()}}))).await;});
+   assert_eq!(probe_outcome_auth(&format!("http://{a}/mcp"),false,Some("valid")).await.0,ProbeStatus::NonMcp);
+   assert_eq!(probe_outcome_auth(&format!("http://{a}/mcp"),false,Some("bad")).await.0,ProbeStatus::AuthFailed);t.abort();
+ }
  #[tokio::test]async fn failed_protocol_is_not_false_online(){
   use axum::{Router,routing::{get,post},http::StatusCode};
   let l=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let a=l.local_addr().unwrap();

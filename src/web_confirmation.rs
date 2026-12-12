@@ -99,7 +99,7 @@ pub fn runtime_affected(config:&Config,id:&str)->BTreeSet<String>{
     affected
 }
 pub fn secret_affected(config:&Config,secret:&str)->BTreeSet<String>{
-    config.profiles.iter().filter(|p|p.probe_auth_secret==secret||p.secret_env.values().any(|id|id==secret)||p.tunnel.as_ref().is_some_and(|t|[t.provider_secret.as_str(),t.tunnel_id_secret.as_str(),t.api_key_secret.as_str(),t.lan_forward_secret.as_str(),t.remote_probe_secret.as_str()].contains(&secret))).map(|p|p.id.clone()).collect()
+    config.profiles.iter().filter(|p|p.probe_auth_secret.eq_ignore_ascii_case(secret)||p.secret_env.values().any(|id|id.eq_ignore_ascii_case(secret))||p.tunnel.as_ref().is_some_and(|t|[t.provider_secret.as_str(),t.tunnel_id_secret.as_str(),t.api_key_secret.as_str(),t.lan_forward_secret.as_str(),t.remote_probe_secret.as_str()].iter().any(|id|id.eq_ignore_ascii_case(secret)))).map(|p|p.id.clone()).collect()
 }
 #[cfg(test)]
 mod tests{
@@ -118,6 +118,7 @@ mod tests{
         c.dark=!c.dark;c.locale="ru".into();c.profiles[0].name="Renamed".into();assert!(!s.reconcile(&c));
         c.profiles[0].endpoint="http://127.0.0.1:9988/mcp".into();assert!(s.reconcile(&c));assert_eq!(s.get(&id,Consumer::Claude).unwrap().stale,Some(StaleReason::ConfigChanged));
     }
+    #[test]fn secret_aliases_are_case_insensitive(){let mut c=Config::default();c.profiles[0].probe_auth_secret="Token-A".into();assert!(secret_affected(&c,"token-a").contains(&c.profiles[0].id));}
     #[test]fn shared_origin_restart_affects_all_connections(){
         let mut c=Config::default();let mut p=c.profiles[0].clone();p.id="tunnel".into();p.tunnel=Some(Default::default());c.profiles.push(p);
         let affected=runtime_affected(&c,"browser-neo");assert!(affected.contains("tunnel"));assert!(!affected.contains("mobile-mcp"));
