@@ -16,6 +16,8 @@ pub struct Settings{
  #[serde(default)]pub allow_unauthenticated_local:bool,
  #[serde(default)]pub ip:IpPolicy,
  #[serde(default)]pub managed_config:bool,
+ #[serde(default)]pub secret_env:std::collections::BTreeMap<String,String>,
+ #[serde(default)]pub owner_profile:Option<String>,
 }
 impl Settings{
  pub fn validate(&self)->Result<()>{
@@ -24,9 +26,11 @@ impl Settings{
   if self.port<1024||self.args.len()>100||self.args.iter().any(|a|a.len()>4096||a.contains('\0'))||self.allowed_tools.is_empty()||self.allowed_tools.len()>100||self.allowed_tools.iter().any(|t|t.is_empty()||t.len()>128||t.chars().any(char::is_control)){bail!("Invalid bridge port, arguments or explicit tool allowlist");}
   if self.allow_unauthenticated_local==!self.token_secret_ref.is_empty(){bail!("Choose exactly one authentication policy: vault token or explicit local unauthenticated access");}
   if self.env.len()>32||self.env.iter().any(|(k,v)|k.is_empty()||k.contains(['=','\0'])||v.len()>32768||v.contains('\0')){bail!("Invalid bridge environment");}
+  if self.owner_profile.is_some(){crate::source_setup::validate_environment(&self.env,&self.secret_env)?;}else if !self.secret_env.is_empty(){bail!("Legacy bridge may not carry generic secret references");}
+  if let Some(id)=&self.owner_profile{anyhow::ensure!(self.managed_config&&crate::source_setup::valid_id(id),"Invalid managed bridge owner");}
   self.ip.validate()
  }
- pub fn load(path:&Path)->Result<Self>{if std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
+ pub fn load(path:&Path)->Result<Self>{if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
 }
 #[derive(Clone)]
 struct Bridge{config_path:Option<PathBuf>,peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,marker:PathBuf,ip:IpPolicy}
@@ -80,10 +84,21 @@ fn begin_dispatch(marker:&Path)->Result<()>{
  f.write_all(b"An upstream dispatch may have occurred. Inspect before clearing.\n")?;
  f.sync_all()?;Ok(())
 }
+fn configure_child(cmd:&mut tokio::process::Command,settings:&Settings,vault:Option<&dyn SecretProvider>)->Result<()>{
+ if settings.owner_profile.is_some(){
+  cmd.env_clear();
+  for key in ["SystemRoot","WINDIR","TEMP","TMP","PATH","PATHEXT","USERPROFILE","HOME","APPDATA","LOCALAPPDATA","ProgramFiles","ProgramFiles(x86)","ProgramData","COMSPEC","HOMEDRIVE","HOMEPATH"]{if let Some(value)=std::env::var_os(key){cmd.env(key,value);}}
+  cmd.envs(&settings.env);
+ }
+ for (key,reference) in &settings.secret_env{let value=vault.context("Select a local credential vault")?.get(reference)?;let value=std::str::from_utf8(&value)?;anyhow::ensure!(!value.contains('\0'),"Invalid credential value");cmd.env(key,value);}
+ Ok(())
+}
 /// Metadata-only preview of an explicitly approved stdio launch. No call_tool requests.
-pub async fn preview(settings:&Settings)->Result<Vec<String>>{
+pub async fn preview(settings:&Settings)->Result<Vec<String>>{preview_with_vault(settings,None).await}
+pub async fn preview_with_vault(settings:&Settings,vault:Option<&dyn SecretProvider>)->Result<Vec<String>>{
  settings.validate()?;if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks preview");}
  let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
+ configure_child(&mut cmd,settings,vault)?;
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
@@ -121,6 +136,7 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   Err(e)=>return Err(e.into()),
  }
  let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
+ configure_child(&mut cmd,&settings,Some(&DpapiVault::new(vault_root)))?;
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}

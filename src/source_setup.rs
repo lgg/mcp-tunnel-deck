@@ -1,0 +1,125 @@
+//! Generic explicitly reviewed source setup. Reuses the existing STDIO bridge
+//! and the existing owned supervisor; Docker retains ownership of its containers.
+use anyhow::{bail,Context,Result};
+use serde::{Deserialize,Serialize};
+use sha2::{Digest,Sha256};
+use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},time::Duration};
+use crate::{bridge::Settings,config::{Config,Profile,LaunchMode},vault::SecretProvider,gate::IpPolicy};
+pub fn valid_id(s:&str)->bool{!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))}
+fn env_key(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')}
+fn sensitive(s:&str)->bool{let s=s.to_ascii_uppercase();["TOKEN","SECRET","PASSWORD","API_KEY","AUTHORIZATION","CREDENTIAL","PRIVATE_KEY"].iter().any(|p|s.contains(p))}
+pub fn validate_environment(env:&BTreeMap<String,String>,secrets:&BTreeMap<String,String>)->Result<()>{
+ anyhow::ensure!(env.len()+secrets.len()<=64,"Too many environment entries");let mut seen=BTreeSet::new();
+ for key in env.keys().chain(secrets.keys()){anyhow::ensure!(env_key(key)&&seen.insert(key.to_ascii_uppercase()),"Invalid or duplicate environment name");}
+ for(key,value)in env{anyhow::ensure!(!sensitive(key)&&value.len()<=32768&&!value.contains('\0'),"Use a vault reference for sensitive environment values");}
+ for reference in secrets.values(){anyhow::ensure!(!reference.is_empty()&&reference.len()<=100&&reference.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')),"Invalid vault reference");}Ok(())
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
+pub enum SourceKind{
+ Native{executable:PathBuf,cwd:PathBuf,args:Vec<String>,#[serde(default)]env:BTreeMap<String,String>,#[serde(default)]secret_env:BTreeMap<String,String>},
+ Docker{profile:String},
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft{pub id:String,pub name:String,pub port:u16,pub source:SourceKind,#[serde(default)]pub auto_start:bool}
+impl Draft{
+ pub fn validate(&self)->Result<()>{
+  anyhow::ensure!(valid_id(&self.id)&&self.id.starts_with("source-")&&self.name.trim().len()>0&&self.name.len()<=128&&!self.name.chars().any(char::is_control)&&self.port>=1024,"Invalid source identity or port");
+  match &self.source{
+   SourceKind::Native{executable,cwd,args,env,secret_env}=>{
+    anyhow::ensure!(executable.is_absolute()&&crate::sessions::plain_file(executable)&&cwd.is_absolute()&&crate::sessions::plain_directory(cwd),"Select an existing executable and working directory");
+    #[cfg(windows)]anyhow::ensure!(executable.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe")),"Select an EXE or explicit interpreter");
+    anyhow::ensure!(args.len()<=100&&args.iter().all(|s|s.len()<=4096&&!s.contains('\0')),"Invalid argument list");validate_environment(env,secret_env)?;
+   },SourceKind::Docker{profile}=>anyhow::ensure!(crate::recommended::safe_identifier(profile),"Invalid Docker profile ID")
+  }Ok(())
+ }
+ pub fn validate_links(&self,cfg:&Config)->Result<()>{
+  self.validate()?;anyhow::ensure!(self.port!=cfg.relay.port,"Source port conflicts with Relay");
+  for p in &cfg.profiles{
+   anyhow::ensure!(p.id!=self.id,"Source profile already exists; edit its saved configuration instead");
+   if let Some(t)=&p.tunnel{anyhow::ensure!(t.health_port!=self.port&&t.lan_forward_port!=Some(self.port),"Source port conflicts with a tunnel");}
+   else if p.origin==crate::discovery::Origin::Local&&!p.endpoint.is_empty(){anyhow::ensure!(p.endpoint_url()?.port_or_known_default()!=Some(self.port),"Source port already configured");}
+   if let SourceKind::Docker{profile}=&self.source{anyhow::ensure!(p.env.get("TUNNELDECK_DOCKER_PROFILE")!=Some(profile),"This Docker profile already has a managed source");}
+  }Ok(())
+ }
+ pub fn digest(&self,revision:u64,settings:&Settings,tools:&BTreeSet<String>)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(&(self,revision,settings,tools))?)))}
+ pub async fn settings(&self,root:&Path,ip:IpPolicy,tools:BTreeSet<String>)->Result<Settings>{
+  self.validate()?;let (executable,cwd,args,env,secret_env)=match &self.source{
+   SourceKind::Native{executable,cwd,args,env,secret_env}=>(executable.clone(),cwd.clone(),args.clone(),env.clone(),secret_env.clone()),
+   SourceKind::Docker{profile}=>{
+    let exe=crate::recommended::docker_binary()?;let context=docker_context(&exe).await?;let inventory=crate::recommended::docker_inventory().await?;
+    anyhow::ensure!(inventory.profiles.iter().any(|p|p.id==*profile&&!p.servers.is_empty()),"Choose an existing nonempty Docker MCP profile");
+    let args=vec!["--context".into(),context.clone(),"mcp".into(),"gateway".into(),"run".into(),"--profile".into(),profile.clone(),"--watch=false".into(),"--log-calls=false".into(),"--block-secrets=true".into()];
+    (exe,root.to_owned(),args,BTreeMap::from([("DOCKER_CONTEXT".into(),context)]),BTreeMap::new())
+   }
+  };
+  let s=Settings{executable,args,cwd,port:self.port,env,secret_env,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone())};s.validate()?;Ok(s)
+ }
+ pub fn stage(&self,settings:&Settings,root:&Path,vault:&dyn SecretProvider)->Result<Profile>{
+  self.validate()?;settings.validate()?;anyhow::ensure!(settings.owner_profile.as_deref()==Some(self.id.as_str()),"Source review mismatch");
+  let directory=root.join("bridge-config");crate::platform::secure_private_directory(&directory)?;
+  let raw=serde_json::to_vec_pretty(settings)?;let hash=format!("{:x}",Sha256::digest(&raw));let file=directory.join(format!("{hash}.json"));
+  if file.exists(){anyhow::ensure!(crate::sessions::plain_file(&file)&&std::fs::metadata(&file)?.len()==raw.len() as u64&&std::fs::read(&file)?==raw,"Managed source settings changed");}
+  else{crate::config::atomic_write(&file,&raw)?;}
+  let token=zeroize::Zeroizing::new(format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple()));
+  if vault.get(&settings.token_secret_ref).is_err(){vault.put(&settings.token_secret_ref,token.as_bytes())?;}
+  let mut env=BTreeMap::from([("TUNNELDECK_ADAPTER_RUNTIME".into(),settings.executable.to_string_lossy().into_owned())]);
+  if let SourceKind::Docker{profile}=&self.source{env.insert("TUNNELDECK_DOCKER_PROFILE".into(),profile.clone());}
+  let p=Profile{id:self.id.clone(),name:self.name.clone(),endpoint:format!("http://127.0.0.1:{}/mcp",self.port),probe_auth_secret:settings.token_secret_ref.clone(),mode:LaunchMode::Direct,executable:std::env::current_exe()?.to_string_lossy().into_owned(),args:vec!["--bridge".into(),file.to_string_lossy().into_owned()],env,secret_env:settings.secret_env.clone(),auto_start:self.auto_start,restart:true,hide_console:true,startup_grace_seconds:180,..Profile::default()};p.validate()?;Ok(p)
+ }
+}
+async fn cli(exe:&Path,args:&[&str],limit:usize,seconds:u64)->Result<Vec<u8>>{
+ let mut cmd=tokio::process::Command::new(exe);cmd.args(args);
+ let output=crate::tunnel::bounded_output(cmd,limit,Duration::from_secs(seconds)).await?;
+ anyhow::ensure!(output.status.success(),"Docker CLI command failed; review Docker Desktop, context and Toolkit status");Ok(output.stdout)
+}
+fn local_docker_host(s:&str)->bool{matches!(s,"npipe:////./pipe/docker_engine"|"npipe:////./pipe/dockerDesktopLinuxEngine"|"npipe:////./pipe/dockerDesktopWindowsEngine"|"unix:///var/run/docker.sock")}
+async fn docker_context(exe:&Path)->Result<String>{
+ if let Some(host)=std::env::var_os("DOCKER_HOST"){anyhow::ensure!(host.to_str().is_some_and(local_docker_host),"Remote Docker daemon is not supported by managed sources");}
+ let raw=cli(exe,&["context","show"],1024,5).await?;let context=std::str::from_utf8(&raw)?.trim().to_owned();
+ anyhow::ensure!(crate::recommended::safe_identifier(&context),"Invalid Docker context");
+ let raw=cli(exe,&["context","inspect",&context,"--format","{{json .Endpoints.docker.Host}}"],4096,5).await?;let host:String=serde_json::from_slice(&raw)?;
+ anyhow::ensure!(local_docker_host(&host),"Select a local Docker Desktop/Engine context");Ok(context)
+}
+#[derive(Serialize)]pub struct DockerStatus{pub state:String,pub context:Option<String>,pub engine_version:Option<String>,pub engine_platform:Option<String>,pub toolkit:bool,pub gateway:bool}
+pub async fn docker_status()->DockerStatus{
+ let mut s=DockerStatus{state:"missing".into(),context:None,engine_version:None,engine_platform:None,toolkit:false,gateway:false};
+ let Ok(exe)=crate::recommended::docker_binary()else{return s;};s.state="installed".into();
+ let Ok(context)=docker_context(&exe).await else{s.state="context_unavailable".into();return s;};s.context=Some(context.clone());
+ if let Ok(raw)=cli(&exe,&["--context",&context,"version","--format","{{json .Server}}"],64*1024,8).await{
+  if let Ok(v)=serde_json::from_slice::<serde_json::Value>(&raw){s.engine_version=v.get("Version").and_then(|v|v.as_str()).filter(|v|v.len()<=128).map(str::to_owned);s.engine_platform=v.get("Os").and_then(|v|v.as_str()).filter(|v|v.len()<=32).map(str::to_owned);}
+ }
+ s.toolkit=cli(&exe,&["mcp","version"],4096,8).await.is_ok();
+ s.gateway=s.toolkit&&cli(&exe,&["mcp","gateway","run","--help"],64*1024,8).await.is_ok();
+ s.state=if s.engine_version.is_none(){"daemon_unavailable"}else if !s.toolkit{"engine_ready"}else if !s.gateway{"toolkit_available"}else{"gateway_cli_available"}.into();s
+}
+const CATALOG:&str="mcp/docker-mcp-catalog:latest";
+#[derive(Serialize,Debug,PartialEq,Eq)]pub struct CatalogServer{pub id:String,pub kind:String}
+fn catalog_names(raw:&[u8])->Result<Vec<CatalogServer>>{
+ let v:serde_json::Value=serde_json::from_slice(raw)?;let rows=v.get("servers").and_then(|v|v.as_array()).context("Unsupported catalog JSON")?;
+ anyhow::ensure!(rows.len()<=5000,"Catalog exceeds entry limit");let mut seen=BTreeSet::new();let mut result=Vec::new();
+ for row in rows{let Some(name)=row.pointer("/snapshot/server/name").and_then(|v|v.as_str()).filter(|s|crate::recommended::safe_identifier(s))else{continue;};if !seen.insert(name){continue;}let kind=match row.get("type").and_then(|v|v.as_str()){Some("image")=>"image",Some("registry")=>"registry",Some("remote")=>"remote",_=>"unknown"};result.push(CatalogServer{id:name.into(),kind:kind.into()});}
+ result.sort_by(|a,b|a.id.cmp(&b.id));Ok(result)
+}
+pub async fn docker_catalog()->Result<Vec<CatalogServer>>{let exe=crate::recommended::docker_binary()?;let context=docker_context(&exe).await?;let raw=cli(&exe,&["--context",&context,"mcp","catalog","server","ls",CATALOG,"--format","json"],16*1024*1024,20).await?;catalog_names(&raw)}
+#[derive(Clone,Copy,Deserialize)]#[serde(rename_all="snake_case")]pub enum DockerOperation{Create,Add,Remove}
+pub async fn docker_change(op:DockerOperation,id:&str,server:&str)->Result<()>{
+ anyhow::ensure!(crate::recommended::safe_identifier(id)&&crate::recommended::safe_identifier(server),"Invalid Docker profile or catalog ID");
+ let exe=crate::recommended::docker_binary()?;let context=docker_context(&exe).await?;let inventory=crate::recommended::docker_inventory().await?;
+ let profile=inventory.profiles.iter().find(|p|p.id==id);let member=profile.is_some_and(|p|p.servers.iter().any(|s|s.name.as_deref()==Some(server)));
+ let reference=format!("catalog://{CATALOG}/{server}");
+ let args=match op{
+  DockerOperation::Create=>{anyhow::ensure!(profile.is_none(),"Profile already exists");vec!["--context",&context,"mcp","profile","create","--name",id,"--id",id,"--server",&reference]},
+  DockerOperation::Add=>{anyhow::ensure!(profile.is_some()&&!member,"Choose an existing profile and new server");vec!["--context",&context,"mcp","profile","server","add",id,"--server",&reference]},
+  DockerOperation::Remove=>{anyhow::ensure!(member,"Server is not in this profile");vec!["--context",&context,"mcp","profile","server","remove",id,"--name",server]}
+ };
+ if !matches!(op,DockerOperation::Remove){anyhow::ensure!(docker_catalog().await?.iter().any(|v|v.id==server),"Server is absent from the actual configured Docker catalog");}
+ let _=cli(&exe,&args,256*1024,60).await?;let inventory=crate::recommended::docker_inventory().await?;let exists=inventory.profiles.iter().any(|p|p.id==id&&p.servers.iter().any(|s|s.name.as_deref()==Some(server)));anyhow::ensure!(exists!=matches!(op,DockerOperation::Remove),"Docker profile membership did not match the requested change");Ok(())
+}
+#[cfg(test)]mod tests{
+ use super::*;
+ #[test]fn environment_rejects_plaintext_and_case_collisions(){assert!(validate_environment(&BTreeMap::from([("API_TOKEN".into(),"x".into())]),&BTreeMap::new()).is_err());assert!(validate_environment(&BTreeMap::from([("Name".into(),"x".into())]),&BTreeMap::from([("NAME".into(),"ref".into())])).is_err());assert!(validate_environment(&BTreeMap::new(),&BTreeMap::from([("API_TOKEN".into(),"safe-ref".into())])).is_ok());}
+ #[test]fn catalog_metadata_does_not_export_configuration(){let raw=br#"{"servers":[{"type":"image","snapshot":{"server":{"name":"github-official","secret":"not-public"}}},{"type":"remote","snapshot":{"server":{"name":"--bad"}}}]}"#;let c=catalog_names(raw).unwrap();assert_eq!(c,vec![CatalogServer{id:"github-official".into(),kind:"image".into()}]);assert!(catalog_names(b"{}").is_err());}
+ #[test]fn remote_docker_context_rejected(){assert!(local_docker_host("npipe:////./pipe/dockerDesktopLinuxEngine"));for v in ["tcp://127.0.0.1:2375","ssh://remote","npipe:////remote/pipe/docker_engine"]{assert!(!local_docker_host(v));}}
+}

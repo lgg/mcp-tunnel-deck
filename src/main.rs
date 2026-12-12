@@ -54,6 +54,11 @@ fn run()->anyhow::Result<()> {
         let exe=std::env::current_exe()?;let portable=exe.parent().ok_or_else(||anyhow::anyhow!("Missing portable directory"))?;
         let rt=tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let layout=platform::storage_for(portable).context("Bridge: select trusted data directory")?;
+        if let Some(owner)=&settings.owner_profile{
+            let config=Config::load(&layout.data().join("config.json"))?;
+            anyhow::ensure!(config.profiles.iter().any(|p|p.id==*owner&&p.mode==mcp_tunnel_deck::config::LaunchMode::Direct&&p.args.len()==2&&p.args[0]=="--bridge"&&Path::new(&p.args[1])==path&&p.endpoint==format!("http://127.0.0.1:{}/mcp",settings.port)&&p.probe_auth_secret==settings.token_secret_ref),"Managed source is not part of the current saved configuration");
+            let digest=mcp_tunnel_deck::updates::digest_file(path)?;anyhow::ensure!(path.file_name().and_then(|n|n.to_str())==Some(format!("{digest}.json").as_str()),"Managed source settings integrity mismatch");
+        }
         return rt.block_on(mcp_tunnel_deck::bridge::run(settings,&layout.data().join("secrets")));
     }
     if args.first().and_then(|s|s.to_str())==Some("--apply-update"){

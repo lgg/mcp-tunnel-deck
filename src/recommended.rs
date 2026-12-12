@@ -84,11 +84,14 @@ impl DockerInventory{
  }
  pub fn contains(&self,server:&str)->bool{self.profiles.iter().any(|p|p.servers.iter().any(|s|s.name.as_deref()==Some(server)))}
 }
-fn safe_identifier(s:&str)->bool{!s.is_empty()&&!s.starts_with('-')&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
-fn docker_binary()->Result<PathBuf>{
+pub(crate) fn safe_identifier(s:&str)->bool{!s.is_empty()&&!s.starts_with('-')&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
+pub(crate) fn docker_binary()->Result<PathBuf>{
  use anyhow::Context;
- let path=std::env::var_os("PATH").context("PATH unavailable")?;
- std::env::split_paths(&path).filter(|p|p.is_absolute()).map(|p|p.join(if cfg!(windows){"docker.exe"}else{"docker"})).find(|p|p.is_file()).context("Docker CLI not detected on PATH")
+ let filename=if cfg!(windows){"docker.exe"}else{"docker"};
+ let mut candidates=Vec::new();
+ if let Some(path)=std::env::var_os("PATH"){candidates.extend(std::env::split_paths(&path).filter(|p|p.is_absolute()).map(|p|p.join(filename)));}
+ #[cfg(windows)]if let Some(root)=std::env::var_os("ProgramFiles"){candidates.push(PathBuf::from(root).join("Docker").join("Docker").join("resources").join("bin").join(filename));}
+ candidates.into_iter().find(|p|crate::sessions::plain_file(p)).context("Docker CLI not detected")
 }
 pub async fn docker_inventory()->Result<DockerInventory>{
  use tokio::io::AsyncReadExt;

@@ -23,6 +23,7 @@ pub mod handoff_backend;
 pub mod sessions;
 pub mod runner;
 pub mod bridge;
+pub mod source_setup;
 pub mod router;
 pub mod codex_adapter;
 
