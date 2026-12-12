@@ -151,3 +151,28 @@ pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Re
  }
  #[test]fn mobile_package_is_pinned(){assert_eq!(MOBILE_PACKAGE,"@mobilenext/mobile-mcp@1.0.21");}
 }
+
+pub fn stdio_settings(kind:&str,runtime:&Path,root:&Path,port:u16,allowed:std::collections::BTreeSet<String>,ip:crate::gate::IpPolicy)->Result<crate::bridge::Settings>{
+ if !matches!(kind,"android-minhalvp"|"desktop-commander"){bail!("Unsupported stdio adapter");}
+ let runtime=candidate(runtime).context("Select an installed absolute executable")?;
+ let mut env=BTreeMap::new();let args=if kind=="android-minhalvp"{
+  if !runtime.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("uvx.exe")){bail!("Select uvx.exe");}
+  let adb=runtime_candidates().adb.context("Install Android platform-tools first")?;
+  env.insert("ANDROID_AUTO_START_EMULATOR".into(),"false".into());
+  let mut dirs=vec![adb.parent().context("Missing ADB directory")?.to_path_buf()];if let Some(path)=std::env::var_os("PATH"){dirs.extend(std::env::split_paths(&path));}env.insert("PATH".into(),std::env::join_paths(dirs)?.to_string_lossy().into_owned());
+  vec!["mcp-server-android==0.3.1".into()]
+ }else{
+  if !runtime.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("node.exe")){bail!("Select node.exe");}
+  let npx=candidate(&runtime.parent().context("Missing Node.js directory")?.join("node_modules/npm/bin/npx-cli.js")).context("NPX is missing")?;
+  vec![npx.to_string_lossy().into_owned(),"-y".into(),"@wonderwhy-er/desktop-commander@0.3.6".into(),"--no-onboarding".into()]
+ };
+ let cwd=root.join("adapter-runtime").join(kind);crate::platform::secure_private_directory(&cwd)?;
+ let settings=crate::bridge::Settings{executable:runtime,args,cwd,port,env,allowed_tools:allowed,token_secret_ref:"preview-token".into(),allow_unauthenticated_local:false,ip};
+ settings.validate()?;Ok(settings)
+}
+pub async fn validate_stdio_runtime(kind:&str,runtime:&Path)->Result<()>{
+ let path=candidate(runtime).context("Runtime not found")?;let mut cmd=tokio::process::Command::new(&path);cmd.arg("--version");
+ let output=crate::tunnel::bounded_output(cmd,2048,std::time::Duration::from_secs(8)).await?;if !output.status.success(){bail!("Runtime version check failed");}
+ if kind=="desktop-commander"{let version=semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v'))?;if version<semver::Version::new(22,12,0){bail!("Desktop Commander requires Node.js 22.12 or newer");}}
+ Ok(())
+}

@@ -7,10 +7,11 @@ use rmcp::{ServiceExt,ServerHandler,Peer,RoleClient,RoleServer,ErrorData as McpE
 use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
 use crate::{gate::{IpPolicy,HttpsIpProvider},vault::{DpapiVault,SecretProvider}};
 use sha2::{Digest,Sha256};
-#[derive(Deserialize)]
+#[derive(Deserialize,serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings{
  pub executable:PathBuf,pub args:Vec<String>,pub cwd:PathBuf,pub port:u16,
+ #[serde(default)]pub env:std::collections::BTreeMap<String,String>,
  pub allowed_tools:BTreeSet<String>,#[serde(default)]pub token_secret_ref:String,
  #[serde(default)]pub allow_unauthenticated_local:bool,
  #[serde(default)]pub ip:IpPolicy,
@@ -21,6 +22,7 @@ impl Settings{
   #[cfg(windows)]if !self.executable.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe")){bail!("Choose an EXE; invoke scripts via an explicitly selected interpreter");}
   if self.port<1024||self.args.len()>100||self.args.iter().any(|a|a.len()>4096||a.contains('\0'))||self.allowed_tools.is_empty()||self.allowed_tools.len()>100||self.allowed_tools.iter().any(|t|t.is_empty()||t.len()>128||t.chars().any(char::is_control)){bail!("Invalid bridge port, arguments or explicit tool allowlist");}
   if self.allow_unauthenticated_local==!self.token_secret_ref.is_empty(){bail!("Choose exactly one authentication policy: vault token or explicit local unauthenticated access");}
+  if self.env.len()>32||self.env.iter().any(|(k,v)|k.is_empty()||k.contains(['=','\0'])||v.len()>32768||v.contains('\0')){bail!("Invalid bridge environment");}
   self.ip.validate()
  }
  pub fn load(path:&Path)->Result<Self>{if std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
@@ -76,6 +78,25 @@ fn begin_dispatch(marker:&Path)->Result<()>{
  f.write_all(b"An upstream dispatch may have occurred. Inspect before clearing.\n")?;
  f.sync_all()?;Ok(())
 }
+/// Metadata-only preview of an explicitly approved stdio launch. No call_tool requests.
+pub async fn preview(settings:&Settings)->Result<Vec<String>>{
+ settings.validate()?;
+ let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
+ let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
+ #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
+ #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
+ let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Bridge child launch failed")?;
+ let client=tokio::time::timeout(Duration::from_secs(20),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
+ let tools=tokio::time::timeout(Duration::from_secs(15),async{
+  let mut tools=Vec::new();let mut cursor=None;let mut seen=BTreeSet::new();
+  for _ in 0..10{
+   let page=client.list_tools(cursor.take().map(|cursor|PaginatedRequestParam{cursor:Some(cursor)})).await.map_err(|_|anyhow::anyhow!("Bridge upstream tools/list failed"))?;
+   if tools.len()+page.tools.len()>1000{bail!("Too many upstream tools");}tools.extend(page.tools);
+   match page.next_cursor{None=>return Ok(tools),Some(next) if seen.insert(next.clone())=>cursor=Some(next),_=>bail!("Repeated upstream page cursor")}
+  }bail!("Upstream tool list exceeds page limit")
+ }).await??;
+ let names=tools.iter().map(|t|t.name.to_string()).collect::<Vec<_>>();client.cancel().await.map_err(|_|anyhow::anyhow!("Bridge preview cleanup failed"))?;Ok(names)
+}
 pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
  #[cfg(windows)]{crate::platform::secure_private_directory(vault_root.parent().context("Missing portable data directory")?)?;if vault_root.exists(){crate::platform::secure_private_tree(vault_root)?;}}
  settings.validate()?;
@@ -96,7 +117,7 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
   Err(e)=>return Err(e.into()),
  }
- let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).kill_on_drop(true);
+ let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}

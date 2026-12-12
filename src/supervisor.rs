@@ -112,7 +112,7 @@ fn build_command(profile:&Profile,vault:&dyn SecretProvider)->Result<TokioComman
     };
     if let Some(cwd)=&profile.cwd{if !cwd.is_dir(){bail!("Working directory not found");}cmd.current_dir(cwd);}
     cmd.envs(&profile.env);
-    for(name,id)in &profile.secret_env{let secret=vault.get(id).context("Missing or unavailable secret")?;let value=std::str::from_utf8(&secret).context("Secret must be UTF-8")?;cmd.env(name,value);}
+    for(name,id)in &profile.secret_env{let secret=vault.get(id).context("Missing or unavailable secret")?;let value=std::str::from_utf8(&secret).context("Secret must be UTF-8")?;if name=="TUNNELDECK_MCP_AUTH_HEADER"&&profile.tunnel.as_ref().is_some_and(|t|t.provider.is_default())&&id==&profile.probe_auth_secret{if !value.bytes().all(|b|b.is_ascii_graphic()){bail!("Invalid static MCP bearer token");}let header=zeroize::Zeroizing::new(format!("Bearer {value}"));cmd.env(name,header.as_str());}else{cmd.env(name,value);}}
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     Ok(crate::owned_process::command(cmd,profile.hide_console))
 }

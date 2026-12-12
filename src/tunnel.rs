@@ -81,6 +81,7 @@ pub(crate) fn prepare_openai_route(profile:&Profile,settings:&ClientSettings,por
     for(key,id)in [("CONTROL_PLANE_TUNNEL_ID",&t.tunnel_id_secret),("CONTROL_PLANE_API_KEY",&t.api_key_secret)]{
         if !id.is_empty(){p.env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.insert(key.into(),id.clone());}
     }
+    if p.origin==crate::discovery::Origin::Local&&!p.probe_auth_secret.is_empty()&&t.profile_file.is_none(){p.env.retain(|key,_|!key.eq_ignore_ascii_case("TUNNELDECK_MCP_AUTH_HEADER"));p.secret_env.retain(|key,_|!key.eq_ignore_ascii_case("TUNNELDECK_MCP_AUTH_HEADER"));p.args.extend(["--mcp.extra-headers".into(),"Authorization: env:TUNNELDECK_MCP_AUTH_HEADER".into(),"--mcp.oauth-discovery=disabled".into()]);p.secret_env.insert("TUNNELDECK_MCP_AUTH_HEADER".into(),p.probe_auth_secret.clone());}
     p.hide_console=true;Ok(p)
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
