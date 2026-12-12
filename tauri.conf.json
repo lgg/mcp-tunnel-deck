@@ -1,6 +1,6 @@
 {
   "productName": "TunnelDeck",
-  "version": "0.6.5",
+  "version": "0.7.0",
   "identifier": "space.boloto.tunneldeck",
   "build": {
     "frontendDist": "frontend"

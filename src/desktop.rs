@@ -5,6 +5,7 @@ use serde::{de::DeserializeOwned,Serialize};
 use serde_json::{json,Value};
 use std::{fs,path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,Ordering}},time::{Duration,Instant,SystemTime}};
 use tauri::{AppHandle,Manager,WebviewWindow,WebviewWindowBuilder,WebviewUrl,PhysicalPosition,RunEvent,WindowEvent};
+use tauri::menu::{Menu,MenuItem,PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
@@ -12,13 +13,14 @@ struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
  ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,handoff_backend::Settings,String)>>,
- save_inflight:Mutex<Option<(u64,Instant)>>,
+ save_inflight:Mutex<Option<(u64,String)>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
 impl Desktop{
  fn snapshot(&self)->Result<Snapshot>{self.controller.snapshot.try_lock().map(|s|s.clone()).map_err(|_|anyhow!("Runtime snapshot busy; try again"))}
  fn config(&self,s:&Snapshot)->Config{s.saved_config.clone().unwrap_or_else(||self.initial.clone())}
  fn send(&self,a:Action)->Result<Value>{if self.quitting.load(Ordering::Acquire){bail!("TunnelDeck is shutting down");}self.controller.tx.send(a).map_err(|_|anyhow!("Controller unavailable"))?;Ok(json!({"accepted":true}))}
+ fn applying(&self,s:&Snapshot)->bool{self.save_inflight.lock().map(|pending|pending.as_ref().is_some_and(|(revision,id)|*revision==s.config_revision&&s.apply_id!=*id)).unwrap_or(true)}
  fn editable(&self,s:&Snapshot)->Result<()>{if s.startup_pending||s.updates.busy||s.updates.exit_for_update||self.quitting.load(Ordering::Acquire){bail!("Configuration is locked during startup/update/shutdown");}Ok(())}
 }
 type Shared=Arc<Desktop>;
@@ -31,25 +33,25 @@ fn view(s:&Snapshot,c:&Config,full:bool)->Value{
   let health=if e.provider.is_some(){e.tunnel_ready}else{e.reachable};
   let mut v=json!({"id":e.id,"name":e.name,"state":entry_state(e.state),"desired":e.desired,"mode":e.mode,"healthy":health,"provider":e.provider.map(|p|p.label()),"mcp":e.mcp_status.map(|p|p.key())});
   if full{let marks:Vec<_>=Consumer::ALL.iter().map(|v|{let mark=s.web_confirmations.as_ref().and_then(|store|store.get(&e.id,*v));json!({"consumer":v,"label":v.label(),"docs":v.docs(),"guidance":v.guidance(),"checked":mark.is_some(),"at":mark.map(|m|m.confirmed_at),"stale":mark.and_then(|m|m.stale).map(|r|r.key())})}).collect();v["confirmations"]=json!(marks);v["localMcp"]=json!(e.reachable);v["tunnelReady"]=json!(e.tunnel_ready);v["dependencies"]=json!(c.profiles.iter().find(|p|p.id==e.id).map(|p|p.depends_on.clone()).unwrap_or_default());}
-  if full{v["browserWatch"]=json!(c.profiles.iter().find(|p|p.id==e.id).is_some_and(|p|p.browser_watch));v["pid"]=json!(e.pid);v["endpoint"]=json!(e.endpoint);v["detail"]=json!(e.detail);v["failures"]=json!(e.failures);}
+  v["localMcp"]=json!(e.reachable);v["pid"]=json!(e.pid);if full{v["browserWatch"]=json!(c.profiles.iter().find(|p|p.id==e.id).is_some_and(|p|p.browser_watch));v["pid"]=json!(e.pid);v["endpoint"]=json!(e.endpoint);v["detail"]=json!(e.detail);v["failures"]=json!(e.failures);}
   v
  }).collect();
  let mut out=json!({"version":env!("CARGO_PKG_VERSION"),"revision":s.config_revision,"dark":c.dark,"locale":c.locale,"entries":rows,
  "gate":match s.gate{mcp_tunnel_deck::gate::Gate::Disabled=>"disabled",mcp_tunnel_deck::gate::Gate::Allowed(_)=>"ip_allowed",mcp_tunnel_deck::gate::Gate::Mismatch(_)=>"ip_mismatch",mcp_tunnel_deck::gate::Gate::Unavailable=>"ip_unavailable"},
- "startupPending":s.startup_pending,"busy":s.updates.busy,"exitForUpdate":s.updates.exit_for_update});
+ "widgetControlsOnHover":c.widget_controls_on_hover,"widgetShowTitle":c.widget_show_title,"widgetShowIndicator":c.widget_show_indicator,"startupPending":s.startup_pending,"busy":s.updates.busy,"exitForUpdate":s.updates.exit_for_update});
  if !full{return out;}
- let records:Vec<_>=s.mcp_records.iter().map(|(k,r)|json!({"endpoint":k.endpoint,"origin":k.origin,"secret":k.secret_ref,"status":r.status.key(),"at":stamp(r.checked_at()),"success":r.last_success.map(stamp),"fresh":r.fresh(c.mcp_checks.stale_after())})).collect();
+ let records:Vec<_>=s.mcp_records.iter().map(|(k,r)|json!({"endpoint":k.endpoint,"origin":k.origin,"secret":k.secret_ref,"status":r.status.key(),"at":stamp(r.checked_at()),"revision":r.checked_at().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos().to_string(),"success":r.last_success.map(stamp),"fresh":r.fresh(c.mcp_checks.stale_after())})).collect();
  let pending:Vec<_>=s.mcp_pending.iter().map(|k|json!({"endpoint":k.endpoint,"origin":k.origin,"secret":k.secret_ref})).collect();
  let remote:Vec<_>=s.remote_records.iter().map(|((url,secret),(status,at))|json!({"url":url,"secret":secret,"status":status.key(),"at":stamp(*at)})).collect();
  let info=|i:&discovery::ServerInfo|json!({"name":i.name,"version":i.version,"protocol":i.protocol_version,"capabilities":i.capabilities,"tools":i.tools,"resources":i.resources,"prompts":i.prompts,"transport":format!("{:?}",i.transport),"complete":i.metadata_complete});
  let release=|r:&mcp_tunnel_deck::updates::Release|json!({"tag":r.tag_name,"body":r.body});
- out["config"]=json!(c);out["message"]=json!(s.message);out["records"]=json!(records);out["pending"]=json!(pending);out["remote"]=json!(remote);out["remotePending"]=json!(s.remote_pending);out["webError"]=json!(s.web_confirmation_error);
+ out["config"]=json!(c);out["message"]=json!(s.message);out["applyId"]=json!(s.apply_id);out["applyError"]=json!(s.apply_error);out["records"]=json!(records);out["pending"]=json!(pending);out["remote"]=json!(remote);out["remotePending"]=json!(s.remote_pending);out["webError"]=json!(s.web_confirmation_error);
  out["relay"]=json!({"enabled":s.relay.enabled,"desired":s.relay.desired,"alive":s.relay.alive,"paused":s.relay.paused,"jobs":s.relay.jobs,"error":s.relay.error});
  out["updates"]=json!({"client":s.updates.latest_client.as_ref().map(release),"app":s.updates.latest_app.as_ref().map(release),"version":s.updates.version,"message":s.updates.message,"clientMessage":s.updates.client_message,"busy":s.updates.busy,"staged":s.updates.staged,"stagedVersion":s.updates.staged_version});
- out["discovery"]=json!({"scanning":s.scanning,"found":s.found.iter().map(|f|json!({"endpoint":f.endpoint,"pid":f.pid,"process":f.process,"status":f.status.key(),"info":f.info.as_ref().map(info)})).collect::<Vec<_>>(),"inspector":s.inspector.as_ref().map(info),"endpoint":s.inspector_endpoint,"status":s.inspector_status.map(|p|p.key())});
+ out["discovery"]=json!({"scanning":s.scanning,"done":s.scan_done,"total":s.scan_total,"cancelled":s.scan_cancelled,"found":s.found.iter().map(|f|json!({"origin":f.origin,"interface":f.interface,"endpoint":f.endpoint,"pid":f.pid,"process":f.process,"status":f.status.key(),"info":f.info.as_ref().map(info)})).collect::<Vec<_>>(),"inspector":s.inspector.as_ref().map(info),"endpoint":s.inspector_endpoint,"status":s.inspector_status.map(|p|p.key())});
  out["docker"]=json!({"status":s.docker_status,"busy":s.docker_probe_busy,"error":s.docker_probe_error,"profiles":s.docker_inventory.as_ref().map(|d|d.profiles.iter().map(|p|json!({"id":p.id,"servers":p.servers.iter().map(|v|json!({"name":v.name,"kind":v.kind})).collect::<Vec<_>>()})).collect::<Vec<_>>()),"probe":s.docker_probe.as_ref().map(|p|json!({"profile":p.profile,"server":p.server,"tools":p.tools}))});
  out["runner"]=json!({"active":s.runner_active,"paused":s.runner_pause_requested,"message":s.runner_message,"handoffBusy":s.handoff_busy,"handoffResult":s.handoff_result,"handoffError":s.handoff_error,"handoffOwner":s.handoff_owner});
- out["events"]=json!(s.events);out["doctorBusy"]=json!(s.doctor_busy);out
+ out["events"]=json!(s.events);out["doctorBusy"]=json!(s.doctor_busy);out["doctor"]=json!({"profile":s.doctor_profile,"result":s.doctor_result,"ok":s.doctor_ok,"revision":s.doctor_revision});out
 }
 fn open_https(input:&str)->Result<Value>{
  let url=reqwest::Url::parse(input)?;
@@ -88,13 +90,18 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "catalog"=>{let locale=if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale};let catalog=Catalog::load_portable(&locale,&d.portable,&d.root).or_else(|_|Catalog::builtin("en"))?;Ok(json!({"strings":catalog.dictionary(),"locales":mcp_tunnel_deck::i18n::available_portable(&d.portable,&d.root),"system":mcp_tunnel_deck::platform::system_locale()}))},
  "start_all"=>d.send(Action::StartAll),"stop_all"=>d.send(Action::StopAll),"restart_all"=>d.send(Action::RestartAll),
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"stop_pair"=>{if !field::<bool>(&p,"confirmed")?{bail!("Confirm pair stop");}d.send(Action::StopPair(id()?))},"restart"=>{let id=id()?;if c.profiles.iter().any(|v|v.id==id&&v.browser_watch)&&p.get("confirmed").and_then(Value::as_bool)!=Some(true){bail!("Confirm BrowserOS restart (may close browser windows)");}d.send(Action::Restart(id))},
- "save_config"=>{d.editable(&s)?;let expected=field::<u64>(&p,"revision")?;if expected!=s.config_revision{bail!("Configuration changed; reload before saving");}let next:Config=field(&p,"config")?;next.validate()?;let mut pending=d.save_inflight.lock().map_err(|_|anyhow!("Save lock unavailable"))?;if pending.as_ref().is_some_and(|(r,t)|*r==expected&&t.elapsed()<Duration::from_secs(8)){bail!("A configuration save is pending");}let canonical=serde_json::to_value(&next)?;d.send(Action::Apply(next,expected))?;*pending=Some((expected,Instant::now()));Ok(json!({"accepted":true,"config":canonical}))},
+ "preview_config"=>{d.editable(&s)?;let expected=field::<u64>(&p,"revision")?;anyhow::ensure!(expected==s.config_revision,"Configuration changed; reload before saving");let next:Config=field(&p,"config")?;next.validate()?;val(mcp_tunnel_deck::controller::preview_apply(&c,&next,&s))},
+ "reset_defaults"=>{let mut next=Config::default();next.profiles.clear();val(next)},
+ "save_config"=>{d.editable(&s)?;let expected=field::<u64>(&p,"revision")?;if expected!=s.config_revision{bail!("Configuration changed; reload before saving");}let next:Config=field(&p,"config")?;next.validate()?;let mut pending=d.save_inflight.lock().map_err(|_|anyhow!("Save lock unavailable"))?;if pending.as_ref().is_some_and(|(r,id)|*r==expected&&s.apply_id!=*id){bail!("A configuration save is pending");}let canonical=serde_json::to_value(&next)?;let approved:mcp_tunnel_deck::controller::ApplyImpact=field(&p,"impact")?;let request_id:String=field(&p,"requestId")?;anyhow::ensure!(uuid::Uuid::parse_str(&request_id).is_ok(),"Invalid configuration request ID");anyhow::ensure!(approved==mcp_tunnel_deck::controller::preview_apply(&c,&next,&s),"Configuration impact changed; review and save again");d.send(Action::ApplyReviewed(next,expected,approved,request_id.clone()))?;*pending=Some((expected,request_id.clone()));Ok(json!({"accepted":true,"config":canonical,"requestId":request_id}))},
  "default_profile"=>val(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Default::default()}),
  "new_tunnel"=>{let cfg:Config=field(&p,"config")?;let local:Option<String>=field(&p,"local")?;let mut profile=tunnel::new_binding(&cfg,local.as_deref())?;let binding=profile.tunnel.as_mut().context("Missing new binding")?;let mut used=std::collections::BTreeSet::new();for v in &cfg.profiles{if let Some(t)=&v.tunnel{used.insert(t.health_port);if let Some(port)=t.lan_forward_port{used.insert(port);}}if v.origin==discovery::Origin::Local{if let Ok(u)=v.endpoint_url(){if let Some(port)=u.port_or_known_default(){used.insert(port);}}}}used.insert(cfg.relay.port);binding.health_port=(binding.health_port..=65535).filter(|p|!used.contains(p)).find(|p|std::net::TcpListener::bind(("127.0.0.1",*p)).is_ok()).context("No free local health port")?;val(profile)},
  "import_openai"=>{let cfg:Config=field(&p,"config")?;let mut next=cfg;let mut count=0;for entry in tunnel::default_inventory()?{if tunnel::add_observed(&mut next,&entry)?{count+=1;}}Ok(json!({"config":next,"count":count}))},
  "draft_keys"=>{let profiles:Vec<Profile>=field(&p,"profiles")?;if profiles.len()>100{bail!("Too many profiles");}d.send(Action::DraftKeys(profiles.iter().filter_map(|p|mcp_health::Key::of(p).map(|k|(p.id.clone(),k))).collect()))},
  "test_mcp"=>{let profile:Profile=field(&p,"profile")?;let manual:bool=field(&p,"manual")?;profile.endpoint_url()?;d.send(Action::TestMcp(profile,manual))},
- "inspect_saved"=>d.send(Action::InspectProfile(id()?)),"scan"=>d.send(Action::Scan),"inspect"=>{let endpoint=field::<String>(&p,"endpoint")?;discovery::validate_endpoint(&endpoint)?;d.send(Action::Inspect(endpoint))},
+ "network_interfaces"=>val(discovery::lan_interfaces()?),
+ "scan_lan"=>{anyhow::ensure!(field::<bool>(&p,"confirmed")?,"Confirm authorized private LAN scan");let interface=discovery::selected_interface(&field::<String>(&p,"interface")?)?;let endpoints=discovery::lan_targets(&interface,&field::<Vec<String>>(&p,"endpoints")?)?;d.send(Action::ScanLan(interface,endpoints))},
+ "inspect_lan"=>{anyhow::ensure!(field::<bool>(&p,"confirmed")?,"Confirm authorized private LAN inspection");let interface=discovery::selected_interface(&field::<String>(&p,"interface")?)?;let endpoint=field::<String>(&p,"endpoint")?;discovery::lan_targets(&interface,&[endpoint.clone()])?;d.send(Action::InspectLan(interface,endpoint))},
+ "inspect_saved"=>d.send(Action::InspectProfile(id()?)),"scan"=>{let scope=p.get("scope").map(|v|serde_json::from_value(v.clone())).transpose()?.unwrap_or_default();d.send(Action::ScanScope(scope))},"scan_cancel"=>d.send(Action::CancelScan),"inspect"=>{let endpoint=field::<String>(&p,"endpoint")?;discovery::validate_endpoint(&endpoint)?;d.send(Action::Inspect(endpoint))},
  "test_remote"=>{let profile:Profile=field(&p,"profile")?;let t=profile.tunnel.context("Missing tunnel")?;if t.provider.is_default(){bail!("OpenAI private routes do not support public HTTPS testing");}if !t.remote_probe_secret.is_empty()&&t.remote_probe_secret.eq_ignore_ascii_case(&profile.probe_auth_secret){bail!("Use separate origin and remote credentials");}discovery::validate_remote(&t.remote_url)?;d.send(Action::TestRemote(t.remote_url,t.remote_probe_secret))},
  "confirm_web"=>d.send(Action::ConfirmWeb(id()?,field(&p,"consumer")?,field(&p,"confirmed")?)),
  "generate_route"=>{d.editable(&s)?;let id=format!("lan-route-{}",uuid::Uuid::new_v4().simple());let token=zeroize::Zeroizing::new(mcp_tunnel_deck::lan_forwarder::new_capability());DpapiVault::new(d.root.join("secrets")).put(&id,token.as_bytes())?;Ok(json!(id))},
@@ -143,11 +150,12 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  anyhow::ensure!(step<=5&&matches!(stage.as_str(),"mcp"|"tunnels")&&ids.len()<=100&&skipped.len()<=100&&done.len()<=100&&created.len()<=100&&ids.iter().chain(skipped.iter()).chain(done.iter()).chain(created.iter()).chain([&local,&choice,&target]).all(|s|s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')),"Invalid onboarding progress");
  let safe=json!({"step":step,"stage":stage,"ids":ids,"skipped":skipped,"done":done,"created":created,"draft":draft,"id":local,"choice":choice,"target":target,"single":single,"another":another});
  let bytes=serde_json::to_vec(&safe)?;anyhow::ensure!(bytes.len()<=65536,"Setup progress exceeds size limit");mcp_tunnel_deck::config::atomic_write(&d.root.join("setup-progress.json"),&bytes)?;Ok(Value::Null)},
+ "onboarding_reset"=>{d.editable(&s)?;anyhow::ensure!(c.profiles.is_empty()&&!c.relay_enabled&&!d.applying(&s),"Save the empty reset configuration first");let queue=d.root.join("relay.sqlite3");if queue.exists(){mcp_tunnel_deck::relay::Queue::open(&queue)?.set_paused(true)?;}for name in ["setup-progress.json","onboarding-v1"]{let path=d.root.join(name);if path.exists(){anyhow::ensure!(sessions::plain_file_for_ui(&path),"Unsafe onboarding file");fs::remove_file(path)?;}}d.onboarding_done.store(false,Ordering::Release);Ok(Value::Null)},
  "onboarding_finish"=>{mcp_tunnel_deck::config::atomic_write(&d.root.join("onboarding-v1"),b"done")?;d.onboarding_done.store(true,Ordering::Release);let path=d.root.join("setup-progress.json");if path.exists(){anyhow::ensure!(sessions::plain_file_for_ui(&path),"Unsafe setup progress file");fs::remove_file(path)?;}Ok(Value::Null)},
  "setup_client_ready"=>{c.tunnel_client.binary(&d.portable)?;Ok(Value::Null)},
  "client_location"=>val(c.tunnel_client.binary(&d.portable).ok()),
  "smoke_catalog" if d.smoke=>{let locale=field::<String>(&p,"locale")?;anyhow::ensure!(matches!(locale.as_str(),"en"|"ru"),"Invalid smoke locale");val(Catalog::builtin(&locale)?.dictionary())},
- "smoke_layout_report" if d.smoke=>{let pass=field::<String>(&p,"pass")?;anyhow::ensure!(matches!(pass.as_str(),"compact"|"standard"),"Invalid smoke pass");let error=field::<String>(&p,"error")?;let width=field::<u32>(&p,"width")?;let count=field::<u32>(&p,"count")?;if !error.is_empty(){mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),error.chars().take(2000).collect::<String>().as_bytes())?;bail!("Frontend layout smoke failed");}anyhow::ensure!(count==36&&if pass=="compact"{width>=630&&width<=760}else{width>=900},"Incomplete or incorrectly sized layout smoke");mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("layout-smoke-{pass}.txt")),format!("{count} rendered views, viewport {width}px").as_bytes())?;Ok(Value::Null)},
+ "smoke_layout_report" if d.smoke=>{let pass=field::<String>(&p,"pass")?;anyhow::ensure!(matches!(pass.as_str(),"compact"|"standard"),"Invalid smoke pass");let error=field::<String>(&p,"error")?;let width=field::<u32>(&p,"width")?;let count=field::<u32>(&p,"count")?;if !error.is_empty(){mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),error.chars().take(2000).collect::<String>().as_bytes())?;bail!("Frontend layout smoke failed");}anyhow::ensure!(count==37&&if pass=="compact"{width>=630&&width<=760}else{width>=900},"Incomplete or incorrectly sized layout smoke");mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("layout-smoke-{pass}.txt")),format!("{count} rendered views, viewport {width}px").as_bytes())?;Ok(Value::Null)},
  _=>bail!("Unknown operation")
  }
 }
@@ -155,6 +163,16 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
 async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,payload:Value)->Result<Value,String>{
  let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
  let d=state.inner().clone();
+ #[cfg(windows)]
+ if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
+ if op=="relay_schedule"&&label==MAIN{
+   let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm the exact scheduled task");}let (tx,rx)=tokio::sync::oneshot::channel();d.send(Action::RelaySchedule(field(&payload,"kind")?,field(&payload,"target")?,field(&payload,"key")?,field(&payload,"delay")?,tx))?;let job=tokio::time::timeout(Duration::from_secs(10),rx).await.context("Task acknowledgement timed out; inspect the queue before retrying")??.map_err(anyhow::Error::msg)?;val(job)}.await;return result.map_err(|e|e.to_string());
+ }
+ if op=="probe_endpoint"&&label==MAIN{let endpoint:String=field(&payload,"endpoint").map_err(|e|e.to_string())?;discovery::validate_endpoint(&endpoint).map_err(|e|e.to_string())?;let (status,_)=discovery::probe_outcome(&endpoint,false).await;return Ok(json!({"status":status.key()}));}
+ if op=="provider_latest"&&label==MAIN{let kind:String=field(&payload,"kind").map_err(|e|e.to_string())?;let result:Result<Value>=async{let tag=mcp_tunnel_deck::updates::public_provider_release(&kind).await?;val(tag)}.await;return result.map_err(|e|e.to_string());}
+ if op=="provider_version"&&label==MAIN{
+  let result:Result<Value>=async{let kind:String=field(&payload,"kind")?;let path:PathBuf=field(&payload,"path")?;let binary=mcp_tunnel_deck::platform::validate_provider_executable(&kind,&path)?;if kind=="custom"{return val(json!({"path":binary,"version":null}));}if !field::<bool>(&payload,"confirmed")?{bail!("Confirm executing the selected client for version inspection");}let version=mcp_tunnel_deck::platform::provider_version(&kind,&binary).await?;val(json!({"path":binary,"version":version}))}.await;return result.map_err(|e|e.to_string());
+ }
  if op=="verify_client_path"&&label==MAIN{
   let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm client executable");}let path:PathBuf=field(&payload,"path")?;let settings=tunnel::ClientSettings{mode:tunnel::ClientMode::External,external_exe:path,managed_version:String::new()};let binary=settings.binary(&d.portable)?;if !binary.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("tunnel-client.exe")){bail!("Select tunnel-client.exe");}val(tunnel::version(&binary).await?)}.await;return result.map_err(|e|e.to_string());
  }
@@ -174,6 +192,18 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
+ if op=="aux_material"&&matches!(label.as_str(),MINI|PANEL){
+  let enabled=field::<bool>(&payload,"enabled").map_err(|e|e.to_string())?;
+  #[cfg(windows)] {
+    use tauri::window::{Color,Effect,EffectsBuilder};
+    // Native compositor blur samples the desktop; HTML backdrop-filter cannot cross HWNDs.
+    // Avoid acrylic on Windows 10 because of documented drag/resize regressions.
+    let result=if enabled{window.set_effects(EffectsBuilder::new().effect(Effect::Blur).color(Color(12,12,15,100)).build())}else{window.set_effects(None)};
+    return result.map(|_|Value::Null).map_err(|e|e.to_string());
+  }
+  #[cfg(not(windows))] {let _=enabled;return Ok(Value::Null);}
+ }
+ if op=="resize_aux"&&matches!(label.as_str(),MINI|PANEL){let height=field::<u32>(&payload,"height").map_err(|e|e.to_string())?;let (min,max)=if label==MINI{(55,140)}else{(130,390)};if !(min..=max).contains(&height){return Err("Invalid auxiliary height".into());}let _serial=d.transition.lock().await;let current=window.inner_size().map_err(|e|e.to_string())?;let scale=window.scale_factor().map_err(|e|e.to_string())?;if (current.height as f64/scale-height as f64).abs()>1.{window.set_size(tauri::LogicalSize::new(current.width as f64/scale,height as f64)).map_err(|e|e.to_string())?;keep_on_screen(&window,None).map_err(|e|e.to_string())?;}return Ok(Value::Null);}
  if op=="window"{
   let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
   if action=="drag"&&label==MINI{if d.mini_passthrough.load(Ordering::Acquire){return Err("Widget interaction is disabled".into());}return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
@@ -183,7 +213,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
     "mini_passthrough" if matches!(label.as_str(),MINI|PANEL)=>match field::<bool>(&payload,"enabled"){Ok(enabled)=>set_mini_passthrough(app,&d,enabled),Err(e)=>Err(e)},
     "compact" if label==MAIN=>(||{window.unmaximize()?;window.set_size(tauri::LogicalSize::new(860.,600.))?;keep_on_screen(&window,None)})(),
-    "quit"=>{if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){let _=show_main(app);Err(anyhow!("Save or discard the dashboard drafts first"))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
+    "quit"=>{if d.snapshot().map(|s|d.applying(&s)).unwrap_or(true){Err(anyhow!("Wait for configuration application to finish"))}else if !(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){show_main(app).and_then(|_|get(app,MAIN)?.eval("document.getElementById('main-quit')?.click()").map_err(anyhow::Error::from))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
  let mini_visible=op=="snapshot"&&label!=MAIN&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
@@ -230,11 +260,16 @@ fn hide_all(app:&AppHandle,d:&Desktop)->Result<()>{
 }
 fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{
  let p=get(app,PANEL)?;if p.is_visible()?{p.hide()?;return Ok(());}
- let size=p.outer_size()?;let y=if let Some(m)=p.monitor_from_point(x as f64,top as f64)?{let a=m.work_area();if top as i64>a.position.y as i64+a.size.height as i64/2{top-size.height as i32}else{bottom}}else{top-size.height as i32};
- keep_on_screen(&p,Some([x-size.width as i32/2,y]))?;p.show()?;p.set_focus()?;Ok(())
+ let size=p.outer_size()?;let center_y=top.saturating_add(bottom.saturating_sub(top)/2);
+ if let Some(m)=p.monitor_from_point(x as f64,center_y as f64)?.or(p.primary_monitor()?){
+  let a=m.work_area();let margin=(8.*m.scale_factor()).round() as i32;let right=a.position.x.saturating_add(a.size.width as i32);let lower=a.position.y.saturating_add(a.size.height as i32);
+  let desired_x=if x>=right{right.saturating_sub(size.width as i32).saturating_sub(margin)}else if x<a.position.x{a.position.x.saturating_add(margin)}else{x.saturating_sub(size.width as i32/2)};
+  let desired_y=if top>=lower||center_y>=a.position.y.saturating_add(a.size.height as i32/2){top.saturating_sub(size.height as i32).saturating_sub(margin)}else{bottom.saturating_add(margin)};
+  p.set_position(PhysicalPosition::new(clamp_axis(desired_x,size.width,a.position.x,a.size.width,margin),clamp_axis(desired_y,size.height,a.position.y,a.size.height,margin)))?;
+ }else{keep_on_screen(&p,None)?;}p.show()?;p.set_focus()?;Ok(())
 }
 fn begin_exit(app:&AppHandle,d:&Shared,for_update:bool){
- if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true)){return;}
+ if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update||d.applying(&s)).unwrap_or(true)){return;}
  if d.quitting.swap(true,Ordering::AcqRel){return;}
  let _=d.controller.tx.send(Action::Shutdown);
  let app=app.clone();let d=d.clone();
@@ -248,7 +283,7 @@ fn install_events(w:&WebviewWindow,d:&Shared){
   WindowEvent::CloseRequested{api,..}=>{
    if d.quitting.load(Ordering::Acquire){return;}api.prevent_close();
    let app=app.clone();let d=d.clone();let label=label.clone();
-   tauri::async_runtime::spawn(async move{let _serial=d.transition.lock().await;if label==MAIN{let close=d.snapshot().map(|s|d.config(&s).close_to_tray).unwrap_or(false);if close{let _=hide_all(&app,&d);}else if d.drafts.load(Ordering::Acquire){if let Ok(main)=get(&app,MAIN){let _=main.eval("document.getElementById('main-quit')?.click()");}}else{begin_exit(&app,&d,false);}}else if label==MINI{let _=show_main(&app);}else if let Ok(p)=get(&app,PANEL){let _=p.hide();}});
+   tauri::async_runtime::spawn(async move{let _serial=d.transition.lock().await;if label==MAIN{let close=d.snapshot().map(|s|d.config(&s).close_to_tray).unwrap_or(false);if close{let _=hide_all(&app,&d);}else if let Ok(main)=get(&app,MAIN){let _=main.eval("document.getElementById('main-quit')?.click()");}}else if label==MINI{let _=show_main(&app);}else if let Ok(p)=get(&app,PANEL){let _=p.hide();}});
   },
   WindowEvent::Focused(false) if label==PANEL=>{let _=win.hide();},
   WindowEvent::Moved(pos) if label==MINI=>{if let Some(w)=&writer{if let Ok(bytes)=serde_json::to_vec(&[pos.x,pos.y]){w.submit(bytes);}}},
@@ -340,11 +375,33 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
   let main=window(app,MAIN,&cache,true,1000.,680.)?;
   if let Ok(bytes)=fs::read(setup.root.join("window.json")){if bytes.len()<1024{if let Ok(b)=serde_json::from_slice::<[f64;4]>(&bytes){if b.iter().all(|v|v.is_finite())&&(640.0..5000.0).contains(&b[2])&&(460.0..5000.0).contains(&b[3]){let _=main.set_size(tauri::LogicalSize::new(b[2],b[3]));let _=main.set_position(tauri::LogicalPosition::new(b[0],b[1]));let _=keep_on_screen(&main,None);}}}}
   install_events(&main,&setup);
-  let mini=window(app,MINI,&cache,false,320.,126.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
+  let mini=window(app,MINI,&cache,false,300.,126.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
   let panel=window(app,PANEL,&cache,false,340.,390.)?;install_events(&panel,&setup);
-  let icon=tauri::image::Image::new_owned(icon_rgba(),32,32);
-  match TrayIconBuilder::with_id("tunneldeck").icon(icon).tooltip("TunnelDeck").on_tray_icon_event(|tray,event|{
-   if let TrayIconEvent::Click{button:MouseButton::Left|MouseButton::Right,button_state:MouseButtonState::Up,rect,..}=event{
+  let icon=app.default_window_icon().cloned().unwrap_or_else(||tauri::image::Image::new_owned(icon_rgba(),32,32));
+  let locale=if setup.initial.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{setup.initial.locale.clone()};
+  let catalog=Catalog::load_portable(&locale,&setup.portable,&setup.root).or_else(|_|Catalog::builtin("en"))?;
+  let open=MenuItem::with_id(app,"td-open",catalog.get("open_window"),true,None::<&str>)?;
+  let widget=MenuItem::with_id(app,"td-widget",catalog.get("toggle_widget"),true,None::<&str>)?;
+  let recover=MenuItem::with_id(app,"td-recover",catalog.get("mini_interactive_ui"),true,None::<&str>)?;
+  let start=MenuItem::with_id(app,"td-start",catalog.get("start_all"),true,None::<&str>)?;
+  let stop=MenuItem::with_id(app,"td-stop",catalog.get("stop_all"),true,None::<&str>)?;
+  let restart=MenuItem::with_id(app,"td-restart",catalog.get("restart_all"),true,None::<&str>)?;
+  let exit=MenuItem::with_id(app,"td-exit",catalog.get("exit"),true,None::<&str>)?;
+  let sep1=PredefinedMenuItem::separator(app)?;let sep2=PredefinedMenuItem::separator(app)?;
+  let menu=Menu::with_items(app,&[&open,&widget,&recover,&sep1,&start,&stop,&restart,&sep2,&exit])?;
+  match TrayIconBuilder::with_id("tunneldeck").icon(icon).tooltip("TunnelDeck").menu(&menu).show_menu_on_left_click(false).on_menu_event(|app,event|{
+   let id=event.id().as_ref().to_string();let app=app.clone();let d=app.state::<Shared>().inner().clone();
+   tauri::async_runtime::spawn(async move{
+    match id.as_str(){
+     "td-stop"=>{let _=d.send(Action::StopAll);},
+     "td-start"|"td-restart"=>{if d.snapshot().is_ok_and(|s|!s.startup_pending&&!s.updates.busy){let _=d.send(if id=="td-start"{Action::StartAll}else{Action::RestartAll});}},
+     "td-exit"=>{let _serial=d.transition.lock().await;if show_main(&app).is_ok(){if let Ok(w)=get(&app,MAIN){let _=w.eval("document.getElementById('main-quit')?.click()");}}},
+     "td-open"|"td-widget"|"td-recover"=>{let _serial=d.transition.lock().await;let result=match id.as_str(){"td-open"=>show_main(&app),"td-widget"=>toggle_mini(&app,&d),_=>reset_mini_passthrough(&app,&d)};if let Err(e)=result{let _=fs::write(d.root.join("native-shell-error.txt"),format!("Tray command: {e:#}"));}},
+     _=>{}
+    }
+   });
+  }).on_tray_icon_event(|tray,event|{
+   if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=event{
     let app=tray.app_handle().clone();let pos=rect.position.to_physical::<i32>(1.);let size=rect.size.to_physical::<u32>(1.);
     tauri::async_runtime::spawn(async move{let d=app.state::<Shared>().inner().clone();let _serial=d.transition.lock().await;if d.ready.load(Ordering::Acquire)&4!=0{let _=panel_near(&app,pos.x+size.width as i32/2,pos.y,pos.y+size.height as i32);}else{let _=show_main(&app);}});
    }

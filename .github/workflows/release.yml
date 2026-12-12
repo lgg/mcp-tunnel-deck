@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify v0.6.5: full-card gestures, native click-through recovery, onboarding transactions and cancellation, safe skip and DPAPI credential isolation.
+# Verify v0.7.0: native CMD executable separators, one-shot diagnostic preflight and exact selective restart regression.
 
 on:
   workflow_dispatch:

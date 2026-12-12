@@ -89,16 +89,22 @@ pub struct Config {
     pub start_with_windows: bool,
     pub close_to_tray: bool,
     pub widget_always_on_top: bool,
+    pub widget_controls_on_hover: bool,
+    pub widget_show_title: bool,
+    pub widget_show_indicator: bool,
+    pub sidebar_collapsed: bool,
+    pub sidebar_hover_expand: bool,
     pub github_token_secret: String,
     pub ip: IpPolicy,
     pub relay_enabled: bool,
     pub tunnel_client: crate::tunnel::ClientSettings,
+    pub provider_executables: BTreeMap<String,String>,
     pub relay: crate::relay_config::RelayConfig,
     pub profiles: Vec<Profile>,
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { version: 1, mcp_checks: Default::default(), locale: "system".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
+        Self { version: 1, mcp_checks: Default::default(), locale: "en".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, widget_controls_on_hover: true, widget_show_title: true, widget_show_indicator: true, sidebar_collapsed: false, sidebar_hover_expand: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), provider_executables:BTreeMap::new(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
             Profile { id: "browser-neo".into(), name: "BrowserOS Neo".into(), endpoint: "http://127.0.0.1:9010/mcp".into(), ..Profile::default() },
             Profile { id: "mobile-mcp".into(), name: "Mobile MCP".into(), endpoint: "http://127.0.0.1:9020/mcp".into(), ..Profile::default() },
         ] }
@@ -113,6 +119,7 @@ impl Config {
         self.ip.validate()?;
         self.relay.validate()?;
         self.tunnel_client.validate()?;
+        for (kind,path) in &self.provider_executables{if !matches!(kind.as_str(),"cloudflare"|"ngrok"|"custom")||!Path::new(path).is_absolute()||path.len()>32768||path.contains('\0'){bail!("Invalid provider executable preference");}}
         if self.profiles.len() > 100 { bail!("Maximum 100 profiles"); }
         let mut ids = BTreeSet::new();
         for p in &self.profiles { p.validate()?; if !ids.insert(&p.id) { bail!("Duplicate profile ID"); } }

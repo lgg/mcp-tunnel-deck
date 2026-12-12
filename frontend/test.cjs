@@ -31,7 +31,7 @@ assert.equal(vm.runInContext('adapterMatch([{id:"custom",endpoint:"http://127.0.
 assert.equal(vm.runInContext('adapterMatch([{id:"browser-neo",endpoint:"http://127.0.0.1:9011/mcp"}],{id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp"}).id',env),"browser-neo");
 assert.equal(vm.runInContext('adapterMatch([{id:"browser-neo",tunnel:{}}],{id:"browser-neo"})',env),"conflict");
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(runningCounts([{pid:42,state:"running",healthy:false},{pid:43,state:"running",provider:"OpenAI"},{state:"external",healthy:true},{pid:44,state:"backoff"}]))',env)),[1,1]);
-assert.equal(vm.runInContext('(()=>{S={entries:[{id:"browser-neo",pid:42,desired:true}],records:[{endpoint:"http://127.0.0.1:9010/mcp",origin:"local",secret:"",fresh:true,status:"reachable"}]};setupChoice="browser-neo";const p={id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"observe"};return wizardLocalReady(p)})()',env),false);
+assert.equal(vm.runInContext('(()=>{S={entries:[{id:"browser-neo",pid:42,desired:true}],records:[{endpoint:"http://127.0.0.1:9010/mcp",origin:"local",secret:"",fresh:true,status:"reachable"}]};setupChoice="browser-neo";const p={id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"observe"};return wizardLocalReady(p)})()',env),true);
 assert.equal(vm.runInContext('wizardLocalReady({id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"direct",browser_watch:true})',env),true);
 assert.equal(vm.runInContext('(()=>{resetRuntime({id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",mode:"direct",executable:"D:/BrowserOS/browseros.exe"},"browser-neo");return setupPath})()',env),"D:/BrowserOS/browseros.exe");
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(pendingTunnelIds(["a","b","c"],["b"],[{id:"a",endpoint:"http://127.0.0.1:8000/mcp"},{id:"b",endpoint:"http://127.0.0.1:8001/mcp"}]))',env)),["a"]);
@@ -62,3 +62,45 @@ assert.equal(vm.runInContext('(()=>{restoreSetup({step:2,id:"x",choice:"mobile-m
 
 assert.equal(vm.runInContext('(()=>{page="welcome";wizardStep=2;wizardId="x";localWaitEpoch=11;return localWaitCurrent(11,"x")&&!localWaitCurrent(10,"x")&&!localWaitCurrent(11,"y")})()',env),true);
 assert.equal(vm.runInContext('(()=>{wizardStep=3;return localWaitCurrent(11,"x")})()',env),false);
+
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:false,healthy:false,state:"stopped"}])',env),"idle");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:true,healthy:true,state:"running"}])',env),"ready");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:true,healthy:true,provider:"OpenAI",localMcp:false}])',env),"waiting");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:true,healthy:false,state:"backoff"}])',env),"waiting");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:true,healthy:true,state:"running",confirmations:[{checked:false}]}])',env),"ready");
+
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:false,state:"failed",healthy:false}])',env),"waiting");
+assert.equal(vm.runInContext('widgetHealth([{mode:"observe",state:"external",healthy:false}])',env),"waiting");
+
+assert.equal(vm.runInContext('discoveryName({endpoint:"http://127.0.0.1:9010/mcp",process:"browser",info:{name:"BrowserOS Neo"}})',env),"BrowserOS Neo");
+
+assert.equal(vm.runInContext('Object.keys(pages).includes("tunnels")',env),true);
+assert.equal(vm.runInContext('providerDefinitions.length',env),3);
+
+assert.equal(vm.runInContext('autoScope("settings")&&autoScope("relay")&&!autoScope("profiles")&&!autoScope("mixed")',env),true);
+assert.equal(vm.runInContext('widgetHealth([],true)',env),"waiting");
+assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:false,state:"stopped",healthy:false},{mode:"direct",desired:true,state:"running",healthy:true}])',env),"ready");
+
+assert.equal(vm.runInContext('impactNeeded({restart:[],stop:[],monitor:[],relay:false,ip:false})',env),false);
+assert.equal(vm.runInContext('impactNeeded({restart:["t"],stop:[],monitor:[],relay:false,ip:false})',env),true);
+assert.equal(vm.runInContext('configDiff({profiles:[{id:"a",name:"old"}],dark:true},{profiles:[{id:"a",name:"new"}],dark:false}).profiles.join(",")',env),"a");
+assert.equal(vm.runInContext('configDiff({profiles:[],dark:true},{profiles:[],dark:false}).settings',env),1);
+
+assert.ok(!/\b(?:window\.)?confirm\s*\(/.test(src),"All application confirmation dialogs must be asynchronous");
+assert.ok(src.includes("dialog.showModal()"),"Styled application-owned confirmation dialog");
+
+assert.equal(vm.runInContext('(()=>{invalid.clear();invalid.set("session:1:x","bad");return !invalidFor("config")&&invalidFor("session")})()',env),true);
+assert.equal(vm.runInContext('(()=>{invalid.set("config:2:x","bad");return invalidFor("config")&&invalidFor("session")})()',env),true);
+
+assert.ok(src.includes("const previous=C,previousDirty=dirty"),"Cancelled reset must preserve validation owner identity");
+assert.ok(src.includes("else if(recovered){changed(scope)}"),"Correcting invalid input to original value resumes autosave");
+assert.ok(src.includes('live("adapter-state-"+id)'),"Adapter verification status updates independently of controls");
+
+const optical=require("./glass.js");
+const g=optical.lensGeometry(470,320,22);assert.ok(g);assert.equal(optical.lensGeometry(5000,200,20),null);assert.deepEqual(optical.bevelVector(235,160,470,320,22,23),[0,0]);const a=optical.bevelVector(8,160,470,320,22,23),b=optical.bevelVector(462,160,470,320,22,23);assert.ok(a[0]>0&&b[0]<0);assert.ok(Math.abs(a[0]+b[0])<1e-8);const map=optical.lensPixels(new Uint8ClampedArray(g.pw*g.ph*4),g);assert.equal(map.length,g.pw*g.ph*4);assert.ok(map.every((v,i)=>i%4!==3||v===255));assert.deepEqual(optical.pointInRect(8,50,{left:10,top:10,width:20,height:30}),{x:0,y:30});
+
+assert.equal(vm.runInContext('processActionOutcome("stop",{}, {desired:false,state:"stopped"})',env),true);
+assert.equal(vm.runInContext('processActionOutcome("start",{}, {desired:true,state:"dependency"})',env),null);
+assert.equal(vm.runInContext('processActionOutcome("restart",{pid:17},{desired:true,state:"running",pid:17})',env),null);
+assert.equal(vm.runInContext('processActionOutcome("restart",{pid:17},{desired:true,state:"running",pid:18})',env),true);
+assert.equal(vm.runInContext('processActionOutcome("start",{}, {desired:false,state:"failed"})',env),false);

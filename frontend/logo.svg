@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+<title id="title">TunnelDeck — rotating tunnel</title>
+<defs>
+ <linearGradient id="base" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#232427"/><stop offset="0.5" stop-color="#101113"/><stop offset="1" stop-color="#08090a"/></linearGradient>
+ <radialGradient id="light" cx=".35" cy=".21" r=".8"><stop stop-color="#3d3f43" stop-opacity=".85"/><stop offset=".74" stop-color="#141517" stop-opacity=".2"/><stop offset="1" stop-color="#08090a" stop-opacity="0"/></radialGradient>
+ <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f6f7f8"/><stop offset=".28" stop-color="#9da1a7"/><stop offset=".52" stop-color="#43464b"/><stop offset=".75" stop-color="#747981"/><stop offset="1" stop-color="#e0e2e5"/></linearGradient>
+ <linearGradient id="inner" x1="1" y1="0" x2="0" y2="1"><stop stop-color="#b5b9c1"/><stop offset=".5" stop-color="#2a2c30"/><stop offset="1" stop-color="#e1e3e5"/></linearGradient>
+</defs>
+<rect x="10" y="10" width="492" height="492" rx="112" fill="url(#base)" stroke="#404246" stroke-width="2"/>
+<rect x="11" y="11" width="490" height="490" rx="111" fill="url(#light)"/>
+<g transform="translate(256 256)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+ <rect x="-160" y="-160" width="320" height="320" rx="80" transform="rotate(-17)" stroke="#08090a" stroke-width="38"/>
+ <rect x="-160" y="-160" width="320" height="320" rx="80" transform="rotate(-17)" stroke="url(#metal)" stroke-width="24"/>
+ <rect x="-160" y="-160" width="320" height="320" rx="80" transform="rotate(-17)" stroke="#fff" stroke-opacity=".16" stroke-width="2"/>
+ <rect x="-121" y="-121" width="242" height="242" rx="58" transform="rotate(5)" stroke="#090a0b" stroke-width="34"/>
+ <rect x="-121" y="-121" width="242" height="242" rx="58" transform="rotate(5)" stroke="url(#inner)" stroke-width="21"/>
+ <rect x="-84" y="-84" width="168" height="168" rx="41" transform="rotate(27)" stroke="#0a0b0c" stroke-width="29"/>
+ <rect x="-84" y="-84" width="168" height="168" rx="41" transform="rotate(27)" stroke="url(#metal)" stroke-width="17"/>
+ <rect x="-48" y="-48" width="96" height="96" rx="24" transform="rotate(49)" stroke="#090a0b" stroke-width="22"/>
+ <rect x="-48" y="-48" width="96" height="96" rx="24" transform="rotate(49)" stroke="url(#inner)" stroke-width="13"/>
+ <circle r="14" fill="#050607" stroke="#82868d" stroke-width="2"/>
+</g></svg>

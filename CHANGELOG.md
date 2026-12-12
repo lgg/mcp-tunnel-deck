@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.7.0 — Black Liquid Glass and guided setup recovery
+
+- Adopt the approved deep-black glass direction, custom metallic SVG icons, cursor-driven highlights and fading, bounded optical displacement for dialogs, and native translucent auxiliary window effects where supported. No static glare wallpaper or continuous animation loop.
+- Refine centered onboarding, adapter status/progress, explicit skips, saved draft recovery and safe setup reset. Use asynchronous application dialogs; restore focus and preserve edits across live updates.
+- Review configuration impacts before applying changes; preserve unaffected processes, external browser windows and manual stop intent. Distinguish queued requests from confirmed process state.
+- Add native tray controls, widget interaction recovery, adaptive auxiliary sizing, widget preferences, collapsible sidebar, paired profile dashboard and separate app/client update views.
+- Improve diagnostics, Relay scheduling, sessions, catalog, settings, and explicit Mobile MCP endpoint repair. Use native TCP listener enumeration and selected private LAN interfaces for authorized exact endpoints.
+- Preserve security controls, local DPAPI credentials, safe release verification and rollback. Add regression tests and rendered WebView2 checks. Physical GPU performance, actual device/connector/account acceptance and optical distortion of external desktop windows are not established by automated tests; desktop compositor blur and internal refraction are distinct.
+
 ## v0.6.5 — Clean-install recovery and floating widget
 
 - Make the entire non-interactive mini widget draggable; retain translucent styling, position persistence and always-on-top. Triple-click or use the shield to enable native click-through; restore interaction from the tray. Reset click-through when leaving Mini View.

@@ -1,5 +1,5 @@
 //! Platform integration stays behind this boundary. Windows startup is explicitly opt-in.
-use anyhow::{bail,Result};
+use anyhow::{bail,Context,Result};
 use std::path::{Path,PathBuf};
 pub fn system_locale()->String{
     #[cfg(windows)]{
@@ -334,3 +334,25 @@ pub fn launch_browser(path:&Path)->Result<()>{
  if !browser_pids(path)?.is_empty(){return Ok(());}
  std::process::Command::new(path).spawn()?;Ok(())
 }
+
+#[cfg(windows)]
+pub fn pick_executable(owner:usize)->Result<Option<PathBuf>>{
+ use std::os::windows::ffi::OsStringExt;
+ use windows_sys::Win32::UI::Controls::Dialogs::{OPENFILENAMEW,GetOpenFileNameW,CommDlgExtendedError,OFN_EXPLORER,OFN_FILEMUSTEXIST,OFN_PATHMUSTEXIST,OFN_NOCHANGEDIR};
+ let filter:Vec<u16>="Executable (*.exe)\0*.exe\0\0".encode_utf16().collect();
+ let mut buffer=vec![0u16;32768];
+ let mut data:OPENFILENAMEW=unsafe{std::mem::zeroed()};
+ data.lStructSize=std::mem::size_of::<OPENFILENAMEW>() as u32;data.hwndOwner=owner as _;data.lpstrFilter=filter.as_ptr();data.lpstrFile=buffer.as_mut_ptr();data.nMaxFile=buffer.len() as u32;data.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+ if unsafe{GetOpenFileNameW(&mut data)}==0{let code=unsafe{CommDlgExtendedError()};if code==0{return Ok(None);}bail!("Windows file picker error: {code}");}
+ let end=buffer.iter().position(|v|*v==0).context("Invalid file path")?;
+ let path=PathBuf::from(std::ffi::OsString::from_wide(&buffer[..end]));Ok(Some(validate_provider_executable("custom",&path)?))
+}
+pub fn validate_provider_executable(kind:&str,path:&Path)->Result<PathBuf>{
+ if !path.is_absolute()||!crate::sessions::plain_file(path){bail!("Choose an existing executable at an absolute path");}
+ let name=path.file_name().and_then(|v|v.to_str()).unwrap_or_default().to_ascii_lowercase();
+ let accepted=match kind{"open_ai"=>name=="tunnel-client.exe","cloudflare"=>matches!(name.as_str(),"cloudflared.exe"|"cloudflared-windows-amd64.exe"|"cloudflared-windows-386.exe"),"ngrok"=>name=="ngrok.exe","custom"=>name.ends_with(".exe"),_=>false};
+ if !accepted{bail!("Executable name does not match the selected client");}Ok(path.canonicalize()?)
+}
+#[cfg(test)]#[test]fn provider_executable_must_match_known_client(){let d=tempfile::tempdir().unwrap();let path=d.path().join("ngrok.exe");std::fs::write(&path,b"fixture").unwrap();assert!(validate_provider_executable("ngrok",&path).is_ok());assert!(validate_provider_executable("cloudflare",&path).is_err());assert!(validate_provider_executable("custom",&path).is_ok());}
+
+pub async fn provider_version(kind:&str,path:&Path)->Result<String>{let binary=validate_provider_executable(kind,path)?;if kind=="custom"{bail!("Custom client version command is not assumed");}let mut cmd=tokio::process::Command::new(binary);cmd.arg(if kind=="ngrok"{"version"}else{"--version"});let out=crate::tunnel::bounded_output(cmd,4096,std::time::Duration::from_secs(8)).await?;anyhow::ensure!(out.status.success(),"Client version command failed");let raw=String::from_utf8_lossy(&out.stdout);let fallback=String::from_utf8_lossy(&out.stderr);let version=if raw.trim().is_empty(){fallback.trim()}else{raw.trim()};Ok(version.split_whitespace().find_map(|s|semver::Version::parse(s.trim_start_matches('v')).ok()).context("Client did not report a recognizable version")?.to_string())}
