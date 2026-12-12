@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.6.0 — Tauri desktop migration
+
+- Replace egui/eframe, WGPU and the custom Win32 shell with Tauri 2 and bundled local WebView2 views, matching the HomeRun architecture.
+- Preserve Rust MCP, tunnel, Relay, session, runner, vault and verified updater functionality and portable data format.
+- Isolate WebView2 cache, preserve private directory validation, and report real startup stage and errors.
+- Exercise frontend IPC window transitions and clean exit on the exact packaged Windows executable.
+
 ## v0.5.0 — Responsive native shell and public Windows release
 
 - Isolate Explorer tray operations and geometry persistence from native input; bound command queues and coalesce drag movement.

@@ -74,7 +74,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "catalog"=>{let locale=if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale};let catalog=Catalog::load_portable(&locale,&d.portable,&d.root).or_else(|_|Catalog::builtin("en"))?;Ok(json!({"strings":catalog.dictionary(),"locales":mcp_tunnel_deck::i18n::available_portable(&d.portable,&d.root),"system":mcp_tunnel_deck::platform::system_locale()}))},
  "start_all"=>d.send(Action::StartAll),"stop_all"=>d.send(Action::StopAll),"restart_all"=>d.send(Action::RestartAll),
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"restart"=>d.send(Action::Restart(id()?)),
- "save_config"=>{d.editable(&s)?;let expected=field::<u64>(&p,"revision")?;if expected!=s.config_revision{bail!("Configuration changed; reload before saving");}let next:Config=field(&p,"config")?;next.validate()?;let mut pending=d.save_inflight.lock().map_err(|_|anyhow!("Save lock unavailable"))?;if pending.as_ref().is_some_and(|(r,t)|*r==expected&&t.elapsed()<Duration::from_secs(8)){bail!("A configuration save is pending");}let result=d.send(Action::Apply(next))?;*pending=Some((expected,Instant::now()));Ok(result)},
+ "save_config"=>{d.editable(&s)?;let expected=field::<u64>(&p,"revision")?;if expected!=s.config_revision{bail!("Configuration changed; reload before saving");}let next:Config=field(&p,"config")?;next.validate()?;let mut pending=d.save_inflight.lock().map_err(|_|anyhow!("Save lock unavailable"))?;if pending.as_ref().is_some_and(|(r,t)|*r==expected&&t.elapsed()<Duration::from_secs(8)){bail!("A configuration save is pending");}let canonical=serde_json::to_value(&next)?;d.send(Action::Apply(next))?;*pending=Some((expected,Instant::now()));Ok(json!({"accepted":true,"config":canonical}))},
  "default_profile"=>val(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Default::default()}),
  "new_tunnel"=>{let cfg:Config=field(&p,"config")?;let local:Option<String>=field(&p,"local")?;val(tunnel::new_binding(&cfg,local.as_deref())?)},
  "import_openai"=>{let cfg:Config=field(&p,"config")?;let mut next=cfg;let mut count=0;for entry in tunnel::default_inventory()?{if tunnel::add_observed(&mut next,&entry)?{count+=1;}}Ok(json!({"config":next,"count":count}))},
@@ -89,6 +89,8 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "save_secret"=>{d.editable(&s)?;let reference:String=field(&p,"reference")?;let token=zeroize::Zeroizing::new(field::<String>(&p,"value")?);DpapiVault::new(d.root.join("secrets")).put(&reference,token.as_bytes())?;d.send(Action::SecretChanged(reference))},
  "relay_start"=>d.send(Action::RelayStart),"relay_stop"=>d.send(Action::RelayStop),"relay_pause"=>d.send(Action::RelayPause(field(&p,"paused")?)),"relay_cancel"=>d.send(Action::RelayCancel(id()?)),"relay_resolve"=>d.send(Action::RelayResolve(id()?)),
  "recommendations"=>val(recommended::load_extensions(&d.root.join("catalog"))?),
+ "adapters"=>{let mut rows=Vec::new();for a in mcp_tunnel_deck::adapter::portable_adapters(&d.portable,&d.root)?{rows.push(a.profile()?);}val(rows)},
+ "resolve_asset"=>{let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;val(runtime.block_on(recommended::resolve_windows_asset(&id()?))?)},
  "docker_inventory"=>d.send(Action::DockerInventory),"docker_probe"=>{if !field::<bool>(&p,"confirmed")?{bail!("Confirm the Docker probe");}d.send(Action::DockerProbe(id()?))},
  "sessions"=>val(store.list()?),
  "session_new"=>Ok(json!({"id":uuid::Uuid::new_v4().simple().to_string(),"checkpoint":Checkpoint::default(),"runner":runner::Settings::default(),"backend":handoff_backend::Settings::default()})),
@@ -125,7 +127,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   let result:Result<()>=match action.as_str(){
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
     "drag" if label==MINI=>window.start_dragging().map_err(Into::into),
-    "quit"=>{begin_exit(app,&d,false);Ok(())},_=>Err(anyhow!("Unknown window operation"))
+    "quit"=>{if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
  tauri::async_runtime::spawn_blocking(move||data(&d,&label,&op,payload).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?
@@ -141,7 +143,7 @@ fn clamp_axis(pos:i32,size:u32,start:i32,extent:u32,margin:i32)->i32{
 }
 fn keep_on_screen(w:&WebviewWindow,preferred:Option<[i32;2]>)->Result<()>{
  let pos=w.outer_position()?;let size=w.outer_size()?;let [x,y]=preferred.unwrap_or([pos.x,pos.y]);
- let monitors=w.available_monitors()?;let overlap=|m:&tauri::Monitor|{
+ let monitors=w.available_monitors()?;let overlap=|m:&tauri::window::Monitor|{
   let a=m.work_area();let left=(x as i64).max(a.position.x as i64);let right=(x as i64+size.width as i64).min(a.position.x as i64+a.size.width as i64);
   let top=(y as i64).max(a.position.y as i64);let bottom=(y as i64+size.height as i64).min(a.position.y as i64+a.size.height as i64);(right-left).max(0)*(bottom-top).max(0)
  };
@@ -202,10 +204,10 @@ fn window(app:&tauri::App,label:&str,cache:&Path,main:bool,w:f64,h:f64)->Result<
 }
 fn monitor(app:AppHandle,d:Shared){
  std::thread::spawn(move||{
-  let start=Instant::now();let mut resumed=false;let mut marked=false;let mut smoke_done=false;
+  let start=Instant::now();let mut resumed=false;let mut marked=false;let mut smoke_done=false;let mut auto_hidden=false;
   while !d.quitting.load(Ordering::Acquire){
    let ready=d.ready.load(Ordering::Acquire);
-   if ready&1!=0&&!resumed{
+   if ready&1!=0&&!resumed{let _=fs::remove_file(d.portable.join("startup-error.txt"));
     if let Some(nonce)=&d.post_update{
      if !marked{match replace_app::mark_started(&d.root,nonce){Ok(())=>marked=true,Err(_)=>{}}}
      if marked&&!replace_app::helper_active(&d.root)&&!replace_app::marker_pending(&d.root,nonce){
@@ -216,35 +218,37 @@ fn monitor(app:AppHandle,d:Shared){
     }else if !d.interrupted{let _=d.send(Action::ResumeStartup(None));resumed=true;}
     if d.interrupted{resumed=true;}
    }
-   if d.autostart&&ready==7&&d.tray.load(Ordering::Acquire)&&start.elapsed()<Duration::from_secs(3){let _=hide_all(&app,&d);}
+   if d.autostart&&!auto_hidden&&ready==7&&d.tray.load(Ordering::Acquire){auto_hidden=true;let _=hide_all(&app,&d);}
    if let Ok(s)=d.snapshot(){if s.updates.exit_for_update{begin_exit(&app,&d,true);break;}}
    if d.smoke&&!smoke_done&&ready==7&&resumed{
     smoke_done=true;let a=app.clone();let state=d.clone();
-    tauri::async_runtime::spawn(async move{let result=smoke_cycle(&a,&state).await;if let Err(e)=result{let _=fs::write(state.root.join("native-shell-error.txt"),format!("Tauri smoke: {e:#}"));}begin_exit(&a,&state,false);});
+    tauri::async_runtime::spawn(async move{let result=smoke_cycle(&a,&state).await;if let Err(e)=result{let _=fs::write(state.root.join("native-shell-error.txt"),format!("Tauri smoke: {e:#}"));begin_exit(&a,&state,false);}});
    }
-   if d.smoke&&start.elapsed()>Duration::from_secs(65){begin_exit(&app,&d,false);break;}
+   if d.smoke&&start.elapsed()>Duration::from_secs(85){begin_exit(&app,&d,false);break;}
    std::thread::sleep(Duration::from_millis(100));
   }
  });
 }
+async fn wait_for(mut condition:impl FnMut()->Result<bool>)->Result<()>{
+ let start=Instant::now();loop{if condition()?{return Ok(());}if start.elapsed()>Duration::from_secs(8){bail!("Window transition did not complete");}tokio::time::sleep(Duration::from_millis(80)).await;}
+}
+fn click(w:&WebviewWindow,id:&str)->Result<()>{w.eval(format!("document.getElementById({})?.click()",serde_json::to_string(id)?))?;Ok(())}
 async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
- let _serial=d.transition.lock().await;
+ let main=get(app,MAIN)?;let mini=get(app,MINI)?;let panel=get(app,PANEL)?;
  for cycle in 0..3{
-  toggle_mini(app,d)?;tokio::time::sleep(Duration::from_millis(150)).await;
-  anyhow::ensure!(get(app,MINI)?.is_visible()?&&!get(app,MAIN)?.is_visible()?,"Mini transition failed");
-  let mini=get(app,MINI)?;let before=mini.outer_position()?;mini.set_position(PhysicalPosition::new(before.x-5,before.y+5))?;
+  click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
+  let before=mini.outer_position()?;mini.set_position(PhysicalPosition::new(before.x-5,before.y+5))?;
   tokio::time::sleep(Duration::from_millis(180)).await;
-  show_main(app)?;tokio::time::sleep(Duration::from_millis(120)).await;
-  anyhow::ensure!(get(app,MAIN)?.is_visible()?&&!mini.is_visible()?,"Restore transition failed");
-  panel_near(app,500,500,520)?;tokio::time::sleep(Duration::from_millis(100)).await;
-  anyhow::ensure!(get(app,PANEL)?.is_visible()?,"Tray panel not visible");
-  hide_all(app,d)?;anyhow::ensure!(!get(app,MAIN)?.is_visible()?&&!mini.is_visible()?,"Hide failed");
-  show_main(app)?;fs::write(d.root.join("native-shell-smoke-phase.txt"),format!("{}",cycle+1))?;
+  click(&mini,"mini-open")?;wait_for(||Ok(main.is_visible()?&&!mini.is_visible()?)).await?;
+  panel_near(app,500,500,520)?;wait_for(||Ok(panel.is_visible()?)).await?;
+  click(&panel,"tray-hide")?;wait_for(||Ok(!main.is_visible()?&&!mini.is_visible()?&&!panel.is_visible()?)).await?;
+  show_main(app)?;wait_for(||Ok(main.is_visible()?)).await?;
+  fs::write(d.root.join("native-shell-smoke-phase.txt"),format!("{}",cycle+1))?;
  }
  anyhow::ensure!(load_position(&d.root.join("widget-position.json")).is_some(),"Mini position not persisted");
- fs::write(d.root.join("gui-smoke-ok"),"three Tauri WebView window cycles; frontend ready; moved mini; tray panel; restore")?;
- fs::write(d.root.join("gui-smoke-quit"),"verified Tauri controller shutdown requested")?;
- Ok(())
+ fs::write(d.root.join("gui-smoke-ok"),"three Tauri frontend button cycles; frontend ready; moved mini; tray panel; restore")?;
+ click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
+ click(&mini,"mini-quit")?;Ok(())
 }
 #[allow(clippy::too_many_arguments)]
 pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool)->Result<()>{

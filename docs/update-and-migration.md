@@ -24,3 +24,7 @@ Update audit: Windows loader/crash dialogs are disabled for helper and post-upda
 Legacy helper compatibility: replacement waits until its readiness marker is removed by the old helper; the current helper additionally holds a transaction lock. If the handshake remains unresolved after 60 seconds, managed startup stays fenced and the user may inspect/acknowledge the interrupted transaction. Malformed PE rejection is tested separately before any swap, rather than relying on Windows to launch invalid bytes.
 
 Public repository: v0.5.0 checks stable GitHub metadata without a token and downloads the named public ZIP through a verified HTTPS route. Existing GitHub secret references are retained for config compatibility but not used by the app updater. v0.4.0 and older may still require the previously configured token; manual portable download is available.
+
+### v0.6.0 desktop migration
+
+The executable is replaced using the existing verified update transaction and preserves `data/` and DPAPI references. WebView2 is required; its private `webview-cache/` is separate from application settings and need not be migrated. A failed post-update WebView startup does not acknowledge the transaction and the existing helper rolls back. Back up `data/` before manual replacement.

@@ -9,3 +9,6 @@
 *.enc
 *.tmp
 .env
+
+/webview-cache/
+/startup-error.txt
