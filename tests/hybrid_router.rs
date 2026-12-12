@@ -44,16 +44,17 @@ fn selection(id:&str,ns:&str)->Selection{Selection{profile_id:id.into(),namespac
 async fn pinned_proxy_routes_real_stdio_and_http_with_exact_permissions(){
  let root=tempfile::tempdir().unwrap();let path=root.path();let vault=DpapiVault::new(path.join("secrets"));
  vault.put("fixture-ingress",AUTH.as_bytes()).unwrap();vault.put("fixture-http",UPSTREAM.as_bytes()).unwrap();vault.put("fixture-bridge",UPSTREAM.as_bytes()).unwrap();
- let install=path.join("router install");std::fs::create_dir(&install).unwrap();
+ let install=path.join("router install — тест");std::fs::create_dir(&install).unwrap();
  let binary=updates::install_router(&install,path).await.expect("Mandatory pinned release download and checksum verification");binary.verify_registered(path).unwrap();
- let (http_a,a,_)=peer("docker-fixture").await;let (http_b,b,online)=peer("remote-fixture").await;
+ let (http_a,a,_)=peer("docker-fixture").await;let (http_b,b,online)=peer("remote-fixture").await;let (http_c,c,initially_offline)=peer("offline-fixture").await;initially_offline.store(false,Ordering::Release);
  let bridge_port=port();let bridge_url=format!("http://127.0.0.1:{bridge_port}/mcp");
  let mut config=Config::default();config.profiles=vec![
   Profile{id:"http-a".into(),name:"Gateway fixture".into(),endpoint:http_a.clone(),probe_auth_secret:"fixture-http".into(),..Default::default()},
   Profile{id:"http-b".into(),name:"Remote host simulation".into(),endpoint:http_b.clone(),probe_auth_secret:"fixture-http".into(),..Default::default()},
+  Profile{id:"http-c".into(),name:"Offline at launch".into(),endpoint:http_c.clone(),probe_auth_secret:"fixture-http".into(),..Default::default()},
   Profile{id:"native-fixture".into(),name:"Native fixture".into(),endpoint:bridge_url.clone(),probe_auth_secret:"fixture-bridge".into(),..Default::default()},
  ];
- let plan=Plan::build(&config,"router-fixture",binary,port(),"fixture-ingress".into(),vec![selection("native-fixture","native"),selection("http-a","docker"),selection("http-b","remote")]).unwrap();
+ let plan=Plan::build(&config,"router-fixture",binary,port(),"fixture-ingress".into(),vec![selection("native-fixture","native"),selection("http-a","docker"),selection("http-b","remote"),selection("http-c","offline")]).unwrap();
  let url=plan.endpoint();let profile=plan.profile("router-fixture".into(),"Router fixture".into()).unwrap();config.profiles.push(profile.clone());config.save(&path.join("config.json")).unwrap();
  let settings=bridge::Settings{executable:PathBuf::from(env!("CARGO_BIN_EXE_tunneldeck-fixture")),args:vec!["mcp-stdio".into(),"native".into()],cwd:path.to_owned(),port:bridge_port,env:BTreeMap::new(),allowed_tools:BTreeSet::from(["echo".into()]),token_secret_ref:"fixture-bridge".into(),allow_unauthenticated_local:false,ip:Default::default(),managed_config:true,secret_env:BTreeMap::new(),owner_profile:None,executable_sha256:None,network:None,docker:None,tool_digests:BTreeMap::new()};
  let secrets=path.join("secrets");let bridge_task=Task(tokio::spawn(async move{bridge::run(settings,&secrets).await.unwrap()}));
@@ -79,5 +80,5 @@ async fn pinned_proxy_routes_real_stdio_and_http_with_exact_permissions(){
  assert_echo(call(&client,"native__echo","after-failure").await.unwrap(),"native:after-failure");
  second.cancel().await.unwrap();client.cancel().await.unwrap();
  router_task.stop().await;assert_echo(call(&direct,"echo","after-router-stop").await.unwrap(),"native:after-router-stop");direct.cancel().await.unwrap();
- assert!(!a.0.is_finished());assert!(!bridge_task.0.is_finished());a.stop().await;b.stop().await;bridge_task.stop().await;
+ assert!(!a.0.is_finished());assert!(!bridge_task.0.is_finished());a.stop().await;b.stop().await;c.stop().await;bridge_task.stop().await;
 }

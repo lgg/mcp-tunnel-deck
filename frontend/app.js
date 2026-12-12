@@ -518,10 +518,27 @@ function recipePanel(){
  }),{primary:true,disabled:sourceBusy||dirty||S.busy||S.startupPending}),btn(t("cancel"),()=>{recipeDraft=null;draw()},{disabled:sourceBusy})))
 }
 function recipeCards(){return append(el("div","stack"),text(t("recipe_intro_ui")),append(el("div","setup-feature-grid adapter-grid"),...sourceRecipes.map(([id,name,hint,url])=>panel(name,text(t(hint)),row(btn(t("setup_select_ui"),()=>{recipeDraft={recipe:id,runtime:"",directory:""};draw()},{disabled:sourceBusy,icon:"chevron"}),link(t("source"),url))))),recipePanel())}
+let nativeZipDraft={archive:"",directory:"",sha256:"",executable:""};
+function nativeZipPanel(d,locked){
+ const z=nativeZipDraft;
+ const pathField=(key,label,picker)=>{const [field]=wizardField(t(label),z[key],"",v=>{z[key]=v});return row(field,btn(t("browse_path_ui"),()=>sourceOperation(async()=>{const value=await call(picker);if(value)z[key]=value}),{disabled:locked}))};
+ const [sha]=wizardField("SHA-256",z.sha256,"",v=>z.sha256=v);
+ const [exe]=wizardField(t("native_zip_exe_ui"),z.executable,"server.exe",v=>z.executable=v);
+ return detail(t("native_zip_ui"),text(t("native_zip_hint_ui")),pathField("archive","native_zip_ui","pick_archive"),pathField("directory","router_directory_ui","pick_directory"),sha,exe,
+ btn(t("native_zip_install_ui"),()=>sourceOperation(async()=>{
+  const rev=revision,req={archive:z.archive.trim(),directory:z.directory.trim(),sha256:z.sha256.trim(),executable:z.executable.trim(),revision:rev};
+  if(!req.archive||!req.directory||!req.executable||!/^[a-fA-F0-9]{64}$/.test(req.sha256))throw Error(t("setup_required"));
+  if(!await askConfirmation(t("native_zip_confirm_ui")+"\n"+req.archive+"\n"+req.sha256+"\n"+req.executable,{danger:true}))return;
+  if(d!==sourceDraft||rev!==revision||dirty)throw Error(t("config_impact_changed_ui"));
+  const value=await call("native_zip_install",{...req,confirmed:true});
+  if(d!==sourceDraft||rev!==revision||dirty)throw Error(t("config_impact_changed_ui"));
+  d.executable=value;d.cwd=value.replace(/[\\/][^\\/]+$/,"");sourceTouch(d);nativeZipDraft={archive:"",directory:"",sha256:"",executable:""};componentRows=await call("component_list");
+ }),{disabled:locked,primary:true}));
+}
 function sourceSetupPanel(){
  const d=sourceDraft||(sourceDraft=newSourceDraft()),locked=sourceBusy||routerBusy||dirty||!!saveWait||saveSubmitting||S.busy||S.startupPending;
  const kind=wizardChoice(t("source_execution_ui"),d.kind,[["native",t("source_native_ui")],["docker",t("source_docker_ui")],["sse",t("source_sse_ui")]],v=>{if(sourceBusy)return;sourceDraft=newSourceDraft(v);draw()});
- const native=d.kind==="native"?append(el("div","stack"),text(t("source_native_hint_ui")),sourcePath(d,"executable","executable","pick_executable"),sourcePath(d,"cwd","source_cwd_ui","pick_directory"),sourceText(d,"args","source_args_ui",'["--stdio"]',true),detail(t("advanced_connection"),sourceText(d,"env","source_env_ui","{}",true),sourceText(d,"secret_env","source_vault_ui",'{"API_KEY":"vault-reference"}',true),text(t("source_secret_hint_ui")))):null;
+ const native=d.kind==="native"?append(el("div","stack"),text(t("source_native_hint_ui")),nativeZipPanel(d,locked),sourcePath(d,"executable","executable","pick_executable"),sourcePath(d,"cwd","source_cwd_ui","pick_directory"),sourceText(d,"args","source_args_ui",'["--stdio"]',true),detail(t("advanced_connection"),sourceText(d,"env","source_env_ui","{}",true),sourceText(d,"secret_env","source_vault_ui",'{"API_KEY":"vault-reference"}',true),text(t("source_secret_hint_ui")))):null;
  const docker=d.kind==="docker"?append(el("div","stack"),text(t("source_docker_hint_ui")),row(btn(t("docker_inventory"),()=>sourceOperation(async()=>{dockerProfiles=await call("docker_profiles_now")}),{disabled:sourceBusy,icon:"updates"}),btn(t("docker_status_ui"),()=>sourceOperation(async()=>{dockerInfo=await call("docker_status")}),{disabled:sourceBusy,icon:"diagnostics"})),dockerInfo?text(t("docker_state_"+dockerInfo.state,dockerInfo.state)+" · "+(dockerInfo.context||"—")+" · "+(dockerInfo.engine_version||"—")):null,wizardChoice(t("source_docker_profile_ui"),d.profile,[["","—"],...(dockerProfiles||S.docker?.profiles||[]).map(p=>[p.id,p.id+" ("+p.servers.length+")"])],v=>{d.profile=v;sourceTouch(d);draw()}),link(t("source_docker_settings_ui"),"https://docs.docker.com/ai/mcp-catalog-and-toolkit/get-started/")):null;
  const sse=d.kind==="sse"?append(el("div","stack"),text(t("source_sse_hint_ui")),sourceText(d,"endpoint","endpoint","http://127.0.0.1:8000/sse"),wizardChoice(t("mcp_origin"),d.origin,[["local",t("origin_local")],["lan","LAN"],["remote","HTTPS"]],v=>{d.origin=v;d.authorized=false;sourceTouch(d);draw()}),toggle(t("source_sse_authorize_ui"),d.authorized,async v=>{d.authorized=v;sourceTouch(d);draw()},sourceBusy),sourceText(d,"secret_ref","source_sse_token_ui")):null;
  const options=append(el("div","stack"),sourceText(d,"name","name"),sourceText(d,"port","port","9050"),toggle(t("autostart"),d.auto_start,async v=>{d.auto_start=v;sourceTouch(d);draw()},sourceBusy));
@@ -566,7 +583,7 @@ function componentPanel(){
    if(rev!==revision||dirty)throw Error(t("config_impact_changed_ui"));
    await call("component_remove",{key:r.key,revision:rev,confirmed:true});componentRows=await call("component_list");
   }),{disabled:sourceBusy||routerBusy||dirty||S.busy||S.startupPending});
-  return panel(r.kind==="router"?"mcp-proxy":"Screenshot MCP",row(text(r.tag),stateBadge(r.intact?"component_intact_ui":"component_repair_ui",r.intact?true:false)),text(r.directory),remove);
+  return panel(r.kind==="router"?"mcp-proxy":r.kind==="screenshot"?"Screenshot MCP":t("native_zip_ui"),row(text(r.tag),stateBadge(r.intact?"component_intact_ui":"component_repair_ui",r.intact?true:false)),text(r.directory),remove);
  });
  return panel(t("component_installations_ui"),text(t("component_installations_hint_ui")),btn(t("refresh"),()=>routerOperation(async()=>{componentRows=await call("component_list")}),{disabled:sourceBusy||routerBusy}),...rows);
 }

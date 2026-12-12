@@ -918,5 +918,10 @@
   "component_repair_ui": "Needs repair",
   "component_remove_ui": "Remove unused installation",
   "component_remove_confirm_ui": "Remove this exact managed installation only if no current or retained profile references it and its full contents match the verified archive.",
-  "component_reinstall_ui": "Verify / repair installation"
+  "component_reinstall_ui": "Verify / repair installation",
+  "native_zip_ui": "Native ZIP archive",
+  "native_zip_exe_ui": "Exact EXE filename",
+  "native_zip_hint_ui": "Select a trusted local archive and enter the publisher's expected SHA-256. Installation does not run code. Review and test the resulting executable separately.",
+  "native_zip_install_ui": "Verify and extract",
+  "native_zip_confirm_ui": "Extract this exact archive into a managed version directory without running it?"
 }

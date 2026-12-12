@@ -291,7 +291,7 @@ impl InstalledComponent{
  fn key(&self)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(self)?)))}
  fn validate(&self)->Result<()>{
   let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"mcp-proxy.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),"native-zip"=>{
-   let tag=self.tag.as_str();anyhow::ensure!(tag.len()==88&&tag.starts_with("sha256-")&&tag.as_bytes()[71]==b'-'&&tag[7..71].bytes().all(|b|b.is_ascii_hexdigit())&&tag[72..].bytes().all(|b|b.is_ascii_hexdigit()),"Invalid native archive identity");
+   let tag=self.tag.as_str();anyhow::ensure!(tag.len()==88&&tag.starts_with("sha256-")&&tag.is_ascii()&&tag.as_bytes()[71]==b'-'&&tag[7..71].bytes().all(|b|b.is_ascii_hexdigit())&&tag[72..].bytes().all(|b|b.is_ascii_hexdigit()),"Invalid native archive identity");
    let exe=self.executable.file_name().and_then(|v|v.to_str()).context("Missing native executable name")?;validate_native_name(exe)?;("TunnelDeck-native",tag,exe)
   },_=>bail!("Unknown managed component")};
   anyhow::ensure!(self.tag==tag&&self.directory.is_absolute()&&self.directory.parent().and_then(Path::file_name).and_then(|s|s.to_str())==Some(prefix),"Invalid managed installation location");
@@ -389,4 +389,13 @@ pub fn remove_component(data:&Path,key:&str,config:&crate::config::Config)->Resu
 #[cfg(test)]#[test]fn repair_never_overwrites_current_installation(){
  let d=tempfile::tempdir().unwrap();let target=d.path().join("v0.1");fs::create_dir(&target).unwrap();fs::write(target.join("user.txt"),b"keep").unwrap();let stage=d.path().join("stage");fs::create_dir(&stage).unwrap();fs::write(stage.join("screenshot-mcp.exe"),b"verified").unwrap();let tree=installed_tree(&stage).unwrap();
  let repaired=place_verified(d.path(),"v0.1",&stage,&tree).unwrap();assert_ne!(target,repaired);assert_eq!(fs::read(target.join("user.txt")).unwrap(),b"keep");assert_eq!(installed_tree(&repaired).unwrap(),tree);
+}
+
+#[cfg(test)]#[test]fn native_zip_requires_exact_digest_and_preserves_previous_installation(){
+ use std::io::Write;
+ let d=tempfile::tempdir().unwrap();let archive=d.path().join("server.zip");let mut z=zip::ZipWriter::new(fs::File::create(&archive).unwrap());z.start_file("app/server.exe",zip::write::SimpleFileOptions::default()).unwrap();z.write_all(b"fixture executable").unwrap();z.start_file("app/helper.dll",zip::write::SimpleFileOptions::default()).unwrap();z.write_all(b"fixture dll").unwrap();z.finish().unwrap();
+ let hash=digest_file(&archive).unwrap();assert!(install_native_zip(d.path(),&archive,&"a".repeat(64),"server.exe",d.path()).is_err());
+ let first=install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap();assert_eq!(install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap(),first);
+ fs::write(first.with_file_name("helper.dll"),b"tampered").unwrap();assert!(verify_managed_binary(d.path(),&first).is_err());
+ let repaired=install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap();assert_ne!(first,repaired);assert_eq!(fs::read(first.with_file_name("helper.dll")).unwrap(),b"tampered");verify_managed_binary(d.path(),&repaired).unwrap();
 }
