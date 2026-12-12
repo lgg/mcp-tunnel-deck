@@ -148,7 +148,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "setup_client_ready"=>{c.tunnel_client.binary(&d.portable)?;Ok(Value::Null)},
  "client_location"=>val(c.tunnel_client.binary(&d.portable).ok()),
  "smoke_catalog" if d.smoke=>{let locale=field::<String>(&p,"locale")?;anyhow::ensure!(matches!(locale.as_str(),"en"|"ru"),"Invalid smoke locale");val(Catalog::builtin(&locale)?.dictionary())},
- "smoke_layout_report" if d.smoke=>{let pass=field::<String>(&p,"pass")?;anyhow::ensure!(matches!(pass.as_str(),"compact"|"standard"),"Invalid smoke pass");let error=field::<String>(&p,"error")?;let width=field::<u32>(&p,"width")?;let count=field::<u32>(&p,"count")?;if !error.is_empty(){mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),error.chars().take(2000).collect::<String>().as_bytes())?;bail!("Frontend layout smoke failed");}anyhow::ensure!(count==36&&if pass=="compact"{width>=630&&width<=760}else{width>=900},"Incomplete or incorrectly sized layout smoke");mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("layout-smoke-{pass}.txt")),format!("{count} rendered views, viewport {width}px").as_bytes())?;Ok(Value::Null)},
+ "smoke_layout_report" if d.smoke=>{let pass=field::<String>(&p,"pass")?;anyhow::ensure!(matches!(pass.as_str(),"compact"|"standard"),"Invalid smoke pass");let error=field::<String>(&p,"error")?;let width=field::<u32>(&p,"width")?;let count=field::<u32>(&p,"count")?;if !error.is_empty(){mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),error.chars().take(2000).collect::<String>().as_bytes())?;bail!("Frontend layout smoke failed");}anyhow::ensure!(count==37&&if pass=="compact"{width>=630&&width<=760}else{width>=900},"Incomplete or incorrectly sized layout smoke");mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("layout-smoke-{pass}.txt")),format!("{count} rendered views, viewport {width}px").as_bytes())?;Ok(Value::Null)},
  _=>bail!("Unknown operation")
  }
 }
@@ -156,6 +156,12 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
 async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,payload:Value)->Result<Value,String>{
  let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
  let d=state.inner().clone();
+ #[cfg(windows)]
+ if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
+ if op=="provider_latest"&&label==MAIN{let kind:String=field(&payload,"kind").map_err(|e|e.to_string())?;let result:Result<Value>=async{let tag=mcp_tunnel_deck::updates::public_provider_release(&kind).await?;val(tag)}.await;return result.map_err(|e|e.to_string());}
+ if op=="provider_version"&&label==MAIN{
+  let result:Result<Value>=async{let kind:String=field(&payload,"kind")?;let path:PathBuf=field(&payload,"path")?;let binary=mcp_tunnel_deck::platform::validate_provider_executable(&kind,&path)?;if kind=="custom"{return val(json!({"path":binary,"version":null}));}if !field::<bool>(&payload,"confirmed")?{bail!("Confirm executing the selected client for version inspection");}let version=mcp_tunnel_deck::platform::provider_version(&kind,&binary).await?;val(json!({"path":binary,"version":version}))}.await;return result.map_err(|e|e.to_string());
+ }
  if op=="verify_client_path"&&label==MAIN{
   let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm client executable");}let path:PathBuf=field(&payload,"path")?;let settings=tunnel::ClientSettings{mode:tunnel::ClientMode::External,external_exe:path,managed_version:String::new()};let binary=settings.binary(&d.portable)?;if !binary.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("tunnel-client.exe")){bail!("Select tunnel-client.exe");}val(tunnel::version(&binary).await?)}.await;return result.map_err(|e|e.to_string());
  }

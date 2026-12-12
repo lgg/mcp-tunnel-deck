@@ -73,3 +73,6 @@ assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:false,state:"
 assert.equal(vm.runInContext('widgetHealth([{mode:"observe",state:"external",healthy:false}])',env),"waiting");
 
 assert.equal(vm.runInContext('discoveryName({endpoint:"http://127.0.0.1:9010/mcp",process:"browser",info:{name:"BrowserOS Neo"}})',env),"BrowserOS Neo");
+
+assert.equal(vm.runInContext('Object.keys(pages).includes("tunnels")',env),true);
+assert.equal(vm.runInContext('providerDefinitions.length',env),3);

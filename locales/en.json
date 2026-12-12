@@ -221,7 +221,7 @@
   "light_theme": "Light",
   "windows_behavior": "Window & startup",
   "ip_guard_hint": "Block new managed starts until the observed public IP is allowed.",
-  "app_update_settings": "Application updates",
+  "app_update_settings": "Update TunnelDeck",
   "vault_title": "Credential vault",
   "vault_hint": "Stored locally using Windows DPAPI. Values are never displayed after saving.",
   "widget_local": "MCP",
@@ -692,5 +692,16 @@
   "add_unverified_ui": "The endpoint is not verified. Add it as an observation-only profile?",
   "probe_guidance_ui": "Check that the server is running, the MCP path is correct, and authentication is configured. Retry the test from Profiles or Discovery.",
   "probe_started_ui": "MCP check requested…",
-  "probe_pending_ui": "The check has not completed yet. See the connection status."
+  "probe_pending_ui": "The check has not completed yet. See the connection status.",
+  "tunnels": "Tunnel clients",
+  "tunnel_clients_ui": "Tunnel clients",
+  "tunnel_clients_hint_ui": "Manage each provider separately. OpenAI has verified in-app installation; external clients have independent paths and version checks. Existing profiles keep their own executable until you edit them.",
+  "browse_executable_ui": "Browse…",
+  "provider_manual_update_ui": "Manual",
+  "provider_path_hint_ui": "Select a trusted EXE. This sets the default for new profiles; no active tunnel is restarted.",
+  "provider_saved_path_ui": "Saved executable",
+  "provider_linked_profiles_ui": "Existing profiles",
+  "profile_saved_ui": "Settings saved",
+  "app_updates_hint_ui": "Check for a new TunnelDeck release, read its notes and install the verified portable update.",
+  "release_notes_unavailable_ui": "Release notes are not available yet. Check for updates."
 }

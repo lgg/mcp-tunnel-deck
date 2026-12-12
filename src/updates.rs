@@ -230,3 +230,12 @@ async fn verify_stage(archive:&Path,root:&Path,tag:&str)->Result<(PathBuf,String
  assert!(download_at(&client,&api,APP_REPO,&release,Some("test-key"),dir.path(),approved_redirect).await.is_err());
  assert_eq!(fs::read(original).unwrap(),b"original");assert_eq!(fs::read_dir(dir.path()).unwrap().count(),1);peer.await.unwrap();
 }
+
+/// Read-only metadata; third-party clients are never installed by the OpenAI updater.
+pub async fn public_provider_release(kind:&str)->Result<String>{
+ if kind!="cloudflare"{bail!("No verified automatic release feed for this provider");}
+ let client=reqwest::Client::builder().user_agent("MCP-TunnelDeck").timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build()?;
+ let mut response=client.get("https://api.github.com/repos/cloudflare/cloudflared/releases/latest").header("Accept","application/vnd.github+json").send().await?.error_for_status()?;
+ let mut bytes=Vec::new();while let Some(chunk)=response.chunk().await?{if bytes.len()+chunk.len()>2*1024*1024{bail!("Provider metadata too large");}bytes.extend_from_slice(&chunk);}
+ let release:Release=serde_json::from_slice(&bytes)?;let version=semver::Version::parse(release.tag_name.trim_start_matches('v'))?;if release.draft||release.prerelease||!version.pre.is_empty(){bail!("Provider release is not stable");}Ok(version.to_string())
+}
