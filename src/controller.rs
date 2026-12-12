@@ -724,3 +724,17 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 }
 
 #[cfg(test)]#[test]fn held_startup_replies_to_relay_schedule(){let d=tempfile::tempdir().unwrap();let mut cfg=Config::default();cfg.profiles.clear();let c=Controller::launch(cfg,d.path().join("data"),true).unwrap();let(tx,rx)=tokio::sync::oneshot::channel();c.tx.send(Action::RelaySchedule("probe".into(),"".into(),"held".into(),5,0,tx)).unwrap();let rt=tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();let result=rt.block_on(async{tokio::time::timeout(Duration::from_secs(5),rx).await.unwrap().unwrap()});assert_eq!(result.unwrap_err(),"Runtime is busy");}
+
+#[cfg(test)]#[test]fn hybrid_migration_checks_exact_routes_and_ip_rebuild_is_selective(){
+ use crate::{config::Profile,router::{Plan,Selection,BinaryReceipt,TAG}};
+ let mut c=Config::default();
+ let binary=BinaryReceipt{path:std::env::temp_dir().join("mcp-proxy.exe"),sha256:"a".repeat(64),tag:TAG.into()};
+ let plan=Plan::build(&c,"router-test",binary,9045,"router-auth".into(),vec![Selection{profile_id:"browser-neo".into(),namespace:"browser".into(),tools:BTreeSet::from(["echo".into()]),allow_write:false}]).unwrap();
+ c.profiles.push(plan.profile("router-test".into(),"Router".into()).unwrap());
+ let mut old=tunnel::new_binding(&c,Some("browser-neo")).unwrap();old.id="old-tunnel".into();old.mode=LaunchMode::Direct;c.profiles.push(old);
+ let mut new=tunnel::new_binding(&c,Some("router-test")).unwrap();new.id="shared-tunnel".into();new.mode=LaunchMode::Direct;c.profiles.push(new);
+ assert!(migration_routes(&c,"old-tunnel","shared-tunnel").is_ok());
+ c.profiles.iter_mut().find(|p|p.id=="old-tunnel").unwrap().depends_on=vec!["mobile-mcp".into()];assert!(migration_routes(&c,"old-tunnel","shared-tunnel").is_err());
+ c.profiles.iter_mut().find(|p|p.id=="old-tunnel").unwrap().depends_on=vec!["browser-neo".into()];c.profiles.iter_mut().find(|p|p.id=="shared-tunnel").unwrap().endpoint="http://127.0.0.1:9999/".into();assert!(migration_routes(&c,"old-tunnel","shared-tunnel").is_err());
+ c.profiles.push(Profile{id:"unrelated".into(),name:"Other".into(),..Default::default()});let mut changed=c.clone();changed.ip.enabled=true;let affected=rebuild_ids(&c,&changed);assert!(affected.contains("router-test")&&affected.contains("shared-tunnel"));assert!(!affected.contains("browser-neo")&&!affected.contains("unrelated"));
+}

@@ -927,5 +927,9 @@
   "package_setup_ui": "Pinned npm / uv package",
   "package_exact_ui": "Exact package version",
   "package_hint_ui": "Select a trusted package with an exact version. Prepare checks the local runtime and fills an editable command; the package starts only after separate MCP preview confirmation. Shared caches and external runtimes are never removed automatically.",
-  "package_confirm_ui": "Check the selected runtime and prepare this exact package command?"
+  "package_confirm_ui": "Check the selected runtime and prepare this exact package command?",
+  "router_group_native_ui": "Native and local",
+  "router_group_docker_ui": "Docker Gateway",
+  "router_group_remote_ui": "Remote and SSE",
+  "docker_windows_requirements_ui": "Docker is optional. Follow the official Windows installer requirements, WSL2/virtualization, licensing and reboot instructions if needed. Enable Toolkit in Docker Desktop; use its own UI for mounts and credentials. Refresh detection afterwards."
 }

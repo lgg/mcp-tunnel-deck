@@ -127,3 +127,7 @@ assert.equal(vm.runInContext('sourcePayload({id:"source-a",name:"A",port:"9050",
 
 assert.equal(vm.runInContext(`routeState({id:"a"},{profiles:[{id:"r",router:{sources:[{selection:{profile_id:"a"}}]}},{id:"t",tunnel:{},depends_on:["a"]}]}).kind`,env),"both");
 assert.equal(vm.runInContext(`pendingTunnelIds(["a"],[],[{id:"a",endpoint:"http://127.0.0.1:9050/mcp"},{id:"r",router:{sources:[{selection:{profile_id:"a"}}]}}]).length`,env),0);
+
+assert.equal(vm.runInContext(`routerSourceGroup({origin:"local",env:{TUNNELDECK_DOCKER_PROFILE:"tools"}})`,env),"docker");
+assert.equal(vm.runInContext(`routerSourceGroup({origin:"remote"})`,env),"remote");
+assert.equal(vm.runInContext(`routerSourceGroup({origin:"local"})`,env),"native");

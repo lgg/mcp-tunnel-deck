@@ -178,7 +178,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s),"Configuration save pending");
    anyhow::ensure!(!d.source_operation.swap(true,Ordering::AcqRel),"A source or Docker operation is already running");
    struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}
-   let _reset=Reset(&d.source_operation);
+   let _reset=Reset(&d.source_operation);anyhow::ensure!(!d.router_installing.load(Ordering::Acquire),"Installation operation in progress");
    if op=="docker_status"{return val(source_setup::docker_status().await);}
    if op=="docker_catalog"{return val(source_setup::docker_catalog().await?);}
    if op=="docker_profiles_now"{return val(mcp_tunnel_deck::recommended::docker_inventory().await?.profiles);}
@@ -298,7 +298,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   let result:Result<Value>=async{
    use mcp_tunnel_deck::router::{Plan,BinaryReceipt,Selection};
    let s=d.snapshot()?;d.editable(&s)?;let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision&&!d.applying(&s),"Configuration changed; review router again");
-   anyhow::ensure!(!d.source_operation.swap(true,Ordering::AcqRel),"Source or router operation in progress");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.source_operation);
+   anyhow::ensure!(!d.source_operation.swap(true,Ordering::AcqRel),"Source or router operation in progress");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.source_operation);anyhow::ensure!(!d.router_installing.load(Ordering::Acquire),"Installation operation in progress");
    let cfg=d.config(&s);let id:String=field(&payload,"id")?;anyhow::ensure!(id.starts_with("router-")&&id.len()<=80&&id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')),"Invalid router profile ID");
    let old=cfg.profiles.iter().find(|p|p.id==id);anyhow::ensure!(old.is_none_or(|p|p.router.is_some()),"Router profile ID is occupied");
    let binary:BinaryReceipt=field(&payload,"binary")?;let check=binary.clone();let root=d.root.clone();tauri::async_runtime::spawn_blocking(move||check.verify_registered(&root)).await??;
@@ -330,7 +330,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   }.await;return result.map_err(|e|e.to_string());
  }
  if op=="router_inspect_source"&&label==MAIN{
-  let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s)&&!d.source_operation.swap(true,Ordering::AcqRel),"Configuration or source operation pending");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.source_operation);
+  let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s)&&!d.source_operation.swap(true,Ordering::AcqRel),"Configuration or source operation pending");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.source_operation);anyhow::ensure!(!d.router_installing.load(Ordering::Acquire),"Installation operation in progress");
    let cfg=d.config(&s);let id:String=field(&payload,"id")?;let p=cfg.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&p.router.is_none()).context("Choose a saved source")?;
    d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?.remove(&id);
    let secret=if p.probe_auth_secret.is_empty(){None}else{Some(DpapiVault::new(d.root.join("secrets")).get(&p.probe_auth_secret)?)};
