@@ -872,5 +872,9 @@
   "docker_catalog_server_ui": "ID сервера каталога",
   "docker_apply_ui": "Применить операцию",
   "docker_change_confirm_ui": "Изменить только выбранный профиль Docker и состав его серверов. Внешние экземпляры Gateway могут увидеть изменение.",
-  "router_recommended_ui": "Общий роутер (рекомендуется)"
+  "router_recommended_ui": "Общий роутер (рекомендуется)",
+  "source_sse_ui": "Legacy SSE (мост)",
+  "source_sse_hint_ui": "Мост преобразует выбранные инструменты SSE в локальный защищённый Streamable HTTP. Управление удалённым процессом не выполняется.",
+  "source_sse_authorize_ui": "Я разрешаю подключение к указанному адресу LAN/HTTPS",
+  "source_sse_token_ui": "Ссылка на токен upstream в vault (необязательно)"
 }

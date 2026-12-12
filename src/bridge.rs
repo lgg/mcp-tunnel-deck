@@ -9,6 +9,16 @@ use crate::{gate::{IpPolicy,HttpsIpProvider},vault::{DpapiVault,SecretProvider}}
 use sha2::{Digest,Sha256};
 #[derive(Clone,Deserialize,serde::Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct NetworkSource{pub endpoint:String,pub origin:crate::discovery::Origin,pub authorized:bool,#[serde(default)]pub secret_ref:String}
+impl NetworkSource{
+ pub fn validate(&self)->Result<reqwest::Url>{
+  let u=crate::discovery::validate_origin(&self.endpoint,self.origin,self.authorized)?;
+  anyhow::ensure!(self.endpoint.len()<=2048&&u.path().trim_end_matches('/').ends_with("/sse"),"Choose an explicit legacy SSE endpoint ending in /sse");
+  anyhow::ensure!(self.secret_ref.is_empty()||(self.secret_ref.len()<=100&&self.secret_ref.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))),"Invalid upstream vault reference");Ok(u)
+ }
+}
+#[derive(Clone,Deserialize,serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settings{
  pub executable:PathBuf,pub args:Vec<String>,pub cwd:PathBuf,pub port:u16,
  #[serde(default)]pub env:std::collections::BTreeMap<String,String>,
@@ -19,16 +29,21 @@ pub struct Settings{
  #[serde(default)]pub secret_env:std::collections::BTreeMap<String,String>,
  #[serde(default)]pub owner_profile:Option<String>,
  #[serde(default)]pub executable_sha256:Option<String>,
+ #[serde(default)]pub network:Option<NetworkSource>,
 }
 impl Settings{
  pub fn validate(&self)->Result<()>{
-  if !self.executable.is_absolute()||!self.executable.is_file()||!self.cwd.is_absolute()||!self.cwd.is_dir(){bail!("Bridge requires an existing absolute executable and working directory");}
-  #[cfg(windows)]if !self.executable.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe")){bail!("Choose an EXE; invoke scripts via an explicitly selected interpreter");}
+  if let Some(network)=&self.network{
+   network.validate()?;anyhow::ensure!(self.owner_profile.is_some()&&self.managed_config&&self.args.is_empty()&&self.env.is_empty()&&self.secret_env.is_empty()&&self.executable_sha256.is_none()&&!self.allow_unauthenticated_local&&!network.secret_ref.eq_ignore_ascii_case(&self.token_secret_ref),"Invalid managed SSE bridge configuration");
+  }else{
+   if !self.executable.is_absolute()||!self.executable.is_file()||!self.cwd.is_absolute()||!self.cwd.is_dir(){bail!("Bridge requires an existing absolute executable and working directory");}
+   #[cfg(windows)]if !self.executable.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe")){bail!("Choose an EXE; invoke scripts via an explicitly selected interpreter");}
+  }
   if self.port<1024||self.args.len()>100||self.args.iter().any(|a|a.len()>4096||a.contains('\0'))||self.allowed_tools.is_empty()||self.allowed_tools.len()>100||self.allowed_tools.iter().any(|t|t.is_empty()||t.len()>128||t.chars().any(char::is_control)){bail!("Invalid bridge port, arguments or explicit tool allowlist");}
   if self.allow_unauthenticated_local==!self.token_secret_ref.is_empty(){bail!("Choose exactly one authentication policy: vault token or explicit local unauthenticated access");}
   if self.env.len()>32||self.env.iter().any(|(k,v)|k.is_empty()||k.contains(['=','\0'])||v.len()>32768||v.contains('\0')){bail!("Invalid bridge environment");}
   if self.owner_profile.is_some(){crate::source_setup::validate_environment(&self.env,&self.secret_env)?;}else if !self.secret_env.is_empty(){bail!("Legacy bridge may not carry generic secret references");}
-  if let Some(id)=&self.owner_profile{anyhow::ensure!(self.managed_config&&crate::source_setup::valid_id(id)&&self.executable_sha256.as_ref().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid managed bridge owner or executable digest");}
+  if let Some(id)=&self.owner_profile{anyhow::ensure!(self.managed_config&&crate::source_setup::valid_id(id)&&(self.network.is_some()||self.executable_sha256.as_ref().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid managed bridge owner or executable digest");}
   self.ip.validate()
  }
  pub fn load(path:&Path)->Result<Self>{if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
@@ -95,10 +110,13 @@ fn configure_child(cmd:&mut tokio::process::Command,settings:&Settings,vault:Opt
  for (key,reference) in &settings.secret_env{let value=vault.context("Select a local credential vault")?.get(reference)?;let value=std::str::from_utf8(&value)?;anyhow::ensure!(!value.contains('\0'),"Invalid credential value");cmd.env(key,value);}
  Ok(())
 }
-/// Metadata-only preview of an explicitly approved stdio launch. No call_tool requests.
-pub async fn preview(settings:&Settings)->Result<Vec<String>>{preview_with_vault(settings,None).await}
-pub async fn preview_with_vault(settings:&Settings,vault:Option<&dyn SecretProvider>)->Result<Vec<String>>{
- settings.validate()?;if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks preview");}
+async fn open_client(settings:&Settings,vault:Option<&dyn SecretProvider>)->Result<rmcp::service::RunningService<RoleClient,ClientInfo>>{
+ if let Some(network)=&settings.network{
+  let u=network.validate()?;let http=crate::discovery::router_client(&u,network.origin).await?;
+  let token=if network.secret_ref.is_empty(){None}else{Some(vault.context("Select a local credential vault")?.get(&network.secret_ref)?)};
+  let token=token.as_ref().map(|t|std::str::from_utf8(t)).transpose()?;
+  return tokio::time::timeout(Duration::from_secs(15),crate::discovery::open_legacy_sse(u,http,token)).await?;
+ }
  let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
  configure_child(&mut cmd,settings,vault)?;
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
@@ -106,6 +124,13 @@ pub async fn preview_with_vault(settings:&Settings,vault:Option<&dyn SecretProvi
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
  let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Bridge child launch failed")?;
  let client=tokio::time::timeout(Duration::from_secs(150),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
+ Ok(client)
+}
+/// Metadata-only preview of an explicitly approved source. No call_tool requests.
+pub async fn preview(settings:&Settings)->Result<Vec<String>>{preview_with_vault(settings,None).await}
+pub async fn preview_with_vault(settings:&Settings,vault:Option<&dyn SecretProvider>)->Result<Vec<String>>{
+ settings.validate()?;if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks preview");}
+ let client=open_client(settings,vault).await?;
  let tools=tokio::time::timeout(Duration::from_secs(15),async{
   let mut tools=Vec::new();let mut cursor=None;let mut seen=BTreeSet::new();
   for _ in 0..10{
@@ -137,13 +162,7 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
   Err(e)=>return Err(e.into()),
  }
- let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
- configure_child(&mut cmd,&settings,Some(&DpapiVault::new(vault_root)))?;
- let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
- #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
- #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
- let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Bridge child launch failed")?;
- let client=tokio::time::timeout(Duration::from_secs(150),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
+ let vault=DpapiVault::new(vault_root);let client=open_client(&settings,Some(&vault)).await?;
  let tools=tokio::time::timeout(Duration::from_secs(15),async{
   let mut tools=Vec::new();let mut cursor=None;let mut seen=BTreeSet::new();
   for _ in 0..10{

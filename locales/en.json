@@ -872,5 +872,9 @@
   "docker_catalog_server_ui": "Catalog server ID",
   "docker_apply_ui": "Apply profile operation",
   "docker_change_confirm_ui": "Change only this Docker profile and server membership. Existing external Gateway instances may observe the change.",
-  "router_recommended_ui": "Use shared Router (recommended)"
+  "router_recommended_ui": "Use shared Router (recommended)",
+  "source_sse_ui": "Legacy SSE (bridge)",
+  "source_sse_hint_ui": "Bridge selected SSE tools to authenticated local Streamable HTTP. Remote process ownership is not assumed.",
+  "source_sse_authorize_ui": "Authorize this exact LAN/HTTPS endpoint",
+  "source_sse_token_ui": "Upstream vault token reference (optional)"
 }

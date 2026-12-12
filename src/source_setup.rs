@@ -25,6 +25,7 @@ fn sensitive_argument(value:&str)->bool{let key=value.split('=').next().unwrap_o
 pub enum SourceKind{
  Native{executable:PathBuf,cwd:PathBuf,args:Vec<String>,#[serde(default)]env:BTreeMap<String,String>,#[serde(default)]secret_env:BTreeMap<String,String>},
  Docker{profile:String},
+ Sse{endpoint:String,origin:crate::discovery::Origin,authorized:bool,#[serde(default)]secret_ref:String},
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +38,8 @@ impl Draft{
     anyhow::ensure!(executable.is_absolute()&&crate::sessions::plain_file(executable)&&cwd.is_absolute()&&crate::sessions::plain_directory(cwd),"Select an existing executable and working directory");
     #[cfg(windows)]anyhow::ensure!(executable.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe")),"Select an EXE or explicit interpreter");
     anyhow::ensure!(args.len()<=100&&args.iter().all(|s|s.len()<=4096&&!s.contains('\0')&&!sensitive_argument(s)),"Invalid argument list; credentials belong in the vault");validate_environment(env,secret_env)?;
-   },SourceKind::Docker{profile}=>anyhow::ensure!(crate::recommended::safe_identifier(profile),"Invalid Docker profile ID")
+   },SourceKind::Docker{profile}=>anyhow::ensure!(crate::recommended::safe_identifier(profile),"Invalid Docker profile ID"),
+   SourceKind::Sse{endpoint,origin,authorized,secret_ref}=>{let net=crate::bridge::NetworkSource{endpoint:endpoint.clone(),origin:*origin,authorized:*authorized,secret_ref:secret_ref.clone()};let u=net.validate()?;anyhow::ensure!(*origin!=crate::discovery::Origin::Local||u.port_or_known_default()!=Some(self.port),"SSE bridge cannot target itself");}
   }Ok(())
  }
  pub fn validate_links(&self,cfg:&Config)->Result<()>{
@@ -51,20 +53,24 @@ impl Draft{
  }
  pub fn digest(&self,revision:u64,settings:&Settings,tools:&BTreeSet<String>)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(&(self,revision,settings,tools))?)))}
  pub async fn settings(&self,root:&Path,ip:IpPolicy,tools:BTreeSet<String>)->Result<Settings>{
-  self.validate()?;let (executable,cwd,args,env,secret_env)=match &self.source{
+  self.validate()?;
+  if let SourceKind::Sse{endpoint,origin,authorized,secret_ref}=&self.source{
+   let s=Settings{executable:PathBuf::new(),cwd:PathBuf::new(),args:vec![],env:BTreeMap::new(),secret_env:BTreeMap::new(),port:self.port,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone()),executable_sha256:None,network:Some(crate::bridge::NetworkSource{endpoint:endpoint.clone(),origin:*origin,authorized:*authorized,secret_ref:secret_ref.clone()})};s.validate()?;return Ok(s);
+  }
+  let (executable,cwd,args,env,secret_env)=match &self.source{
    SourceKind::Native{executable,cwd,args,env,secret_env}=>(executable.clone(),cwd.clone(),args.clone(),env.clone(),secret_env.clone()),
    SourceKind::Docker{profile}=>{
     let exe=crate::recommended::docker_binary()?;let context=docker_context(&exe).await?;let inventory=crate::recommended::docker_inventory().await?;
     anyhow::ensure!(inventory.profiles.iter().any(|p|p.id==*profile&&!p.servers.is_empty()),"Choose an existing nonempty Docker MCP profile");
     let args=vec!["--context".into(),context.clone(),"mcp".into(),"gateway".into(),"run".into(),"--profile".into(),profile.clone(),"--watch=false".into(),"--log-calls=false".into(),"--block-secrets=true".into()];
     (exe,root.to_owned(),args,BTreeMap::from([("DOCKER_CONTEXT".into(),context)]),BTreeMap::new())
-   }
+   },SourceKind::Sse{..}=>unreachable!("SSE handled above")
   };
   let path=executable.clone();let executable_sha256=Some(tokio::task::spawn_blocking(move||executable_digest(&path)).await??);
-  let s=Settings{executable,args,cwd,port:self.port,env,secret_env,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone()),executable_sha256};s.validate()?;Ok(s)
+  let s=Settings{executable,args,cwd,port:self.port,env,secret_env,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone()),executable_sha256,network:None};s.validate()?;Ok(s)
  }
  pub fn stage(&self,settings:&Settings,root:&Path,vault:&dyn SecretProvider)->Result<Profile>{
-  anyhow::ensure!(settings.executable_sha256.as_ref().is_some_and(|expected|executable_digest(&settings.executable).is_ok_and(|actual|actual.eq_ignore_ascii_case(expected))),"Source executable changed; review again");
+  anyhow::ensure!(settings.network.is_some()||settings.executable_sha256.as_ref().is_some_and(|expected|executable_digest(&settings.executable).is_ok_and(|actual|actual.eq_ignore_ascii_case(expected))),"Source executable changed; review again");
   self.validate()?;settings.validate()?;anyhow::ensure!(settings.owner_profile.as_deref()==Some(self.id.as_str()),"Source review mismatch");
   let directory=root.join("bridge-config");crate::platform::secure_private_directory(&directory)?;
   let raw=serde_json::to_vec_pretty(settings)?;let hash=format!("{:x}",Sha256::digest(&raw));let file=directory.join(format!("{hash}.json"));
@@ -74,7 +80,8 @@ impl Draft{
   if vault.get(&settings.token_secret_ref).is_err(){vault.put(&settings.token_secret_ref,token.as_bytes())?;}
   let mut env=BTreeMap::from([("TUNNELDECK_ADAPTER_RUNTIME".into(),settings.executable.to_string_lossy().into_owned())]);
   if let SourceKind::Docker{profile}=&self.source{env.insert("TUNNELDECK_DOCKER_PROFILE".into(),profile.clone());}
-  let p=Profile{id:self.id.clone(),name:self.name.clone(),endpoint:format!("http://127.0.0.1:{}/mcp",self.port),probe_auth_secret:settings.token_secret_ref.clone(),mode:LaunchMode::Direct,executable:std::env::current_exe()?.to_string_lossy().into_owned(),args:vec!["--bridge".into(),file.to_string_lossy().into_owned()],env,secret_env:settings.secret_env.clone(),auto_start:self.auto_start,restart:true,hide_console:true,startup_grace_seconds:180,..Profile::default()};p.validate()?;Ok(p)
+  let mut secret_env=settings.secret_env.clone();if let Some(net)=&settings.network{env.insert("TUNNELDECK_SSE_ORIGIN".into(),net.endpoint.clone());if !net.secret_ref.is_empty(){secret_env.insert("TUNNELDECK_UPSTREAM_TOKEN".into(),net.secret_ref.clone());}}
+  let p=Profile{id:self.id.clone(),name:self.name.clone(),endpoint:format!("http://127.0.0.1:{}/mcp",self.port),probe_auth_secret:settings.token_secret_ref.clone(),mode:LaunchMode::Direct,executable:std::env::current_exe()?.to_string_lossy().into_owned(),args:vec!["--bridge".into(),file.to_string_lossy().into_owned()],env,secret_env,auto_start:self.auto_start,restart:true,hide_console:true,startup_grace_seconds:180,..Profile::default()};p.validate()?;Ok(p)
  }
 }
 async fn cli(exe:&Path,args:&[&str],limit:usize,seconds:u64)->Result<Vec<u8>>{

@@ -54,6 +54,13 @@ impl SseClient for LocalSse{
         SseClient::get_stream(&self.http,uri,last,self.token.as_ref().map(|s|s.as_str().to_owned())).await.map_err(|_|SseTransportError::Client(LocalSseError))
     }
 }
+pub(crate) async fn open_legacy_sse(origin:reqwest::Url,http:reqwest::Client,token:Option<&str>)->Result<rmcp::service::RunningService<rmcp::RoleClient,ClientInfo>>{
+ let input=origin.as_str().to_owned();
+ anyhow::ensure!(token.is_none_or(|t|!t.is_empty()&&t.len()<=4096&&t.bytes().all(|b|b.is_ascii_graphic())),"Invalid MCP bearer token");
+ let token=token.map(|s|std::sync::Arc::new(zeroize::Zeroizing::new(s.to_owned())));
+ let transport=SseClientTransport::start_with_client(LocalSse{http,origin,token},SseClientConfig{sse_endpoint:input.into(),retry_policy:std::sync::Arc::new(rmcp::transport::common::client_side_sse::FixedInterval{max_times:Some(1),duration:Duration::from_secs(1)}),..Default::default()}).await.map_err(|_|anyhow::anyhow!("SSE endpoint connection failed"))?;
+ ClientInfo::default().serve(transport).await.map_err(|_|anyhow::anyhow!("Legacy SSE initialize failed"))
+}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum TransportKind{Http,Sse}
 #[derive(Debug,Clone)]
