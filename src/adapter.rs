@@ -86,7 +86,7 @@ impl LaunchAdapterV1 for Adapter{
  }
 }
 
-pub const MOBILE_PACKAGE:&str="@mobilenext/mobile-mcp@1.0.4";
+pub const MOBILE_PACKAGE:&str="@mobilenext/mobile-mcp@1.0.21";
 #[derive(Clone,Debug,serde::Serialize)]
 pub struct RuntimeCandidates{
  pub browser:Option<std::path::PathBuf>,pub node:Option<std::path::PathBuf>,pub npx:Option<std::path::PathBuf>,pub adb:Option<std::path::PathBuf>,pub client:Option<std::path::PathBuf>,
@@ -143,5 +143,5 @@ pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Re
   assert!(find_in_dirs(&[".".into()],&["node.exe"]).is_none());
   assert!(find_in_dirs(&[d.path().to_path_buf()],&["missing.exe"]).is_none());
  }
- #[test]fn mobile_package_is_pinned(){assert_eq!(MOBILE_PACKAGE,"@mobilenext/mobile-mcp@1.0.4");}
+ #[test]fn mobile_package_is_pinned(){assert_eq!(MOBILE_PACKAGE,"@mobilenext/mobile-mcp@1.0.21");}
 }

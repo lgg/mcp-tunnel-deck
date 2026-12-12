@@ -142,7 +142,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
  let d=state.inner().clone();
  if op=="mobile_profile"&&label==MAIN{
-  let result=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm npm package execution");}let profile=mcp_tunnel_deck::adapter::mobile_profile(field(&payload,"profile")?,&field::<PathBuf>(&payload,"node")?,field(&payload,"port")?,field(&payload,"restart")?,field(&payload,"autoStart")?).await?;val(profile)}.await;
+  let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm npm package execution");}let profile=mcp_tunnel_deck::adapter::mobile_profile(field(&payload,"profile")?,&field::<PathBuf>(&payload,"node")?,field(&payload,"port")?,field(&payload,"restart")?,field(&payload,"autoStart")?).await?;val(profile)}.await;
   return result.map_err(|e|e.to_string());
  }
  if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}

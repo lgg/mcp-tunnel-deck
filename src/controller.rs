@@ -118,7 +118,7 @@ fn local_delta(previous:&Config,next:&Config,all:&BTreeMap<String,Supervisor>)->
  for old in &previous.profiles{
   let new=next.profiles.iter().find(|p|p.id==old.id)?;
   if serde_json::to_value(old).ok()==serde_json::to_value(new).ok(){continue;}
-  if old.origin!=discovery::Origin::Local||new.origin!=discovery::Origin::Local||all.get(&old.id).is_none_or(|s|s.desired||s.pid().is_some())||previous.profiles.iter().any(|p|p.depends_on.contains(&old.id)){return None;}
+  if old.origin!=discovery::Origin::Local||new.origin!=discovery::Origin::Local||old.tunnel.is_some()||new.tunnel.is_some()||all.get(&old.id).is_none_or(|s|s.desired||s.pid().is_some())||previous.profiles.iter().any(|p|p.depends_on.contains(&old.id)){return None;}
   delta.profiles.push(new.clone());
  }
  for p in &next.profiles{if !previous.profiles.iter().any(|v|v.id==p.id){if p.origin!=discovery::Origin::Local{return None;}delta.profiles.push(p.clone());}}
