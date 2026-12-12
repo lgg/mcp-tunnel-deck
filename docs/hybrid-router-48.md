@@ -93,3 +93,19 @@ C/D: native/Docker/SSE generic setup, five pinned recipes, in-place source edit,
 E/F: exact review grants, separate authentication, guarded routing and test source exist. Execute the real Windows pinned-router gate only after remaining code is complete. Confirm actual tunnel compatibility, schema/result fidelity, offline isolation, cancellation and resource behavior. Static 30-source test is not runtime load evidence. Update docs/version and publish only verified release. #40/#41 remain follow-up, physical/account acceptance #26 is separate.
 
 Evidence in this pass: V8 syntax parsing for app.js and test.cjs; EN/RU 900-key parity; 12 extracted payload/route/pending-tunnel assertions passed. Three missing translation references found and corrected. This is not a full Node/GUI or Rust test execution. Rust compiler and direct upstream binary download unavailable in this environment. No intermediate CI; no merge or release. Stable v0.7.2 unchanged. Compound criteria remain unverified until their required tests pass.
+
+
+## Continuation from d8c138b — implementation and verification checkpoint
+
+- `514d15a`: repair drafts remain readable after missing runtime, block port changes with linked tunnels, reviewed autostart, bounded configuration history and restoration.
+- `6ca30d8`: controller-enforced, revision-bound migration retirement requires live shared processes, current MCP/provider checks, fresh explicit web confirmation; retains old direct config and supports restart. History and remove UI.
+- `7fbc52f` / `c3e3863`: verified side-by-side binary repair, manifests, removal only of unchanged unused installation trees and UI.
+- `a0d84ab`: native Windows listener ownership verification before ingress authorization; live IP leases, selective router/tunnel rebuild and confirmation invalidation; exact linked tunnel endpoint and credential reference.
+- `4a71ee2` / `cb4551e`: local SHA-256 ZIP import, Explorer pickers, full managed-tree verification, repair regression, initially offline upstream in real-proxy test and non-ASCII path.
+- `f76a73c`: actual runtime fixture with 30 sources and paginated 900 tools, calls to every source and measured elapsed time (not yet executed).
+- `0cb0cdc` / `3a506cf`: guided exact npm/uv preparation, separate execution review, per-source event history and grouped controls, Docker setup guidance, migration/selective-rebuild tests.
+- Final GUI smoke expanded to 40 rendered views in each locale/width pass, including Router, ZIP and package forms; README and setup guide updated.
+
+Verification boundary: the 486-assertion frontend suite passed in a V8 compatibility harness before the later UI additions; changed JavaScript was syntax-checked, and locale keys stayed in parity. The final Windows workflow must run the real Node test suite, compile Rust, execute the pinned binary and GUI checks, and verify exact artifact publication. No Rust compiler or direct GitHub artifact network in the development sandbox. No intermediate CI. Do not equate written tests with successful tests.
+
+Known limitations to communicate: pinned upstream 10-second protocol ping loop is independent of TunnelDeck's default 12-hour metadata checks; no repeated inventory or tool calls in routine app polling. A backend skipped during upstream initialization needs explicit router restart after recovery; no silent dynamic grant expansion. Package versions are pinned at the top level, not a fully locked transitive dependency graph; rollback restores a reviewed command, not a guaranteed offline package snapshot. Shared runtime caches are not automatically deleted. Docker engine/Toolkit and physical/account acceptance require the corresponding available host and authorized configuration; the HTTP fixture is not actual Docker Gateway. No unsupported resource/prompt or arbitrary client protocol claims. Release remains conditional on all mandatory gates.

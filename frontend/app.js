@@ -673,7 +673,7 @@ window.addEventListener("keydown",ev=>{if(ev.key==="F5"||((ev.ctrlKey||ev.metaKe
 async function runLayoutSmoke(pass,locale,dark){
  if(!isMain||!S?.smoke)return;
  const saved={C,base,page,dict,locale:document.documentElement.lang,tabs:{...tabs},wizardStep,wizardId,wizardTarget,wizardNew,session,sessionBase,selectedSession,sessionList,sessionMeta,runnerReport,summary};
- let count=0,error="";
+ let count=0,error="";const hybridSaved={routerDraft,sourceDraft,nativeZipDraft,packageDraft};
  const check=label=>{
   const content=document.querySelector(".content"),sidebar=document.querySelector(".sidebar"),shell=document.querySelector(".shell");
   if(!content||!sidebar||!shell||!document.querySelector(".page-wrap")?.firstElementChild)throw Error(label+": missing desktop view");
@@ -703,7 +703,13 @@ async function runLayoutSmoke(pass,locale,dark){
    const sets={settings:["general","windows","network","checks","client","secrets","storage"],sessions:["checkpoint","runner","handoff"],relay:["queue","settings","targets"],diagnostics:["health","events","storage"]};
    for(const tab of sets[key]||[]){const node=document.getElementById("tab-"+key+"-"+tab);if(!node)throw Error("Missing "+key+"/"+tab);node.click();await nextFrame();if(tabs[key]!==tab)throw Error("Tab did not activate "+key+"/"+tab);check(key+"/"+tab)}
   }
-  if(count!==37)throw Error("Unexpected view count "+count);
+  // Exercise actual router/source rendering, not only the pure helpers.
+  base=clone(C);routerDraft=routerInitial();routerDraft.sources=[{profile_id:local.id,namespace:"fixture",tools:["echo"],allow_write:false}];
+  page="router";sourceDraft=newSourceDraft();draw();await nextFrame();check("router");
+  sourceDraft.name="Portable MCP fixture";nativeZipDraft={archive:"C:/fixture/server.zip",directory:"C:/fixture",sha256:"",executable:"server.exe"};draw();await nextFrame();check("router native ZIP");
+  nativeZipDraft={archive:"",directory:"",sha256:"",executable:""};packageDraft={kind:"npm",package:"fixture@1.2.3",runtime:"",directory:"C:/fixture"};draw();await nextFrame();check("router package");
+  base=saved.base;
+  if(count!==40)throw Error("Unexpected view count "+count);
   if(!window.TunnelGlass)throw Error("Missing shared optical material");
   if(window.TunnelGlass.capabilities().pointer){const target=document.querySelector(".sidebar button");if(!target)throw Error("Missing glass pointer target");const r=target.getBoundingClientRect();const move=x=>target.dispatchEvent(new PointerEvent("pointermove",{bubbles:true,pointerType:"mouse",clientX:r.left+x,clientY:r.top+8}));move(4);await nextFrame();await nextFrame();const first=target.querySelector(".td-glass-light")?.style.transform;if(!first)throw Error("Missing dynamic glass highlight");move(22);await nextFrame();await nextFrame();if(target.querySelector(".td-glass-light")?.style.transform===first)throw Error("Glass highlight did not follow pointer");window.TunnelGlass.stop();if(target.querySelector(".td-glass-highlight.lit"))throw Error("Glass highlight did not begin fading");}
   // Check real DOM modal behavior at both locale/theme/width combinations, without side effects.
@@ -715,7 +721,7 @@ async function runLayoutSmoke(pass,locale,dark){
   const progress=setupProgress();await invoke("save_setup_progress",{progress});const restored=await invoke("setup_progress");if(restored.step!==progress.step||restored.choice!==progress.choice||restored.id!==progress.id)throw Error("Setup progress round trip failed");await invoke("onboarding_finish");if(await invoke("setup_progress"))throw Error("Setup progress was not cleared");
  }catch(e){error=String(e)}finally{
   if(activeDialog){activeDialog.dispatchEvent(new Event("cancel",{cancelable:true}));}
-  C=saved.C;base=saved.base;page="overview";dict=saved.dict;document.documentElement.lang=saved.locale;tabs=saved.tabs;wizardStep=saved.wizardStep;wizardId=saved.wizardId;wizardTarget=saved.wizardTarget;wizardNew=saved.wizardNew;session=saved.session;sessionBase=saved.sessionBase;selectedSession=saved.selectedSession;sessionList=saved.sessionList;sessionMeta=saved.sessionMeta;runnerReport=saved.runnerReport;summary=saved.summary;draw();
+  routerDraft=hybridSaved.routerDraft;sourceDraft=hybridSaved.sourceDraft;nativeZipDraft=hybridSaved.nativeZipDraft;packageDraft=hybridSaved.packageDraft;C=saved.C;base=saved.base;page="overview";dict=saved.dict;document.documentElement.lang=saved.locale;tabs=saved.tabs;wizardStep=saved.wizardStep;wizardId=saved.wizardId;wizardTarget=saved.wizardTarget;wizardNew=saved.wizardNew;session=saved.session;sessionBase=saved.sessionBase;selectedSession=saved.selectedSession;sessionList=saved.sessionList;sessionMeta=saved.sessionMeta;runnerReport=saved.runnerReport;summary=saved.summary;draw();
   try{await invoke("smoke_layout_report",{pass,error,width:document.documentElement.clientWidth,count})}catch(e){toast(e,true)}
  }
 }

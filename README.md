@@ -24,6 +24,10 @@
 
 Open **Welcome**, choose or skip each of the five MCP adapters, follow its official download links, refresh detection after installing prerequisites and check its actual endpoint. Only then configure the selected MCPs' linked tunnels using the OpenAI tunnel ID and runtime API key. The wizard keeps non-secret progress on disk; credentials stay in the local DPAPI vault. The dashboard groups local MCPs and linked tunnels; stopping a tunnel preserves the MCP, and the optional stop-pair policy is unchecked by default. BrowserOS can be monitored without closing its windows. See [the complete first-run procedure](docs/FIRST_RUN_0.6.3.md).
 
+## Hybrid Router (optional)
+
+In **Welcome** or **Router**, add a native executable, verified local ZIP, pinned npm/uv package, Docker MCP Gateway profile, or authorized remote source. Review actual MCP tools before saving. Existing direct tunnels stay independent. The Router page installs the pinned native proxy, accepts an explicit source allowlist and connects through one authenticated tunnel; Docker is not required for native-only routing. See [hybrid setup, security and migration](docs/HYBRID_ROUTER.md) and [the reviewed source catalog](docs/hybrid-router-48-catalog.md).
+
 ## Overview
 
 TunnelDeck brings local Model Context Protocol (MCP) services and their tunnel connections into a single control center. See what is running, distinguish local service health from tunnel readiness, start or stop managed processes, and investigate failures without juggling terminal windows.
