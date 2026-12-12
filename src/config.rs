@@ -29,6 +29,7 @@ pub struct Profile {
     pub restart: bool,
     pub hide_console: bool,
     #[serde(skip_serializing_if="is_false")] pub stop_with_tunnel: bool,
+    #[serde(skip_serializing_if="is_false")] pub browser_watch: bool,
 }
 
 fn is_false(value:&bool)->bool{!*value}
@@ -56,6 +57,7 @@ impl Profile {
             }
         }
         if !self.probe_auth_secret.is_empty(){if self.endpoint.is_empty()||self.probe_auth_secret.len()>100||!self.probe_auth_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Invalid MCP probe secret reference");}}
+        if self.browser_watch&&(self.origin!=crate::discovery::Origin::Local||self.tunnel.is_some()||self.mode!=LaunchMode::Direct||!self.args.is_empty()||!self.shell_command.is_empty()||!self.env.is_empty()||!self.secret_env.is_empty()||!Path::new(&self.executable).is_absolute()){bail!("Browser monitoring requires an explicitly selected local BrowserOS executable without custom arguments");}
         match self.mode {
             LaunchMode::Direct if self.tunnel.is_none() && self.executable.trim().is_empty() => bail!("Executable is required"),
             LaunchMode::Cmd | LaunchMode::PowerShell if self.shell_command.trim().is_empty() => bail!("Shell command is required"),

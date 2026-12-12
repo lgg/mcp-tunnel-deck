@@ -101,7 +101,7 @@ pub fn runtime_candidates()->RuntimeCandidates{
  use std::path::PathBuf;
  let mut dirs:Vec<PathBuf>=std::env::var_os("PATH").map(|v|std::env::split_paths(&v).take(256).collect()).unwrap_or_default();
  let mut browsers=Vec::new();
- #[cfg(windows)]{use winreg::{RegKey,enums::{HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE,KEY_READ,KEY_WOW64_32KEY,KEY_WOW64_64KEY}};for (hive,key) in [(HKEY_LOCAL_MACHINE,"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),(HKEY_CURRENT_USER,"Environment")]{if let Ok(k)=RegKey::predef(hive).open_subkey(key){if let Ok(path)=k.get_value::<String,_>("Path"){for path in std::env::split_paths(&path){let raw=path.to_string_lossy();let mut expanded=raw.to_string();for var in ["USERPROFILE","LOCALAPPDATA","APPDATA","SystemRoot","ProgramFiles","ProgramFiles(x86)"]{if let Ok(value)=std::env::var(var){expanded=expanded.replace(&format!("%{var}%"),&value);}}dirs.push(PathBuf::from(expanded));}}}}for hive in [HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE]{for flag in [KEY_READ|KEY_WOW64_64KEY,KEY_READ|KEY_WOW64_32KEY]{for name in ["browseros.exe","browseros-neo.exe","node.exe"]{let key=format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{name}");if let Ok(k)=RegKey::predef(hive).open_subkey_with_flags(key,flag){if let Ok(value)=k.get_value::<String,_>(""){if let Some(dir)=PathBuf::from(value.trim_matches('"')).parent(){dirs.push(dir.to_path_buf());browsers.push(dir.to_path_buf());}}}}}}}
+ #[cfg(windows)]{use winreg::{RegKey,enums::{HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE,KEY_READ,KEY_WOW64_32KEY,KEY_WOW64_64KEY}};for (hive,key) in [(HKEY_LOCAL_MACHINE,"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"),(HKEY_CURRENT_USER,"Environment")]{if let Ok(k)=RegKey::predef(hive).open_subkey(key){if let Ok(path)=k.get_value::<String,_>("Path"){for path in std::env::split_paths(&path){let raw=path.to_string_lossy();let mut expanded=raw.to_string();for var in ["USERPROFILE","LOCALAPPDATA","APPDATA","SystemRoot","ProgramFiles","ProgramFiles(x86)"]{if let Ok(value)=std::env::var(var){expanded=expanded.replace(&format!("%{var}%"),&value);}}dirs.push(PathBuf::from(expanded));}}}}for hive in [HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE]{for flag in [KEY_READ|KEY_WOW64_64KEY,KEY_READ|KEY_WOW64_32KEY]{for name in ["browseros.exe","browseros-neo.exe","browseros_neo.exe","browserclaw.exe","node.exe"]{let key=format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{name}");if let Ok(k)=RegKey::predef(hive).open_subkey_with_flags(key,flag){if let Ok(value)=k.get_value::<String,_>(""){if let Some(dir)=PathBuf::from(value.trim_matches('"')).parent(){dirs.push(dir.to_path_buf());browsers.push(dir.to_path_buf());}}}}}}}
  if let Some(home)=std::env::var_os("USERPROFILE").map(PathBuf::from){dirs.push(home.join(".local/bin"));dirs.push(home.join(".cargo/bin"));}
 
  for key in ["LOCALAPPDATA","ProgramFiles","ProgramFiles(x86)"]{if let Some(root)=std::env::var_os(key).map(PathBuf::from){
@@ -111,7 +111,7 @@ pub fn runtime_candidates()->RuntimeCandidates{
  for key in ["ANDROID_HOME","ANDROID_SDK_ROOT"]{if let Some(root)=std::env::var_os(key).map(PathBuf::from){dirs.push(root.join("platform-tools"));}}
  browsers.extend(dirs.iter().cloned());
  let node=find_in_dirs(&dirs,&["node.exe"]);let npx=node.as_ref().and_then(|p|p.parent()).and_then(|p|candidate(&p.join("node_modules/npm/bin/npx-cli.js")));
- RuntimeCandidates{browser:find_in_dirs(&browsers,&["browseros.exe","browseros-neo.exe"]),node,npx,adb:find_in_dirs(&dirs,&["adb.exe"]),client:find_in_dirs(&dirs,&["tunnel-client.exe"]),uvx:find_in_dirs(&dirs,&["uvx.exe"])}
+ RuntimeCandidates{browser:find_in_dirs(&browsers,&["browseros.exe","browseros-neo.exe","browseros_neo.exe","browserclaw.exe"]),node,npx,adb:find_in_dirs(&dirs,&["adb.exe"]),client:find_in_dirs(&dirs,&["tunnel-client.exe"]),uvx:find_in_dirs(&dirs,&["uvx.exe"])}
 }
 /// Resolve a real Node/npm pair without invoking a shell or accepting arbitrary package arguments.
 pub async fn mobile_profile(p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool)->Result<Profile>{node_profile(p,node,port,restart,auto_start,false).await}
@@ -128,7 +128,7 @@ pub async fn node_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_st
  let mut cmd=tokio::process::Command::new(&node);cmd.arg(&npx).arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(5)).await?;if !output.status.success()||semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim()).is_err(){bail!("Unable to verify NPX");}
  let endpoint=format!("http://127.0.0.1:{port}/mcp");
  // Never silently change credentials or dependency references on an existing profile.
- p.endpoint=endpoint;p.mode=LaunchMode::Direct;p.executable=node.to_string_lossy().into_owned();
+ p.endpoint=endpoint;p.mode=LaunchMode::Direct;p.browser_watch=false;p.executable=node.to_string_lossy().into_owned();
  p.args=if android{vec![npx.to_string_lossy().into_owned(),"-y".into(),"@us-all/android-mcp@1.14.4".into()]}else{vec![npx.to_string_lossy().into_owned(),"-y".into(),MOBILE_PACKAGE.into(),"--listen".into(),format!("127.0.0.1:{port}")]};
  if android{p.env.insert("MCP_TRANSPORT".into(),"http".into());p.env.insert("MCP_HTTP_PORT".into(),port.to_string());p.env.insert("MCP_HTTP_HOST".into(),"127.0.0.1".into());p.env.insert("ANDROID_MCP_ALLOW_WRITE".into(),"false".into());p.env.insert("ANDROID_MCP_ALLOW_SHELL".into(),"false".into());p.env.insert("MCP_HTTP_SKIP_AUTH".into(),"false".into());let secret=format!("{}-local-auth",p.id);p.probe_auth_secret=secret.clone();p.secret_env.insert("MCP_HTTP_TOKEN".into(),secret);}
  p.shell_command.clear();p.cwd=None;p.hide_console=true;p.restart=restart;p.auto_start=auto_start;
@@ -138,8 +138,8 @@ pub async fn node_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_st
 pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Result<Profile>{
  if p.tunnel.is_some()||p.origin!=crate::discovery::Origin::Local{bail!("Choose a local MCP profile");}
  let exe=candidate(exe).context("Select the installed BrowserOS executable")?;
- if !exe.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("browseros.exe")||v.eq_ignore_ascii_case("browseros-neo.exe")){bail!("Select browseros.exe or browseros-neo.exe");}
- p.mode=LaunchMode::Direct;p.executable=exe.to_string_lossy().into_owned();p.args.clear();p.shell_command.clear();p.cwd=None;p.hide_console=false;p.restart=restart;p.auto_start=auto_start;p.validate()?;Ok(p)
+ if !crate::platform::browser_executable(&exe){bail!("Select the installed BrowserOS executable");}
+ p.mode=LaunchMode::Direct;p.browser_watch=true;p.executable=exe.to_string_lossy().into_owned();p.args.clear();p.shell_command.clear();p.env.clear();p.secret_env.clear();p.cwd=None;p.hide_console=false;p.restart=restart;p.auto_start=auto_start;p.validate()?;Ok(p)
 }
 #[cfg(test)]mod runtime_tests{
  use super::*;
