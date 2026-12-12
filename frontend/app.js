@@ -8,7 +8,13 @@ const clone=x=>JSON.parse(JSON.stringify(x));
 const glyphs={overview:["M3 3h7v7H3z","M14 3h7v7h-7z","M3 14h7v7H3z","M14 14h7v7h-7z"],profiles:["M4 6h16M4 12h16M4 18h16","M8 3v6m8 0v6m-8 0v6"],discovery:["M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0","m12 12 6-6","M12 3v3M3 12h3"],recommended:["m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"],sessions:["M5 4h14v16H5z","M8 8h8M8 12h8M8 16h5"],settings:["M4 7h16M4 17h16","M8 4v6m8 4v6"],relay:["M12 8v5l3 2","M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0"],diagnostics:["M3 12h4l3-7 4 14 3-7h4"],updates:["M20 11a8 8 0 0 0-14-5L3 9m0-5v5h5","M4 13a8 8 0 0 0 14 5l3-3m0 5v-5h-5"],mini:["M3 4h18v16H3z","M12 12h6v5h-6z"],hide:["M4 12h16"],exit:["M10 4H4v16h6","M9 12h12m-5-5 5 5-5 5"],open:["M7 17 17 7M7 7h10v10"],close:["m6 6 12 12M18 6 6 18"],play:["m8 5 12 7-12 7z"],stop:["M6 6h12v12H6z"],copy:["M8 8h12v12H8z","M16 8V4H4v12h4"],folder:["M3 6h7l2 2h9v12H3z"],welcome:["M12 3v4m0 10v4M3 12h4m10 0h4","m6 6 2 2m8 8 2 2m0-12-2 2m-8 8-2 2"],chevron:["m9 6 6 6-6 6"],shield:["M12 3 21 7v5c0 5-9 9-9 9S3 17 3 12V7z","m8 12 3 3 5-6"],plus:["M12 5v14M5 12h14"],check:["m5 12 4 4L19 6"],clock:["M12 8v5l3 2","M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0"],power:["M12 3v8","M7 5a8 8 0 1 0 10 0"]};
 function icon(name){const n=document.createElementNS("http://www.w3.org/2000/svg","svg");for(const [k,v] of Object.entries({viewBox:"0 0 24 24",width:"18",height:"18",fill:"none",stroke:"currentColor","stroke-width":"1.65","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"}))n.setAttribute(k,v);n.classList.add("icon");for(const d of glyphs[name]||glyphs.chevron){const path=document.createElementNS("http://www.w3.org/2000/svg","path");path.setAttribute("d",d);n.append(path)}return n}
 let tabs={settings:"general",sessions:"checkpoint",relay:"queue",diagnostics:"health"},wizardStep=0,wizardId="",wizardName="",wizardEndpoint="",wizardProvider="open_ai",wizardNew=false,wizardTarget="";
-function tabbed(group,items){if(!items.some(([key])=>key===tabs[group]))tabs[group]=items[0][0];const bar=el("div","tabs");bar.setAttribute("role","tablist");bar.setAttribute("aria-label",t(group));for(const [key,label] of items){const b=btn(label,()=>{tabs[group]=key;draw()},{id:"tab-"+group+"-"+key});b.setAttribute("role","tab");b.setAttribute("aria-selected",String(tabs[group]===key));if(tabs[group]===key)b.classList.add("selected");bar.append(b)}const item=items.find(([key])=>key===tabs[group]);const content=el("div","tab-content stack");content.setAttribute("role","tabpanel");content.append(item[2]);return append(el("div","stack"),bar,content)}
+function tabbed(group,items){
+ if(!items.some(([key])=>key===tabs[group]))tabs[group]=items[0][0];
+ const bar=el("div","tabs");bar.setAttribute("role","tablist");bar.setAttribute("aria-label",t(group));
+ const select=(key,focus=false)=>{tabs[group]=key;draw();if(focus)document.getElementById("tab-"+group+"-"+key)?.focus()};
+ for(const [index,[key,label]] of items.entries()){const b=btn(label,()=>select(key,true),{id:"tab-"+group+"-"+key});b.setAttribute("role","tab");b.setAttribute("aria-controls","panel-"+group+"-"+key);b.setAttribute("aria-selected",String(tabs[group]===key));b.tabIndex=tabs[group]===key?0:-1;if(tabs[group]===key)b.classList.add("selected");b.addEventListener("keydown",ev=>{let next=index;if(ev.key==="ArrowRight")next=(index+1)%items.length;else if(ev.key==="ArrowLeft")next=(index+items.length-1)%items.length;else if(ev.key==="Home")next=0;else if(ev.key==="End")next=items.length-1;else return;ev.preventDefault();select(items[next][0],true)});bar.append(b)}
+ const item=items.find(([key])=>key===tabs[group]);const content=el("div","tab-content stack");content.id="panel-"+group+"-"+item[0];content.setAttribute("role","tabpanel");content.setAttribute("aria-labelledby","tab-"+group+"-"+item[0]);content.append(item[2]);return append(el("div","stack"),bar,content)
+}
 function intro(title,hint,...actions){return append(el("div","section-intro"),append(el("div"),el("h2","",title),text(hint)),actions.length?row(...actions):null)}
 const isManaged=e=>e.mode!=="observe";
 function metricCounts(entries){const counts=[0,0,0,0];for(const e of entries){if(e.healthy===true){counts[e.provider?1:0]++;continue}if(["waiting","dependency","backoff"].includes(e.state)||["probe_timeout","probe_unknown","probe_auth_required","probe_auth_failed","probe_unsupported","probe_non_mcp"].includes(e.mcp)){counts[2]++;continue}if(e.state==="failed"||e.state==="stopped"||e.healthy===false){counts[3]++;continue}counts[2]++}return counts}
@@ -16,7 +22,7 @@ function readableMessage(message){const known={"Waiting for update verification 
 let lastMessage=null;
 function announceRuntime(){const message=S?.message||"";if(lastMessage===null){lastMessage=message;return}if(message===lastMessage)return;lastMessage=message;if(!message||message==="Update verified; requested profiles will start through the IP gate"||message==="Waiting for update verification or interruption acknowledgement")return;if(isMain)toast(readableMessage(message),/failed|not saved|rejected|cancelled|error/i.test(message))}
 const liveCache=new WeakMap();
-function patchLive(id,signature,build){const n=document.getElementById(id);if(!n)return;const key=JSON.stringify(signature);if(liveCache.get(n)===key)return;const focused=document.activeElement;if(focused&&n.contains(focused)&&/^(INPUT|SELECT|TEXTAREA)$/.test(focused.tagName))return;const opened=new Set([...n.querySelectorAll("details[open] > summary")].map(x=>x.textContent));const focusKey=focused&&n.contains(focused)&&focused.tagName==="BUTTON"?focused.id||focused.textContent:null;n.replaceChildren(build());for(const d of n.querySelectorAll("details"))if(opened.has(d.querySelector("summary")?.textContent))d.open=true;if(focusKey){const target=[...n.querySelectorAll("button")].find(b=>(b.id||b.textContent)===focusKey);if(target&&!target.disabled)target.focus({preventScroll:true})}liveCache.set(n,key)}
+function patchLive(id,signature,build){const n=document.getElementById(id);if(!n)return;const key=JSON.stringify(signature);if(liveCache.get(n)===key||n.querySelector("button.pending"))return;const focused=document.activeElement;if(focused&&n.contains(focused)&&/^(INPUT|SELECT|TEXTAREA)$/.test(focused.tagName))return;const opened=new Set([...n.querySelectorAll("details[open] > summary")].map(x=>x.textContent));const focusKey=focused&&n.contains(focused)&&focused.tagName==="BUTTON"?focused.id||focused.textContent:null;n.replaceChildren(build());for(const d of n.querySelectorAll("details"))if(opened.has(d.querySelector("summary")?.textContent))d.open=true;if(focusKey){const target=[...n.querySelectorAll("button")].find(b=>(b.id||b.textContent)===focusKey);if(target&&!target.disabled)target.focus({preventScroll:true})}liveCache.set(n,key)}
 
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const el=(tag,cls,txt)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined&&txt!==null)n.textContent=String(txt);return n};
@@ -31,7 +37,7 @@ const grid=(...children)=>append(el("div","grid2"),...children);
 const stateBadge=(v,ok)=>append(el("span","badge"),el("i","dot "+(ok===true?"ok":ok===false?"bad":"")),t(v||"health_unknown"));
 function toast(s,err=false){notice.textContent=String(s||"");notice.classList.toggle("danger-text",err);clearTimeout(toastTimer);if(s)toastTimer=setTimeout(()=>{notice.textContent=""},err?10000:4000)}
 async function call(op,p={},silent=false){try{return await invoke(op,p)}catch(e){if(!silent)toast(e,true);throw e}}
-function btn(label,fn,opts={}){const b=el("button",opts.primary?"primary":opts.danger?"danger":opts.subtle?"subtle":"");if(opts.icon)b.append(icon(opts.icon));const caption=el("span","button-label",label);b.append(caption);if(opts.iconOnly){b.classList.add("icon-only");caption.classList.add("sr-only")}b.title=opts.title||label;b.setAttribute("aria-label",opts.title||label);b.type="button";if(opts.id)b.id=opts.id;b.disabled=!!opts.disabled;b.addEventListener("click",async ev=>{ev.stopPropagation();if(b.disabled)return;b.disabled=true;b.classList.add("pending");b.setAttribute("aria-busy","true");try{await fn()}catch(e){toast(e,true)}finally{if(b.isConnected){b.classList.remove("pending");b.removeAttribute("aria-busy");b.disabled=!!opts.disabled;refreshSave()}}});return b}
+function btn(label,fn,opts={}){const b=el("button",opts.primary?"primary":opts.danger?"danger":opts.subtle?"subtle":"");if(opts.icon)b.append(icon(opts.icon));const caption=el("span","button-label",label);b.append(caption);if(opts.iconOnly){b.classList.add("icon-only");caption.classList.add("sr-only")}b.title=opts.title||label;b.setAttribute("aria-label",opts.title||label);b.type="button";if(opts.id)b.id=opts.id;b.disabled=!!opts.disabled;b.addEventListener("click",async ev=>{ev.stopPropagation();if(b.disabled)return;b.disabled=true;b.classList.add("pending");b.setAttribute("aria-busy","true");try{await fn()}catch(e){toast(e,true)}finally{if(b.isConnected){b.classList.remove("pending");b.removeAttribute("aria-busy");b.disabled=!!opts.disabled;if(S)updateLive()}}});return b}
 function act(key,op,p={},opts={}){return btn(t(key),async()=>{await call(op,p);await poll(true)},{icon:({start:"play",start_all:"play",stop:"stop",stop_all:"stop",restart_all:"updates",restart_now:"updates",refresh:"updates",scan:"discovery",add:"plus"})[key],...opts})}
 function win(action,id,label){const title=t(action==="main"?"open_window":action==="mini"?"toggle_widget":action==="hide"?"hide_view":"exit");return btn(label||title,()=>call("window",{action}),{id,icon:({main:"open",mini:"mini",hide:"hide",quit:"power"})[action],iconOnly:!!label,title})}
 function link(label,url){return btn(label,()=>call("open_https",{url}),{subtle:true})}
@@ -71,7 +77,7 @@ function liveEntries(full){
  }
  return list;
 }
-function updateLive(){if(!S)return;document.body.classList.toggle("light",!(isMain&&C?C.dark:S.dark));
+function updateLive(){if(!S)return;document.body.classList.toggle("light",!(isMain&&C?C.dark:S.dark));const context=document.querySelector(".head-context");if(context)context.textContent=S.startupPending?t("runtime_starting"):"";
  patchLive("metrics",[(S.entries||[]).map(e=>[e.provider,e.healthy,e.state,e.mcp]),dict],metrics);
  patchLive("entries",[S.entries,S.busy,S.startupPending,dict],()=>liveEntries(isMain));
  patchLive("gate",[S.gate,dict],()=>append(el("div","gate-line"),icon("shield"),el("span","",t("ip_guard")),stateBadge(S.gate,S.gate==="ip_allowed"?true:S.gate==="ip_mismatch"?false:null)));
@@ -140,7 +146,7 @@ function settings(){
  const policy=C.mcp_checks,ip=C.ip,tc=C.tunnel_client;
  const [secretRef,ref]=textInput(t("secret_id"),"reference"),[secretValue,token]=textInput(t("secret_value"),"",true);
  const general=panel(t("appearance"),text(t("appearance_hint_ui")),input(C,"locale",t("language"),{choices:locales.map(v=>[v,v==="system"?t("system_language"):v==="ru"?"Русский":v==="en"?"English":v])}),check(C,"dark",t("dark_theme"),"config",()=>document.body.classList.toggle("light",!C.dark)));
- const windows=panel(t("windows_behavior"),text(t("windows_hint_ui")),check(C,"start_with_windows",t("start_with_windows")),check(C,"close_to_tray",t("close_to_tray")),check(C,"widget_always_on_top",t("widget_always_on_top")));
+ const windows=panel(t("windows_behavior"),text(t("windows_hint_ui")),check(C,"start_with_windows",t("start_with_windows")),check(C,"close_to_tray",t("close_to_tray")),check(C,"widget_always_on_top",t("widget_always_on_top")),btn(t("compact_window_ui"),()=>call("window",{action:"compact"}),{icon:"mini"}));
  const network=panel(t("ip_guard"),text(t("network_hint_ui")),check(ip,"enabled",t("enabled")),listInput(ip,"allowed",t("allowed_ip"),t("ip_list_hint")),check(ip,"stop_on_mismatch",t("stop_on_mismatch")),detail(t("advanced_connection"),input(ip,"lookup_url",t("lookup_url"))));
  const checks=panel(t("checks_title"),text(t("checks_hint")),check(policy,"enabled",t("checks_auto")),input(policy,"interval",t("checks_interval"),{choices:[["events",t("checks_events_only")],["minutes15",t("checks_15m")],["hour1",t("checks_1h")],["hours6",t("checks_6h")],["hours12",t("checks_12h")],["hours24",t("checks_24h")],["custom",t("checks_custom")]],changed:()=>draw()}),policy.interval==="custom"?grid(input(policy,"custom_value",t("checks_custom"),{number:true,min:1,max:525600}),input(policy,"custom_unit",t("checks_unit"),{choices:[["minutes",t("checks_minutes")],["hours",t("checks_hours")],["days",t("checks_days")]]})):null,text(t("checks_bounds")),el("h3","",t("checks_events_ui")),...[["on_startup","checks_startup"],["on_start","checks_process"],["on_config","checks_config"],["on_network","checks_network"]].map(([k,label])=>check(policy,k,t(label))));
  const client=panel(t("tunnel_client"),text(t("provider_update_hint")),input(tc,"mode",t("launch_mode"),{choices:[["external",t("client_external_ui")],["managed",t("client_managed_ui")]],changed:()=>draw()}),tc.mode==="external"?input(tc,"external_exe",t("executable")):append(el("div","stack"),text(t("client_install_hint_ui")),btn(t("updates"),()=>navigate("updates"),{icon:"updates"}),detail(t("advanced_connection"),input(tc,"managed_version",t("managed_version")))));
@@ -209,7 +215,7 @@ async function setupTunnel(manage,credentials){
  if(wizardProvider!=="open_ai")p.tunnel={provider:wizardProvider,health_port:p.tunnel.health_port,ready_path:wizardProvider==="custom"?"/ready":""};
  if(manage){
   if(wizardProvider!=="open_ai"||!credentials?.id?.value.trim()||!credentials?.key?.value.trim())throw Error(t("setup_credentials_required"));
-  if(C.tunnel_client.mode==="managed"?!C.tunnel_client.managed_version:!C.tunnel_client.external_exe)throw Error(t("setup_client_required"));
+  if(C.tunnel_client.mode==="managed"?!C.tunnel_client.managed_version:!C.tunnel_client.external_exe)throw Error(t("setup_client_required"));try{await call("setup_client_ready",{},true)}catch{throw Error(t("setup_client_required"))}
   if(!confirm(t("setup_credentials_confirm")))return;
   const idRef=p.id+"-id",keyRef=p.id+"-key";
   try{await call("save_secret",{reference:idRef,value:credentials.id.value.trim()});await call("save_secret",{reference:keyRef,value:credentials.key.value.trim()})}finally{credentials.id.value="";credentials.key.value=""}
@@ -221,7 +227,7 @@ async function setupTunnel(manage,credentials){
 function welcomePage(){
  const titles=["setup_step_welcome","setup_step_mcp","setup_step_test","setup_step_tunnel","setup_step_web","setup_step_finish"];
  const progress=append(el("div","wizard-progress"),...titles.map((key,i)=>{const n=append(el("div","wizard-progress-item"),el("span","step-number",i<wizardStep?"✓":String(i+1)),el("span","step-label",t(key)));if(i===wizardStep)n.classList.add("current");if(i<wizardStep)n.classList.add("done");return n}));
- const card=el("section","panel wizard-card");const head=append(el("div","wizard-head"),append(el("div","wizard-symbol"),icon(["welcome","profiles","diagnostics","discovery","shield","check"][wizardStep])),append(el("div"),el("h2","",t(titles[wizardStep])),text(t("setup_step_count")+" "+(wizardStep+1)+" / 6")));card.append(head);
+ const card=el("section","panel wizard-card");const head=append(el("div","wizard-head"),append(el("div","wizard-symbol"),icon(["welcome","profiles","diagnostics","discovery","shield","check"][wizardStep])),append(el("div"),el("h2","",t(titles[wizardStep])),text(t("setup_step_count")+" "+(wizardStep+1)+" / 6")));card.append(head);if(dirty)card.append(panel(null,text(t("setup_save_first")),row(btn(t("profiles"),()=>navigate("profiles"),{icon:"profiles"}),btn(t("settings"),()=>navigate("settings"),{icon:"settings"}))));
  const next=()=>wizardGo(Math.min(5,wizardStep+1)),back=()=>wizardGo(Math.max(0,wizardStep-1));
  const footer=(...actions)=>append(el("div","wizard-footer"),row(wizardStep>0?btn(t("setup_back"),back,{subtle:true}):null,btn(t("setup_skip"),finishSetup,{subtle:true,id:"welcome-skip"})),row(...actions));
  if(wizardStep===0){
@@ -265,7 +271,7 @@ function draw(){
  else if(view==="tray-panel"){root.append(append(el("div","tray"),spread(el("b","","TunnelDeck"),btn(t("close_ui"),()=>call("window",{action:"close_panel"}),{icon:"close",iconOnly:true})),live("metrics"),live("gate"),Object.assign(el("div","rows"),{id:"entries"}),row(win("main","tray-main"),win("mini","tray-mini")),row(act("start_all","start_all"),act("stop_all","stop_all")),row(win("hide","tray-hide"),win("quit","tray-quit"))))}
  else{
   const navItems=el("div","nav-items");for(const k of Object.keys(pages)){const b=btn(t(k),()=>navigate(k),{icon:k,id:"nav-"+k});if(k===page){b.classList.add("active");b.setAttribute("aria-current","page")}navItems.append(b)}
-  const footer=append(el("div","nav-footer"),win("mini","main-mini"),win("hide","main-hide"),btn(t("exit"),async()=>{if((dirty||sessionDirty)&&!confirm(t("discard_draft")+"?"))return;await call("window",{action:"quit",discard:true})},{id:"main-quit",icon:"exit"}),append(el("div","bottom"),el("span","version","v"+S.version),el("span","platform-label"," · Windows Portable")));
+  const footer=append(el("div","nav-footer"),win("mini","main-mini"),win("hide","main-hide"),btn(t("exit"),async()=>{if((dirty||sessionDirty)&&!confirm(t("discard_draft")+"?"))return;await call("window",{action:"quit",discard:true})},{id:"main-quit",icon:"exit"}),append(el("div","bottom"),el("span","version","v"+S.version),el("span","platform-label"," · Windows Portable")));footer.querySelector(".bottom").title="v"+S.version+" · Windows Portable";
   const nav=append(el("nav","sidebar"),append(el("div","brand"),el("span","logo","↔"),el("span","brand-text","TunnelDeck")),navItems,footer);
   const head=append(el("header","top"),el("h1","",t(page)),el("span","head-context",S.startupPending?t("runtime_starting"):""));
   const content=append(el("div","content"),append(el("div","page-wrap"),pages[page]()));root.append(append(el("div","shell"),nav,append(el("div","workspace"),head,content)));content.scrollTop=previousScroll;
@@ -275,5 +281,46 @@ function draw(){
 async function poll(force=false){if(busy)return;busy=true;try{const oldLocale=S?.locale;const next=await invoke("snapshot");S=next;if(isMain){if(!C){C=clone(S.config);base=clone(C);revision=S.revision;draw()}else if(S.revision!==revision){if(!dirty||saveWait&&equal(S.config,saveWait.expected)){const preserve=dirty&&saveWait&&!equal(C,saveWait.submitted);base=clone(S.config);revision=S.revision;saveWait=null;if(!preserve){C=clone(base);dirty=false;clearInvalid("config");draw()}else{dirty=true}}else{saveWait=null;toast(t("configuration_changed","Saved configuration changed; discard/reload before saving."),true)}}else if(saveWait&&Date.now()-saveWait.at>8000){saveWait=null;toast(S.message||"Save did not complete",true)}}if(oldLocale!==undefined&&oldLocale!==S.locale){const cat=await invoke("catalog");dict=cat.strings;locales=Array.from(new Set(["system",...cat.locales]));document.documentElement.lang=S.locale==="system"?cat.system:S.locale;draw()}updateLive()}catch(e){if(force)toast(e,true)}finally{busy=false}}
 async function boot(){try{let cat;for(let i=0;i<20;i++){try{cat=await invoke("catalog");S=await invoke("snapshot");break}catch(e){if(i===19)throw e;await new Promise(r=>setTimeout(r,150))}}dict=cat.strings;locales=Array.from(new Set(["system","en","ru",...cat.locales]));document.documentElement.lang=S.locale==="system"?cat.system:S.locale;if(isMain){C=clone(S.config);base=clone(C);revision=S.revision;if(S.setupSuggested)page="welcome"}draw();await invoke("ready");if(isMain)queueKeys();clearInterval(pollTimer);pollTimer=setInterval(()=>{if(!document.hidden||isMain&&saveWait)poll()},isMain?1000:1500);document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll(true)},{once:false})}catch(e){root.replaceChildren(append(el("div","boot"),el("b","","TunnelDeck"),text(String(e)),btn("Retry",boot)));toast(e,true)}}
 window.addEventListener("keydown",ev=>{if(ev.key==="F5"||((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==="r")){ev.preventDefault();return}if(ev.key==="Escape"&&view==="tray-panel"){call("window",{action:"close_panel"}).catch(()=>{})}if(isMain&&(ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==="s"&&(page==="profiles"||page==="settings"||page==="relay")){ev.preventDefault();document.getElementById("save-config")?.click()}});
+// Only the packaged test executable enables this read-only rendering harness.
+// It uses a transient draft fixture; never saves it or launches a managed workload.
+async function runLayoutSmoke(pass,locale,dark){
+ if(!isMain||!S?.smoke)return;
+ const saved={C,base,page,dict,locale:document.documentElement.lang,tabs:{...tabs},wizardStep,wizardId,wizardTarget,wizardNew,session,sessionBase,selectedSession,sessionList,sessionMeta,runnerReport,summary};
+ let count=0,error="";
+ const check=label=>{
+  const content=document.querySelector(".content"),sidebar=document.querySelector(".sidebar"),shell=document.querySelector(".shell");
+  if(!content||!sidebar||!shell||!document.querySelector(".page-wrap")?.firstElementChild)throw Error(label+": missing desktop view");
+  for(const node of [content,sidebar,shell])if(node.scrollWidth>node.clientWidth+3)throw Error(label+": horizontal overflow "+node.className+" "+node.scrollWidth+"/"+node.clientWidth);
+  const bounds=content.getBoundingClientRect();
+  for(const node of content.querySelectorAll("button,input:not([type=checkbox]),textarea,select,.panel,.tabs,.metric")){
+   if(!node.getClientRects().length)continue;const r=node.getBoundingClientRect();if(r.left<bounds.left-3||r.right>bounds.right+3)throw Error(label+": clipped "+node.tagName+" "+(node.id||node.className));
+  }
+  if(document.querySelector("#runtime-message"))throw Error(label+": obsolete global status banner");
+  count++;
+ };
+ const nextFrame=()=>new Promise(resolve=>requestAnimationFrame(()=>resolve()));
+ try{
+  dict=await invoke("smoke_catalog",{locale});document.documentElement.lang=locale;
+  C=clone(C);C.dark=dark;
+  let local=C.profiles.find(p=>!p.tunnel&&p.endpoint);
+  if(!local){local=await invoke("default_profile");local.name="BrowserOS Neo — local MCP";local.endpoint="http://127.0.0.1:39101/mcp";C.profiles.push(local)}
+  let tunnel=C.profiles.find(p=>p.tunnel&&p.depends_on?.includes(local.id));
+  if(!tunnel){tunnel=await invoke("new_tunnel",{config:C,local:local.id});C.profiles.push(tunnel)}
+  openProfiles.add(local.id);openProfiles.add(tunnel.id);wizardId=local.id;wizardTarget=tunnel.id;
+  for(const step of [0,1,2,3,4,5]){page="welcome";wizardStep=step;draw();await nextFrame();check("welcome "+step)}
+  for(const key of ["overview","profiles","discovery","recommended","sessions","settings","relay","diagnostics","updates"]){
+   await navigate(key);await nextFrame();check(key);
+   const sets={settings:["general","windows","network","checks","client","secrets","storage"],sessions:["checkpoint","runner","handoff"],relay:["queue","settings","targets"],diagnostics:["health","events","storage"]};
+   for(const tab of sets[key]||[]){const node=document.getElementById("tab-"+key+"-"+tab);if(!node)throw Error("Missing "+key+"/"+tab);node.click();await nextFrame();if(tabs[key]!==tab)throw Error("Tab did not activate "+key+"/"+tab);check(key+"/"+tab)}
+  }
+  if(count!==31)throw Error("Unexpected view count "+count);
+  // Persist only the actual explicit onboarding completion marker, not the transient test profiles.
+  await invoke("onboarding_finish");
+ }catch(e){error=String(e)}finally{
+  C=saved.C;base=saved.base;page="overview";dict=saved.dict;document.documentElement.lang=saved.locale;tabs=saved.tabs;wizardStep=saved.wizardStep;wizardId=saved.wizardId;wizardTarget=saved.wizardTarget;wizardNew=saved.wizardNew;session=saved.session;sessionBase=saved.sessionBase;selectedSession=saved.selectedSession;sessionList=saved.sessionList;sessionMeta=saved.sessionMeta;runnerReport=saved.runnerReport;summary=saved.summary;draw();
+  try{await invoke("smoke_layout_report",{pass,error,width:document.documentElement.clientWidth,count})}catch(e){toast(e,true)}
+ }
+}
+
 // Native exit and update actions guard unsaved drafts; do not install a blocking browser unload dialog.
 boot();
