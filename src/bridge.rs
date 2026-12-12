@@ -15,6 +15,7 @@ pub struct Settings{
  pub allowed_tools:BTreeSet<String>,#[serde(default)]pub token_secret_ref:String,
  #[serde(default)]pub allow_unauthenticated_local:bool,
  #[serde(default)]pub ip:IpPolicy,
+ #[serde(default)]pub managed_config:bool,
 }
 impl Settings{
  pub fn validate(&self)->Result<()>{
@@ -28,7 +29,7 @@ impl Settings{
  pub fn load(path:&Path)->Result<Self>{if std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
 }
 #[derive(Clone)]
-struct Bridge{peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,marker:PathBuf,ip:IpPolicy}
+struct Bridge{config_path:Option<PathBuf>,peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,marker:PathBuf,ip:IpPolicy}
 impl ServerHandler for Bridge{
  fn get_info(&self)->ServerInfo{ServerInfo{capabilities:ServerCapabilities::builder().enable_tools().build(),..Default::default()}}
  async fn list_tools(&self,_request:Option<PaginatedRequestParam>,_ctx:RequestContext<RoleServer>)->std::result::Result<ListToolsResult,McpError>{
@@ -38,6 +39,7 @@ impl ServerHandler for Bridge{
   if !self.allowed.contains(request.name.as_ref()){return Err(McpError::invalid_params("Tool not explicitly allowed",None));}
   if serde_json::to_vec(&request).map(|v|v.len()>256*1024).unwrap_or(true){return Err(McpError::invalid_params("Tool request too large",None));}
   let _serial=self.serial.try_lock().map_err(|_|McpError::internal_error("Bridge busy; inspect prior result before retry",None))?;
+  if let Some(path)=&self.config_path{let config=crate::config::Config::load(path).map_err(|_|McpError::internal_error("Managed bridge configuration unavailable",None))?;if !config.ip.check(&HttpsIpProvider::new(config.ip.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("Current IP guard blocked tool forwarding",None));}}
   if !self.ip.check(&HttpsIpProvider::new(self.ip.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("IP guard blocked tool forwarding",None));}
   if self.uncertain.load(Ordering::Acquire){return Err(McpError::internal_error("Previous upstream result uncertain; inspect and explicitly restart bridge",None));}
   // Set before dispatch. Dropping this future on cancellation must not permit replay.
@@ -86,7 +88,7 @@ pub async fn preview(settings:&Settings)->Result<Vec<String>>{
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
  let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Bridge child launch failed")?;
- let client=tokio::time::timeout(Duration::from_secs(20),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
+ let client=tokio::time::timeout(Duration::from_secs(150),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
  let tools=tokio::time::timeout(Duration::from_secs(15),async{
   let mut tools=Vec::new();let mut cursor=None;let mut seen=BTreeSet::new();
   for _ in 0..10{
@@ -95,7 +97,7 @@ pub async fn preview(settings:&Settings)->Result<Vec<String>>{
    match page.next_cursor{None=>return Ok(tools),Some(next) if seen.insert(next.clone())=>cursor=Some(next),_=>bail!("Repeated upstream page cursor")}
   }bail!("Upstream tool list exceeds page limit")
  }).await??;
- let names=tools.iter().map(|t|t.name.to_string()).collect::<Vec<_>>();client.cancel().await.map_err(|_|anyhow::anyhow!("Bridge preview cleanup failed"))?;Ok(names)
+ let names=tools.iter().map(|t|t.name.to_string()).collect::<Vec<_>>();tokio::time::timeout(Duration::from_secs(5),client.cancel()).await?.map_err(|_|anyhow::anyhow!("Bridge preview cleanup failed"))?;Ok(names)
 }
 pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
  #[cfg(windows)]{crate::platform::secure_private_directory(vault_root.parent().context("Missing portable data directory")?)?;if vault_root.exists(){crate::platform::secure_private_tree(vault_root)?;}}
@@ -122,7 +124,7 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
  let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Bridge child launch failed")?;
- let client=tokio::time::timeout(Duration::from_secs(20),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
+ let client=tokio::time::timeout(Duration::from_secs(150),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
  let tools=tokio::time::timeout(Duration::from_secs(15),async{
   let mut tools=Vec::new();let mut cursor=None;let mut seen=BTreeSet::new();
   for _ in 0..10{
@@ -132,7 +134,7 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   }bail!("Upstream tool list exceeds page limit")
  }).await??;
  let tools=tool_subset(tools,&settings.allowed_tools)?;
- let bridge=Bridge{peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),uncertain:Arc::new(AtomicBool::new(false)),marker,ip:settings.ip};
+ let bridge=Bridge{config_path:settings.managed_config.then(||vault_root.parent().expect("checked data directory").join("config.json")),peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),uncertain:Arc::new(AtomicBool::new(false)),marker,ip:settings.ip};
  let service=StreamableHttpService::new(move||Ok(bridge.clone()),LocalSessionManager::default().into(),Default::default());
  let router=Router::new().nest_service("/mcp",service).layer(middleware::from_fn_with_state(Auth{port:settings.port,token_hash},local_request));
  tokio::select!{

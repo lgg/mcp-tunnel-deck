@@ -63,7 +63,7 @@ impl Supervisor{
                     if stop_on_mismatch&&!gate.permits_start(){self.kill_owned().await;self.state=State::WaitingForIp;return;}
                     if !dependency_ready{self.kill_owned().await;self.state=State::WaitingForDependency;return;}
                     // Give a fresh process time to initialize before restarting an unhealthy endpoint.
-                    if reachable==Some(false)&&self.started.map(|s|s.elapsed()>=Duration::from_secs(45)).unwrap_or(false){
+                    if reachable==Some(false)&&self.started.map(|s|s.elapsed()>=Duration::from_secs(if self.profile.startup_grace_seconds==0{45}else{self.profile.startup_grace_seconds})).unwrap_or(false){
                         let since=*self.unhealthy_since.get_or_insert_with(Instant::now);
                         if since.elapsed()>=Duration::from_secs(30)&&self.profile.restart{
                             self.kill_owned().await;self.detail="MCP endpoint remained unavailable; restarting owned process".into();self.schedule_retry();return;

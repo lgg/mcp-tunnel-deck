@@ -97,7 +97,7 @@ fn candidate(path:&Path)->Option<std::path::PathBuf>{
 fn find_in_dirs(dirs:&[std::path::PathBuf],names:&[&str])->Option<std::path::PathBuf>{
  dirs.iter().filter(|d|d.is_absolute()).flat_map(|d|names.iter().map(move|name|d.join(name))).find_map(|p|candidate(&p))
 }
-pub fn runtime_candidates()->RuntimeCandidates{
+fn runtime_dirs()->(Vec<std::path::PathBuf>,Vec<std::path::PathBuf>){
  use std::path::PathBuf;
  let mut dirs:Vec<PathBuf>=std::env::var_os("PATH").map(|v|std::env::split_paths(&v).take(256).collect()).unwrap_or_default();
  let mut browsers=Vec::new();
@@ -110,6 +110,10 @@ pub fn runtime_candidates()->RuntimeCandidates{
  }}
  for key in ["ANDROID_HOME","ANDROID_SDK_ROOT"]{if let Some(root)=std::env::var_os(key).map(PathBuf::from){dirs.push(root.join("platform-tools"));}}
  browsers.extend(dirs.iter().cloned());
+ (dirs,browsers)
+}
+pub fn runtime_candidates()->RuntimeCandidates{
+ let (dirs,browsers)=runtime_dirs();
  let node=find_in_dirs(&dirs,&["node.exe"]);let npx=node.as_ref().and_then(|p|p.parent()).and_then(|p|candidate(&p.join("node_modules/npm/bin/npx-cli.js")));
  RuntimeCandidates{browser:find_in_dirs(&browsers,&["browseros.exe","browseros-neo.exe","browseros_neo.exe","browserclaw.exe"]),node,npx,adb:find_in_dirs(&dirs,&["adb.exe"]),client:find_in_dirs(&dirs,&["tunnel-client.exe"]),uvx:find_in_dirs(&dirs,&["uvx.exe"])}
 }
@@ -131,8 +135,8 @@ pub async fn node_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_st
  p.endpoint=endpoint;p.mode=LaunchMode::Direct;p.browser_watch=false;p.executable=node.to_string_lossy().into_owned();
  p.args=if android{vec![npx.to_string_lossy().into_owned(),"-y".into(),"@us-all/android-mcp@1.14.4".into()]}else{vec![npx.to_string_lossy().into_owned(),"-y".into(),MOBILE_PACKAGE.into(),"--listen".into(),format!("127.0.0.1:{port}")]};
  if android{p.env.insert("MCP_TRANSPORT".into(),"http".into());p.env.insert("MCP_HTTP_PORT".into(),port.to_string());p.env.insert("MCP_HTTP_HOST".into(),"127.0.0.1".into());p.env.insert("ANDROID_MCP_ALLOW_WRITE".into(),"false".into());p.env.insert("ANDROID_MCP_ALLOW_SHELL".into(),"false".into());p.env.insert("MCP_HTTP_SKIP_AUTH".into(),"false".into());let secret=format!("{}-local-auth",p.id);p.probe_auth_secret=secret.clone();p.secret_env.insert("MCP_HTTP_TOKEN".into(),secret);}
- p.shell_command.clear();p.cwd=None;p.hide_console=true;p.restart=restart;p.auto_start=auto_start;
- if let Some(adb)=runtime_candidates().adb{if let Some(dir)=adb.parent(){let mut paths=vec![dir.to_path_buf()];if let Some(old)=p.env.iter().find(|(k,_)|k.eq_ignore_ascii_case("PATH")).map(|(_,v)|v.clone()).or_else(||std::env::var("PATH").ok()){paths.extend(std::env::split_paths(&old));}p.env.retain(|k,_|!k.eq_ignore_ascii_case("PATH"));p.env.insert("PATH".into(),std::env::join_paths(paths)?.to_string_lossy().into_owned());}}
+ p.shell_command.clear();p.cwd=None;p.hide_console=true;p.restart=restart;p.auto_start=auto_start;p.startup_grace_seconds=180;
+ let adb=runtime_candidates().adb;if android&&adb.is_none(){bail!("Install Android platform-tools first");}let mut preferred=vec![node.parent().context("Node.js directory missing")?.to_path_buf()];if let Some(adb)=adb{if let Some(dir)=adb.parent(){preferred.push(dir.to_path_buf());}if android{p.env.insert("ADB_PATH".into(),adb.to_string_lossy().into_owned());}}p.env.retain(|k,_|!k.eq_ignore_ascii_case("PATH"));p.env.insert("PATH".into(),fresh_child_path(preferred)?);
  p.validate()?;Ok(p)
 }
 pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Result<Profile>{
@@ -155,19 +159,20 @@ pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Re
 pub fn stdio_settings(kind:&str,runtime:&Path,root:&Path,port:u16,allowed:std::collections::BTreeSet<String>,ip:crate::gate::IpPolicy)->Result<crate::bridge::Settings>{
  if !matches!(kind,"android-minhalvp"|"desktop-commander"){bail!("Unsupported stdio adapter");}
  let runtime=candidate(runtime).context("Select an installed absolute executable")?;
- let mut env=BTreeMap::new();let args=if kind=="android-minhalvp"{
+ let mut env=BTreeMap::new();let mut preferred=vec![runtime.parent().context("Missing runtime directory")?.to_path_buf()];let args=if kind=="android-minhalvp"{
   if !runtime.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("uvx.exe")){bail!("Select uvx.exe");}
   let adb=runtime_candidates().adb.context("Install Android platform-tools first")?;
   env.insert("ANDROID_AUTO_START_EMULATOR".into(),"false".into());
-  let mut dirs=vec![adb.parent().context("Missing ADB directory")?.to_path_buf()];if let Some(path)=std::env::var_os("PATH"){dirs.extend(std::env::split_paths(&path));}env.insert("PATH".into(),std::env::join_paths(dirs)?.to_string_lossy().into_owned());
+  preferred.push(adb.parent().context("Missing ADB directory")?.to_path_buf());
   vec!["mcp-server-android==0.3.1".into()]
  }else{
   if !runtime.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("node.exe")){bail!("Select node.exe");}
   let npx=candidate(&runtime.parent().context("Missing Node.js directory")?.join("node_modules/npm/bin/npx-cli.js")).context("NPX is missing")?;
   vec![npx.to_string_lossy().into_owned(),"-y".into(),"@wonderwhy-er/desktop-commander@0.3.6".into(),"--no-onboarding".into()]
  };
+ env.insert("PATH".into(),fresh_child_path(preferred)?);
  let cwd=root.join("adapter-runtime").join(kind);crate::platform::secure_private_directory(&cwd)?;
- let settings=crate::bridge::Settings{executable:runtime,args,cwd,port,env,allowed_tools:allowed,token_secret_ref:"preview-token".into(),allow_unauthenticated_local:false,ip};
+ let settings=crate::bridge::Settings{executable:runtime,args,cwd,port,env,allowed_tools:allowed,token_secret_ref:"preview-token".into(),allow_unauthenticated_local:false,ip,managed_config:true};
  settings.validate()?;Ok(settings)
 }
 pub async fn validate_stdio_runtime(kind:&str,runtime:&Path)->Result<()>{
@@ -175,4 +180,41 @@ pub async fn validate_stdio_runtime(kind:&str,runtime:&Path)->Result<()>{
  let output=crate::tunnel::bounded_output(cmd,2048,std::time::Duration::from_secs(8)).await?;if !output.status.success(){bail!("Runtime version check failed");}
  if kind=="desktop-commander"{let version=semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v'))?;if version<semver::Version::new(22,12,0){bail!("Desktop Commander requires Node.js 22.12 or newer");}}
  Ok(())
+}
+
+fn fresh_child_path(mut preferred:Vec<std::path::PathBuf>)->Result<String>{
+ let (dirs,_)=runtime_dirs();preferred.extend(dirs);
+ let mut seen=std::collections::BTreeSet::new();preferred.retain(|p|p.is_absolute()&&seen.insert(p.to_string_lossy().to_lowercase()));
+ Ok(std::env::join_paths(preferred)?.to_string_lossy().into_owned())
+}
+#[derive(serde::Serialize)]
+pub struct AdbStatus{pub ready:u32,pub unauthorized:u32,pub offline:u32}
+pub async fn adb_check()->Result<AdbStatus>{
+ let path=runtime_candidates().adb.context("ADB is not installed or detected")?;
+ let mut cmd=tokio::process::Command::new(path);cmd.arg("devices");
+ let out=crate::tunnel::bounded_output(cmd,8192,std::time::Duration::from_secs(12)).await?;
+ if !out.status.success(){bail!("ADB devices check failed");}
+ let mut status=AdbStatus{ready:0,unauthorized:0,offline:0};
+ for line in String::from_utf8_lossy(&out.stdout).lines(){let mut fields=line.split_whitespace();if fields.next().is_none(){continue;}match fields.next(){Some("device")=>status.ready+=1,Some("unauthorized")=>status.unauthorized+=1,Some("offline")=>status.offline+=1,_=>{}}}Ok(status)
+}
+#[derive(serde::Serialize)]
+pub struct PrerequisiteVersions{pub node:Option<String>,pub npx:Option<String>,pub uvx:Option<String>}
+async fn checked_version(path:&Path,args:&[&str])->Result<String>{
+ let mut cmd=tokio::process::Command::new(path);cmd.args(args);
+ let out=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(8)).await?;if !out.status.success(){bail!("Version check failed");}
+ let value=String::from_utf8_lossy(&out.stdout);let text=value.lines().next().unwrap_or("").trim();if text.len()>100||text.is_empty()||text.chars().any(char::is_control){bail!("Unrecognized version output");}Ok(text.to_string())
+}
+pub async fn prerequisite_versions(kind:&str,path:&Path)->Result<PrerequisiteVersions>{
+ let path=candidate(path).context("Selected runtime is not installed")?;let mut result=PrerequisiteVersions{node:None,npx:None,uvx:None};
+ if kind=="android-minhalvp"{
+  if !path.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("uvx.exe")){bail!("Select uvx.exe");}
+  result.uvx=Some(checked_version(&path,&["--version"]).await?);
+ }else{
+  if !path.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("node.exe")){bail!("Select node.exe");}
+  let npx=candidate(&path.parent().context("Node.js directory missing")?.join("node_modules/npm/bin/npx-cli.js")).context("NPX is missing")?;
+  let version=checked_version(&path,&["--version"]).await?;
+  let parsed=semver::Version::parse(version.trim_start_matches('v'))?;let minimum=if kind=="desktop-commander"{semver::Version::new(22,12,0)}else if kind=="android-us-all"{semver::Version::new(22,0,0)}else{semver::Version::new(20,0,0)};
+  if parsed<minimum{bail!("Node.js version does not meet the adapter requirement");}
+  let npx=checked_version(&path,&[npx.to_str().context("NPX path is not Unicode")?,"--version"]).await?;semver::Version::parse(&npx)?;result.node=Some(version);result.npx=Some(npx);
+ }Ok(result)
 }
