@@ -1,8 +1,10 @@
-# Первый запуск / clean-install acceptance — v0.6.3
+# Первый запуск / clean-install acceptance — v0.6.4+
+
+The filename is retained for existing documentation links.
 
 1. Download the Windows x64 Portable ZIP from Releases, extract and run TunnelDeck.exe. The first launch starts with no configured profiles. Existing configuration and DPAPI vault are preserved.
 2. Open Welcome. Configure or skip each MCP. Links open official installers/download pages, with no silent installation or elevation. Install prerequisites, then use Refresh detection and Check installed versions. Detection reads updated Windows PATH, including registry values; the wizard stores its non-secret step and selected IDs. Closing and reopening resumes the saved step.
-3. BrowserOS Neo: use the [Windows installer](https://cdn.browseros.com/download/BrowserOS_neo_installer.exe) or [official releases](https://github.com/browseros-ai/BrowserOS/releases). Select the installed executable and paste the actual MCP URL shown in BrowserOS. Monitor an existing instance or start it. Restart is explicit; automatic restart when the monitored process disappears is configurable. Default stop/exit does not kill BrowserOS. The selected path and current Windows session are checked.
+3. BrowserOS Neo: use the Windows installer action (selects the newest matching stable installer), or [official releases](https://github.com/browseros-ai/BrowserOS/releases). Select the installed executable and paste the actual MCP URL shown in BrowserOS. Monitor an existing instance or start it. Restart is explicit; automatic restart when the monitored process disappears is configurable. Default stop/exit does not kill BrowserOS. The selected path and current Windows session are checked.
 4. Mobile MCP: install [Node.js](https://nodejs.org/en/download) (20+) with npm/NPX, and [ADB platform-tools](https://developer.android.com/tools/releases/platform-tools) for Android. Check devices, confirm package launch. The pinned command is Node + npx-cli.js -y @mobilenext/mobile-mcp@1.0.21 --listen 127.0.0.1:9020 (port editable).
 5. Android MCP us-all: Node.js 22+, NPX and ADB. Pinned @us-all/android-mcp@1.14.4 with MCP_TRANSPORT=http, loopback bind and token stored in DPAPI. Write/shell disabled by default.
 6. Android MCP minhalvp: [uv/uvx](https://docs.astral.sh/uv/getting-started/installation/) and ADB. Pinned uvx mcp-server-android==0.3.1 via an authenticated loopback STDIO bridge. Preview tool metadata, then explicitly select allowed tools.
@@ -19,6 +21,8 @@ CI fixtures cannot prove successful installation on every clean Windows PC, an a
 
 ## Follow-up hardening
 
-The BrowserOS download action resolves an unambiguous architecture-specific GitHub installer or opens the official latest release for manual selection. Rechecking Node/NPX refreshes runtime discovery first, including newly installed Windows PATH entries; Node LTS includes npm and NPX. A built-in BrowserOS setup requires explicit process monitoring before completion. A different profile at the same endpoint is not silently repurposed. The final STDIO profile save independently validates the selected runtime, including NPX for Desktop Commander.
+The BrowserOS download action resolves the newest unambiguous architecture-specific GitHub installer within the stable release (including four-part versions), or opens the official latest release for manual selection. Rechecking Node/NPX refreshes runtime discovery first, including newly installed Windows PATH entries; Node LTS includes npm and NPX. A built-in BrowserOS setup requires explicit process monitoring before completion. A different profile at the same endpoint is not silently repurposed. The final STDIO profile save independently validates the selected runtime, including NPX for Desktop Commander.
 
 Android users may paste the absolute path to an extracted `adb.exe` directly in Welcome, without changing system PATH. The same validated path is used by device checks and managed launches. Overview additionally distinguishes running tracked processes from verified local/tunnel readiness.
+
+After reopening the wizard at tunnel setup, use the local process start/restart controls to bring the selected MCP online again. If tunnel-client was already installed, Welcome offers direct verification and reuse. Overview shows process counts separately from successful protocol/provider checks; an external observed service has no owned PID claim.
