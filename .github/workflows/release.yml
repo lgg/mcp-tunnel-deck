@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# v0.4.1: verify mini-window fixes and public portable release on GitHub-hosted Windows.
+# Verify the exact portable Windows release on GitHub-hosted runners.
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ on:
 
 concurrency:
   group: tunneldeck-portable-release
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[supersede]') }}
 
 permissions:
   contents: read
