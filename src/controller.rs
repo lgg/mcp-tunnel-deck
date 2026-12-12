@@ -644,7 +644,9 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
   let name=exe.file_name().unwrap().to_str().unwrap();assert!(name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.')),"unexpected Cargo test executable name");
   let command=format!(r".\{name} --exact {WORKER_TEST} --nocapture");
   let ready_probe=temp.path().join("probe.ready");
-  let mut probe=std::process::Command::new(std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"));
+  let cmd=crate::supervisor::cmd_executable().unwrap();
+  assert!(cmd.is_absolute()&&!cmd.to_string_lossy().contains('/'),"CMD executable must use native Windows separators: {cmd:?}");
+  let mut probe=std::process::Command::new(cmd);
   let output=probe.args(["/d","/s","/c"]).raw_arg(format!("\"{command}\"")).current_dir(&cwd).env(WORKER_READY,&ready_probe).env(WORKER_ONESHOT,"1").output().unwrap();
   assert!(output.status.success()&&ready_probe.is_file(),"CMD fixture preflight failed: status={}, stdout={}, stderr={}",output.status,String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
   let ready_one=temp.path().join("one.ready");let ready_two=temp.path().join("two.ready");let ready_restart=temp.path().join("one-restarted.ready");

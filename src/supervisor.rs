@@ -100,6 +100,15 @@ impl Supervisor{
     fn schedule_retry(&mut self){self.failures=self.failures.saturating_add(1);if !self.profile.restart||self.failures>=8{self.desired=false;self.state=State::Failed;}else{self.retry_at=Instant::now()+retry_delay(self.failures);self.state=State::Backoff;}}
 }
 pub fn retry_delay(failures:u32)->Duration{Duration::from_secs((1u64<<failures.saturating_sub(1).min(5)).min(30))}
+#[cfg(windows)]
+pub(crate) fn cmd_executable()->Result<std::path::PathBuf>{
+    let root=std::env::var_os("SystemRoot").context("SystemRoot is missing")?;
+    // CMD parses its own command line for /C; a forward slash in /cmd.exe
+    // can be mistaken for that switch before the real arguments are reached.
+    use std::os::windows::ffi::{OsStrExt,OsStringExt};
+    let native=std::ffi::OsString::from_wide(&root.encode_wide().map(|c|if c==b'/' as u16{b'\\' as u16}else{c}).collect::<Vec<_>>());
+    Ok(std::path::PathBuf::from(native).join("System32").join("cmd.exe"))
+}
 fn build_command(profile:&Profile,vault:&dyn SecretProvider)->Result<TokioCommandWrap>{
     profile.validate()?;
     let mut cmd=match profile.mode{
@@ -112,8 +121,7 @@ fn build_command(profile:&Profile,vault:&dyn SecretProvider)->Result<TokioComman
         LaunchMode::Cmd=>{
             #[cfg(not(windows))] {bail!("CMD is only available on Windows");}
             #[cfg(windows)] {
-                let root=std::env::var_os("SystemRoot").context("SystemRoot is missing")?;
-                let mut c=Command::new(std::path::PathBuf::from(root).join("System32/cmd.exe"));
+                let mut c=Command::new(cmd_executable()?);
                 c.args(["/d","/s","/c"]).raw_arg(format!("\"{}\"",profile.shell_command));c
             }
         }
