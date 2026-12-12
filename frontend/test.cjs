@@ -41,3 +41,12 @@ assert.equal(vm.runInContext('JSON.stringify(setupProgress()).includes("credenti
 assert.equal(vm.runInContext('(()=>{resetRuntime({id:"mobile-mcp",endpoint:"http://127.0.0.1:9020/mcp",mode:"direct",executable:"D:/node/node.exe",env:{ADB_PATH:"D:/platform-tools/adb.exe"}},"mobile-mcp");return setupAdbPath})()',env),"D:/platform-tools/adb.exe");
 for(const k of [...new Set(src.match(/["'][a-z][a-z0-9_]*_ui["']/g)||[])].map(k=>k.slice(1,-1)))assert.ok(en[k]&&ru[k],k);
 console.log("Frontend helpers, five adapters, locale parity and setup state assertions passed");
+
+assert.equal(vm.runInContext('miniGestureTarget({target:{closest:()=>null}})',env),true);
+assert.equal(vm.runInContext('miniGestureTarget({target:{closest:()=>({})}})',env),false);
+assert.equal(vm.runInContext('miniDragDistance({pointerId:1,clientX:0,clientY:0},{pointerId:1,buttons:1,clientX:3,clientY:0})',env),false);
+assert.equal(vm.runInContext('miniDragDistance({pointerId:1,clientX:0,clientY:0},{pointerId:1,buttons:1,clientX:4,clientY:0})',env),true);
+assert.equal(vm.runInContext('miniDragDistance({pointerId:1,clientX:0,clientY:0},{pointerId:2,buttons:1,clientX:10,clientY:0})',env),false);
+assert.equal(vm.runInContext('miniDragDistance({pointerId:1,clientX:0,clientY:0},{pointerId:1,buttons:0,clientX:10,clientY:0})',env),false);
+assert.equal(vm.runInContext('(()=>{wizardId="one";wizardTarget="";const a=credentialScope();wizardId="two";return a!==credentialScope()})()',env),true);
+assert.equal(vm.runInContext('(()=>{resetRuntime({id:"desktop-commander",endpoint:"http://127.0.0.1:9043/mcp",mode:"direct",executable:"D:/TunnelDeck.exe",env:{TUNNELDECK_ADAPTER_RUNTIME:"D:/node/node.exe"}},"desktop-commander");return setupPath})()',env),"D:/node/node.exe");

@@ -10,7 +10,7 @@ use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
- ready:AtomicU8,tray:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
+ ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,handoff_backend::Settings,String)>>,
  save_inflight:Mutex<Option<(u64,Instant)>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
@@ -107,7 +107,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "stdio_profile"=>{d.editable(&s)?;if !field::<bool>(&p,"confirmed")?{bail!("Confirm bridge tool access");}let mut profile:Profile=field(&p,"profile")?;profile.validate()?;anyhow::ensure!(profile.origin==discovery::Origin::Local&&profile.tunnel.is_none(),"Choose a local MCP profile");let kind:String=field(&p,"kind")?;let path:PathBuf=field(&p,"path")?;let port:u16=field(&p,"port")?;let tools:std::collections::BTreeSet<String>=field(&p,"tools")?;let adb_path:Option<PathBuf>=p.get("adbPath").and_then(Value::as_str).filter(|v|!v.is_empty()).map(PathBuf::from);let mut settings=mcp_tunnel_deck::adapter::stdio_settings_with_adb(&kind,&path,&d.root,port,tools,c.ip.clone(),adb_path.as_deref())?;
  let reference=format!("{}-local-auth",profile.id);let vault=DpapiVault::new(d.root.join("secrets"));if vault.get(&reference).is_err(){vault.put(&reference,format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple()).as_bytes())?;}settings.token_secret_ref=reference.clone();settings.validate()?;
  let directory=d.root.join("bridge-config");mcp_tunnel_deck::platform::secure_private_directory(&directory)?;let file=directory.join(format!("{}-{}.json",kind,uuid::Uuid::new_v4().simple()));mcp_tunnel_deck::config::atomic_write(&file,&serde_json::to_vec_pretty(&settings)?)?;
- profile.mode=mcp_tunnel_deck::config::LaunchMode::Direct;profile.browser_watch=false;profile.executable=std::env::current_exe()?.to_string_lossy().into_owned();profile.args=vec!["--bridge".into(),file.to_string_lossy().into_owned()];profile.endpoint=format!("http://127.0.0.1:{port}/mcp");profile.probe_auth_secret=reference;profile.shell_command.clear();profile.cwd=None;profile.env.clear();if let Some(adb)=settings.env.get("ADB_PATH"){profile.env.insert("ADB_PATH".into(),adb.clone());}profile.secret_env.clear();profile.restart=field(&p,"restart")?;profile.auto_start=field(&p,"autoStart")?;profile.hide_console=true;profile.startup_grace_seconds=180;profile.validate()?;val(profile)},
+ profile.mode=mcp_tunnel_deck::config::LaunchMode::Direct;profile.browser_watch=false;profile.executable=std::env::current_exe()?.to_string_lossy().into_owned();profile.args=vec!["--bridge".into(),file.to_string_lossy().into_owned()];profile.endpoint=format!("http://127.0.0.1:{port}/mcp");profile.probe_auth_secret=reference;profile.shell_command.clear();profile.cwd=None;profile.env.clear();profile.env.insert("TUNNELDECK_ADAPTER_RUNTIME".into(),settings.executable.to_string_lossy().into_owned());if let Some(adb)=settings.env.get("ADB_PATH"){profile.env.insert("ADB_PATH".into(),adb.clone());}profile.secret_env.clear();profile.restart=field(&p,"restart")?;profile.auto_start=field(&p,"autoStart")?;profile.hide_console=true;profile.startup_grace_seconds=180;profile.validate()?;val(profile)},
 
  "import_candidates"=>val(tunnel::default_inventory()?.iter().filter_map(|v|v.observed().ok()).map(|p|json!({"name":p.name,"endpoint":p.endpoint,"path":p.tunnel.as_ref().and_then(|b|b.profile_file.as_ref())})).collect::<Vec<_>>()),
  "adapter_catalog"=>val(mcp_tunnel_deck::adapter::portable_adapters(&d.portable,&d.root)?.iter().map(|a|json!({"id":a.id,"name":a.name,"endpoint":a.endpoint,"prerequisites":a.prerequisites,"hint":a.setup_hint})).collect::<Vec<_>>()),
@@ -174,22 +174,29 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
  if op=="window"{
   let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
-  if action=="drag"&&label==MINI{return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
+  if action=="drag"&&label==MINI{if d.mini_passthrough.load(Ordering::Acquire){return Err("Widget interaction is disabled".into());}return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
   let _serial=d.transition.lock().await;
   let app=window.app_handle();
   let result:Result<()>=match action.as_str(){
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
+    "mini_passthrough" if matches!(label.as_str(),MINI|PANEL)=>set_mini_passthrough(app,&d,!d.mini_passthrough.load(Ordering::Acquire)),
     "compact" if label==MAIN=>(||{window.unmaximize()?;window.set_size(tauri::LogicalSize::new(860.,600.))?;keep_on_screen(&window,None)})(),
     "quit"=>{if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){let _=show_main(app);Err(anyhow!("Save or discard the dashboard drafts first"))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
- tauri::async_runtime::spawn_blocking(move||data(&d,&label,&op,payload).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?
+ let mini_visible=op=="snapshot"&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
+ tauri::async_runtime::spawn_blocking(move||{let mut result=data(&d,&label,&op,payload).map_err(|e|e.to_string())?;if op=="snapshot"{result["miniVisible"]=json!(mini_visible);result["miniPassthrough"]=json!(d.mini_passthrough.load(Ordering::Acquire));result["trayReady"]=json!(d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0);}Ok(result)}).await.map_err(|e|e.to_string())?
 }
 fn get(app:&AppHandle,label:&str)->Result<WebviewWindow>{app.get_webview_window(label).with_context(||format!("Window {label} unavailable"))}
+fn set_mini_passthrough(app:&AppHandle,d:&Desktop,enabled:bool)->Result<()>{
+ let mini=get(app,MINI)?;if enabled{anyhow::ensure!(mini.is_visible()?&&d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0,"Show the widget and wait for tray recovery before enabling click-through");}
+ mini.set_ignore_cursor_events(enabled)?;d.mini_passthrough.store(enabled,Ordering::Release);Ok(())
+}
+fn reset_mini_passthrough(app:&AppHandle,d:&Desktop)->Result<()>{if d.mini_passthrough.load(Ordering::Acquire){set_mini_passthrough(app,d,false)?;}Ok(())}
 fn show_main(app:&AppHandle)->Result<()>{
  let d=app.state::<Shared>();if d.ready.load(Ordering::Acquire)&1==0{bail!("Dashboard is still initializing");}
  let w=get(app,MAIN)?;w.show()?;w.unminimize()?;w.set_focus()?;
- if w.is_visible()?{if let Some(m)=app.get_webview_window(MINI){m.hide()?;}if let Some(p)=app.get_webview_window(PANEL){p.hide()?;}}
+ if w.is_visible()?{reset_mini_passthrough(app,&d)?;if let Some(m)=app.get_webview_window(MINI){m.hide()?;}if let Some(p)=app.get_webview_window(PANEL){p.hide()?;}}
  Ok(())
 }
 fn clamp_axis(pos:i32,size:u32,start:i32,extent:u32,margin:i32)->i32{
@@ -212,12 +219,12 @@ fn keep_on_screen(w:&WebviewWindow,preferred:Option<[i32;2]>)->Result<()>{
 fn toggle_mini(app:&AppHandle,d:&Desktop)->Result<()>{
  let m=get(app,MINI)?;if m.is_visible()?{let before=m.outer_position()?;keep_on_screen(&m,None)?;if m.outer_position()?!=before{return Ok(());}return show_main(app);}
  if d.ready.load(Ordering::Acquire)&2==0{bail!("Mini View is still initializing");}
- let c=d.config(&d.snapshot()?);m.set_always_on_top(c.widget_always_on_top)?;keep_on_screen(&m,None)?;m.show()?;m.unminimize()?;m.set_focus()?;
+ reset_mini_passthrough(app,d)?;let c=d.config(&d.snapshot()?);m.set_always_on_top(c.widget_always_on_top)?;keep_on_screen(&m,None)?;m.show()?;m.unminimize()?;m.set_focus()?;
  if m.is_visible()?{get(app,MAIN)?.hide()?;get(app,PANEL)?.hide()?;}Ok(())
 }
 fn hide_all(app:&AppHandle,d:&Desktop)->Result<()>{
  if !d.tray.load(Ordering::Acquire)||d.ready.load(Ordering::Acquire)&4==0{bail!("Tray controls are not ready; leave a window visible");}
- get(app,PANEL)?.hide()?;get(app,MINI)?.hide()?;get(app,MAIN)?.hide()?;Ok(())
+ reset_mini_passthrough(app,d)?;get(app,PANEL)?.hide()?;get(app,MINI)?.hide()?;get(app,MAIN)?.hide()?;Ok(())
 }
 fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{
  let p=get(app,PANEL)?;if p.is_visible()?{p.hide()?;return Ok(());}
@@ -305,6 +312,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
  for cycle in 0..3{
   click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
   if cycle==0{mini.eval("runAuxLayoutSmoke()")?;wait_for(||{if d.root.join("layout-smoke-error.txt").is_file(){bail!("Mini layout: {}",fs::read_to_string(d.root.join("layout-smoke-error.txt"))?);}Ok(d.root.join("layout-smoke-mini.txt").is_file())}).await?;}
+  if cycle==0{set_mini_passthrough(app,d,true)?;anyhow::ensure!(d.mini_passthrough.load(Ordering::Acquire),"Mini click-through not enabled");panel_near(app,500,500,520)?;wait_for(||Ok(panel.is_visible()?)).await?;panel.eval("poll(true).then(()=>document.getElementById('tray-passthrough')?.click())")?;wait_for(||Ok(!d.mini_passthrough.load(Ordering::Acquire))).await?;panel.hide()?;}
   let before=mini.outer_position()?;mini.set_position(PhysicalPosition::new(before.x-5,before.y+5))?;
   tokio::time::sleep(Duration::from_millis(180)).await;
   click(&mini,"mini-open")?;wait_for(||Ok(main.is_visible()?&&!mini.is_visible()?)).await?;
@@ -315,7 +323,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
   fs::write(d.root.join("native-shell-smoke-phase.txt"),format!("{}",cycle+1))?;
  }
  anyhow::ensure!(load_position(&d.root.join("widget-position.json")).is_some(),"Mini position not persisted");
- fs::write(d.root.join("gui-smoke-ok"),"compact RU/dark and standard EN/light layout passes; onboarding persisted; three Tauri frontend button cycles; moved mini; tray panel; restore")?;
+ fs::write(d.root.join("gui-smoke-ok"),"compact RU/dark and standard EN/light layout passes; onboarding persisted; three Tauri frontend button cycles; moved mini; native click-through and tray recovery; tray panel; restore")?;
  click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
  click(&mini,"mini-quit")?;Ok(())
 }
@@ -324,7 +332,7 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
  let onboarding_done=setup_completed(&root);
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1000.,680.)?;
