@@ -91,3 +91,7 @@ assert.ok(src.includes("dialog.showModal()"),"Styled application-owned confirmat
 
 assert.equal(vm.runInContext('(()=>{invalid.clear();invalid.set("session:1:x","bad");return !invalidFor("config")&&invalidFor("session")})()',env),true);
 assert.equal(vm.runInContext('(()=>{invalid.set("config:2:x","bad");return invalidFor("config")&&invalidFor("session")})()',env),true);
+
+assert.ok(src.includes("const previous=C,previousDirty=dirty"),"Cancelled reset must preserve validation owner identity");
+assert.ok(src.includes("else if(recovered){changed(scope)}"),"Correcting invalid input to original value resumes autosave");
+assert.ok(src.includes('live("adapter-state-"+id)'),"Adapter verification status updates independently of controls");

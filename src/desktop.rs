@@ -199,7 +199,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
     "mini_passthrough" if matches!(label.as_str(),MINI|PANEL)=>match field::<bool>(&payload,"enabled"){Ok(enabled)=>set_mini_passthrough(app,&d,enabled),Err(e)=>Err(e)},
     "compact" if label==MAIN=>(||{window.unmaximize()?;window.set_size(tauri::LogicalSize::new(860.,600.))?;keep_on_screen(&window,None)})(),
-    "quit"=>{if d.snapshot().map(|s|d.applying(&s)).unwrap_or(true){Err(anyhow!("Wait for configuration application to finish"))}else if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){show_main(app).and_then(|_|get(app,MAIN)?.eval("document.getElementById('main-quit')?.click()").map_err(anyhow::Error::from))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
+    "quit"=>{if d.snapshot().map(|s|d.applying(&s)).unwrap_or(true){Err(anyhow!("Wait for configuration application to finish"))}else if !(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){show_main(app).and_then(|_|get(app,MAIN)?.eval("document.getElementById('main-quit')?.click()").map_err(anyhow::Error::from))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
  let mini_visible=op=="snapshot"&&label!=MAIN&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
@@ -255,7 +255,7 @@ fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{
  }else{keep_on_screen(&p,None)?;}p.show()?;p.set_focus()?;Ok(())
 }
 fn begin_exit(app:&AppHandle,d:&Shared,for_update:bool){
- if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true)){return;}
+ if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update||d.applying(&s)).unwrap_or(true)){return;}
  if d.quitting.swap(true,Ordering::AcqRel){return;}
  let _=d.controller.tx.send(Action::Shutdown);
  let app=app.clone();let d=d.clone();
@@ -269,7 +269,7 @@ fn install_events(w:&WebviewWindow,d:&Shared){
   WindowEvent::CloseRequested{api,..}=>{
    if d.quitting.load(Ordering::Acquire){return;}api.prevent_close();
    let app=app.clone();let d=d.clone();let label=label.clone();
-   tauri::async_runtime::spawn(async move{let _serial=d.transition.lock().await;if label==MAIN{let close=d.snapshot().map(|s|d.config(&s).close_to_tray).unwrap_or(false);if close{let _=hide_all(&app,&d);}else if d.drafts.load(Ordering::Acquire){if let Ok(main)=get(&app,MAIN){let _=main.eval("document.getElementById('main-quit')?.click()");}}else{begin_exit(&app,&d,false);}}else if label==MINI{let _=show_main(&app);}else if let Ok(p)=get(&app,PANEL){let _=p.hide();}});
+   tauri::async_runtime::spawn(async move{let _serial=d.transition.lock().await;if label==MAIN{let close=d.snapshot().map(|s|d.config(&s).close_to_tray).unwrap_or(false);if close{let _=hide_all(&app,&d);}else if let Ok(main)=get(&app,MAIN){let _=main.eval("document.getElementById('main-quit')?.click()");}}else if label==MINI{let _=show_main(&app);}else if let Ok(p)=get(&app,PANEL){let _=p.hide();}});
   },
   WindowEvent::Focused(false) if label==PANEL=>{let _=win.hide();},
   WindowEvent::Moved(pos) if label==MINI=>{if let Some(w)=&writer{if let Ok(bytes)=serde_json::to_vec(&[pos.x,pos.y]){w.submit(bytes);}}},
@@ -381,7 +381,7 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
     match id.as_str(){
      "td-stop"=>{let _=d.send(Action::StopAll);},
      "td-start"|"td-restart"=>{if d.snapshot().is_ok_and(|s|!s.startup_pending&&!s.updates.busy){let _=d.send(if id=="td-start"{Action::StartAll}else{Action::RestartAll});}},
-     "td-exit"=>{if d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update||d.applying(&s)).unwrap_or(true){let _=show_main(&app);if let Ok(w)=get(&app,MAIN){let _=w.eval("document.getElementById('main-quit')?.click()");}}else{begin_exit(&app,&d,false);}},
+     "td-exit"=>{let _serial=d.transition.lock().await;if show_main(&app).is_ok(){if let Ok(w)=get(&app,MAIN){let _=w.eval("document.getElementById('main-quit')?.click()");}}},
      "td-open"|"td-widget"|"td-recover"=>{let _serial=d.transition.lock().await;let result=match id.as_str(){"td-open"=>show_main(&app),"td-widget"=>toggle_mini(&app,&d),_=>reset_mini_passthrough(&app,&d)};if let Err(e)=result{let _=fs::write(d.root.join("native-shell-error.txt"),format!("Tray command: {e:#}"));}},
      _=>{}
     }

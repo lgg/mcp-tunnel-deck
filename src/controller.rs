@@ -108,7 +108,7 @@ async fn occupied(endpoint:&str)->bool{
 async fn stop_relay(relay:&mut Option<RelayRuntime>){if let Some(runtime)=relay.take(){runtime.stop().await;}}
 /// Display and startup preferences do not change managed launch identity or IP policy.
 fn display_only(previous:&Config,next:&Config)->bool{
- let mut allowed=previous.clone();allowed.locale=next.locale.clone();allowed.dark=next.dark;allowed.widget_always_on_top=next.widget_always_on_top;allowed.widget_controls_on_hover=next.widget_controls_on_hover;allowed.widget_show_title=next.widget_show_title;allowed.widget_show_indicator=next.widget_show_indicator;allowed.sidebar_collapsed=next.sidebar_collapsed;allowed.sidebar_hover_expand=next.sidebar_hover_expand;allowed.close_to_tray=next.close_to_tray;allowed.start_with_windows=next.start_with_windows;allowed.mcp_checks=next.mcp_checks.clone();allowed.provider_executables=next.provider_executables.clone();for p in &mut allowed.profiles{if let Some(n)=next.profiles.iter().find(|n|n.id==p.id){p.stop_with_tunnel=n.stop_with_tunnel;p.name=n.name.clone();p.auto_start=n.auto_start;p.restart=n.restart;p.startup_grace_seconds=n.startup_grace_seconds;}}
+ let mut allowed=previous.clone();allowed.locale=next.locale.clone();allowed.dark=next.dark;allowed.widget_always_on_top=next.widget_always_on_top;allowed.widget_controls_on_hover=next.widget_controls_on_hover;allowed.widget_show_title=next.widget_show_title;allowed.widget_show_indicator=next.widget_show_indicator;allowed.sidebar_collapsed=next.sidebar_collapsed;allowed.sidebar_hover_expand=next.sidebar_hover_expand;allowed.close_to_tray=next.close_to_tray;allowed.start_with_windows=next.start_with_windows;allowed.mcp_checks=next.mcp_checks.clone();allowed.provider_executables=next.provider_executables.clone();for p in &mut allowed.profiles{if let Some(n)=next.profiles.iter().find(|n|n.id==p.id){live_profile_fields(p,n);}}
  match (serde_json::to_value(allowed),serde_json::to_value(next)){(Ok(a),Ok(b))=>a==b,_=>false}
 }
 #[derive(Clone,Debug,Default,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
@@ -265,9 +265,10 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                         let display=display_only(&config,&next);
                         let error=if expected_revision!=config_revision{Some("Configuration changed; reload before saving".to_owned())}
                         else if update.busy||startup_pending||update.exit_for_update{Some("Configuration is locked during update".into())}
+                        else if let Err(e)=next.validate(){Some(format!("Configuration not saved: {e}"))}
                         else if actual!=approved{Some("Configuration impact changed; review and save again".into())}
                         else if !display&&(docker_probe_busy||runner_active.is_some()||doctor_task.is_some()||handoff_busy){Some("Finish the active diagnostic, runner or handoff before applying connection changes".into())}
-                        else if relay_changed&&relay.as_ref().is_some_and(|r|r.jobs().is_ok_and(|jobs|jobs.iter().any(|j|j.status=="running"))){Some("Wait for the running Relay task before changing Relay settings".into())}
+                        else if relay_changed&&relay.as_ref().is_some_and(|r|r.jobs().map(|jobs|jobs.iter().any(|j|j.status=="running")).unwrap_or(true)){Some("Wait for the running Relay task before changing Relay settings".into())}
                         else{save_config(&config,&next,&root).err().map(|e|format!("Configuration not saved: {e}"))};
                         if let Some(error)=error{apply_error=error.clone();message=error;}
                         else{
@@ -275,7 +276,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                             let resume:BTreeSet<_>=rebuild.iter().filter(|id|all.get(*id).is_some_and(|s|s.desired)).cloned().collect();
                             let resume_relay=relay_desired&&next.relay_enabled;
                             if ip_changed{for f in forwards.values(){f.set_authorization(Authorization::Blocked);}if let Some(r)=&relay{r.set_authorization(Authorization::Blocked);}gate=if next.ip.enabled{Gate::Unavailable}else{Gate::Disabled};gate_time=None;running_gate_time=None;gate_pending=false;gate_epoch=gate_epoch.wrapping_add(1);}
-                            if relay_changed{stop_relay(&mut relay).await;relay_desired=resume_relay;relay_error.clear();}
+                            if relay_changed{if let Some(r)=&relay{r.set_authorization(Authorization::Blocked);}stop_relay(&mut relay).await;relay_desired=resume_relay;relay_error.clear();}
                             for id in config.start_order().unwrap_or_default().into_iter().rev().filter(|id|rebuild.contains(id)){
                                 if let Some(f)=forwards.remove(&id){f.close().await;}
                                 if let Some(mut supervisor)=all.remove(&id){supervisor.stop().await;} // Owned children only; never explicit_browser_stop.
