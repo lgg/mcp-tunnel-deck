@@ -48,3 +48,7 @@ The 0.6.5 native test was not sufficient to catch the reported physical shell an
 - Diagnostics: repeat identical successful and failed checks, verify profile-specific result and actionable error guidance; unmanaged tunnels must not run doctor. Verify old unlinked tunnel linkage requires explicit confirmation and exact address/auth match.
 
 Physical acceptance remains separate from automated fixture checks. Do not publish a candidate based only on JavaScript assertions or source inspection.
+
+
+### Configuration recovery and optional onboarding
+The first screen shows saved MCP/tunnel counts and draft changes. Save or discard directly in the wizard. Reset Configuration removes profiles/preferences and onboarding progress, not the encrypted vault, task history, sessions or logs. External BrowserOS/MCP/tunnel processes are never terminated by configuration apply/reset; only owned children are stopped after impact review. Display/policy changes and names keep existing PIDs. A changed launch identity rebuilds only the affected profile and its dependent profiles, never its prerequisites; restore previously desired profiles only. IP guard edits re-evaluate authorization. Verify a running observed BrowserOS MCP without requiring browser management. All five built-ins are optional. Confirmations use a custom asynchronous HTML dialog instead of native JS confirm.

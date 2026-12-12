@@ -31,7 +31,7 @@ assert.equal(vm.runInContext('adapterMatch([{id:"custom",endpoint:"http://127.0.
 assert.equal(vm.runInContext('adapterMatch([{id:"browser-neo",endpoint:"http://127.0.0.1:9011/mcp"}],{id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp"}).id',env),"browser-neo");
 assert.equal(vm.runInContext('adapterMatch([{id:"browser-neo",tunnel:{}}],{id:"browser-neo"})',env),"conflict");
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(runningCounts([{pid:42,state:"running",healthy:false},{pid:43,state:"running",provider:"OpenAI"},{state:"external",healthy:true},{pid:44,state:"backoff"}]))',env)),[1,1]);
-assert.equal(vm.runInContext('(()=>{S={entries:[{id:"browser-neo",pid:42,desired:true}],records:[{endpoint:"http://127.0.0.1:9010/mcp",origin:"local",secret:"",fresh:true,status:"reachable"}]};setupChoice="browser-neo";const p={id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"observe"};return wizardLocalReady(p)})()',env),false);
+assert.equal(vm.runInContext('(()=>{S={entries:[{id:"browser-neo",pid:42,desired:true}],records:[{endpoint:"http://127.0.0.1:9010/mcp",origin:"local",secret:"",fresh:true,status:"reachable"}]};setupChoice="browser-neo";const p={id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"observe"};return wizardLocalReady(p)})()',env),true);
 assert.equal(vm.runInContext('wizardLocalReady({id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"direct",browser_watch:true})',env),true);
 assert.equal(vm.runInContext('(()=>{resetRuntime({id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",mode:"direct",executable:"D:/BrowserOS/browseros.exe"},"browser-neo");return setupPath})()',env),"D:/BrowserOS/browseros.exe");
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(pendingTunnelIds(["a","b","c"],["b"],[{id:"a",endpoint:"http://127.0.0.1:8000/mcp"},{id:"b",endpoint:"http://127.0.0.1:8001/mcp"}]))',env)),["a"]);
@@ -80,3 +80,11 @@ assert.equal(vm.runInContext('providerDefinitions.length',env),3);
 assert.equal(vm.runInContext('autoScope("settings")&&autoScope("relay")&&!autoScope("profiles")&&!autoScope("mixed")',env),true);
 assert.equal(vm.runInContext('widgetHealth([],true)',env),"waiting");
 assert.equal(vm.runInContext('widgetHealth([{mode:"direct",desired:false,state:"stopped",healthy:false},{mode:"direct",desired:true,state:"running",healthy:true}])',env),"ready");
+
+assert.equal(vm.runInContext('impactNeeded({restart:[],stop:[],monitor:[],relay:false,ip:false})',env),false);
+assert.equal(vm.runInContext('impactNeeded({restart:["t"],stop:[],monitor:[],relay:false,ip:false})',env),true);
+assert.equal(vm.runInContext('configDiff({profiles:[{id:"a",name:"old"}],dark:true},{profiles:[{id:"a",name:"new"}],dark:false}).profiles.join(",")',env),"a");
+assert.equal(vm.runInContext('configDiff({profiles:[],dark:true},{profiles:[],dark:false}).settings',env),1);
+
+assert.ok(!/\b(?:window\.)?confirm\s*\(/.test(src),"All application confirmation dialogs must be asynchronous");
+assert.ok(src.includes("dialog.showModal()"),"Styled application-owned confirmation dialog");
