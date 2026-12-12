@@ -3,6 +3,7 @@
   <h1>TunnelDeck</h1>
   <p><strong>Подключайте свои MCP-серверы к облачным веб-ИИ</strong></p>
   <p><a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest"><img src="assets/download.svg" alt="Скачать Windows x64 Portable" width="228" height="42"></a></p>
+  <p><a href="https://github.com/lgg/mcp-tunnel-deck/releases/latest"><img alt="Последний релиз" src="https://img.shields.io/github/v/release/lgg/mcp-tunnel-deck?style=flat-square"></a> <img alt="Windows x64 Portable" src="https://img.shields.io/badge/Windows-x64%20Portable-555?style=flat-square"></p>
   <p><a href="README.md">English</a> · <a href="CHANGELOG.md">Изменения</a></p>
   <table>
     <tr><th>Windows 10 / 11</th><th>macOS</th><th>Ubuntu</th></tr>

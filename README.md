@@ -24,7 +24,7 @@
 
 TunnelDeck brings local Model Context Protocol (MCP) services and their tunnel connections into a single control center. See what is running, distinguish local service health from tunnel readiness, start or stop managed processes, and investigate failures without juggling terminal windows.
 
-The main dashboard, a compact always-on-top Mini View and a system tray panel give you three ways to manage the same infrastructure.
+The main dashboard, a compact always-on-top Mini View and a system tray panel give you three ways to manage the same infrastructure. TunnelDeck is a bridge and diagnostic application, not an AI model or universal cloud connector.
 
 ## Features
 

@@ -171,25 +171,28 @@ unsafe fn save_position(root:&Path,hwnd:HWND)->Option<[i32;2]>{
  let r=rect(hwnd);let p=[r.left,r.top];if let Ok(bytes)=serde_json::to_vec(&p){let _=mcp_tunnel_deck::config::atomic_write(&root.join("widget-position.json"),&bytes);}Some(p)
 }
 unsafe fn main_visible(hwnd:HWND)->bool{IsWindowVisible(hwnd)!=0&&IsIconic(hwnd)==0}
-unsafe fn show_main(main:HWND,_mini:HWND,_panel:HWND,ctx:&egui::Context,view:&AtomicU8){
+unsafe fn show_main(main:HWND,_mini:HWND,_panel:HWND,wake:&mpsc::SyncSender<()>,view:&AtomicU8){
  // Keep auxiliary controls reachable until the root thread has processed its asynchronous show.
  if ShowWindowAsync(main,if IsIconic(main)!=0{SW_RESTORE}else{SW_SHOW})!=0||main_visible(main){view.store(View::Restoring as u8,Ordering::Release);}
- PostMessageW(main,WM_NULL,0,0);
+ PostMessageW(main,WM_NULL,0,0);let _=wake.try_send(());
 }
-unsafe fn toggle_mini(main:HWND,mini:HWND,panel:HWND,ctx:&egui::Context,view:&AtomicU8,saved:Option<[i32;2]>,top:bool){
+unsafe fn toggle_mini(main:HWND,mini:HWND,panel:HWND,wake:&mpsc::SyncSender<()>,view:&AtomicU8,saved:Option<[i32;2]>,top:bool){
  if IsWindowVisible(mini)!=0&&view.load(Ordering::Acquire)==View::Mini as u8{
   let r=rect(mini);let(_,_,on_screen)=work(POINT{x:r.left,y:r.top});
-  if on_screen{show_main(main,mini,panel,ctx,view);return;}
+  if on_screen{show_main(main,mini,panel,wake,view);return;}
  }
- if !place_mini(mini,saved,top){show_main(main,mini,panel,ctx,view);return;}ShowWindow(mini,SW_SHOWNOACTIVATE);InvalidateRect(mini,null(),0);
- if IsWindowVisible(mini)!=0{if ShowWindowAsync(main,SW_HIDE)!=0{ShowWindow(panel,SW_HIDE);view.store(View::Mini as u8,Ordering::Release);}else{show_main(main,mini,panel,ctx,view);}}
+ if !place_mini(mini,saved,top){show_main(main,mini,panel,wake,view);return;}ShowWindow(mini,SW_SHOWNOACTIVATE);InvalidateRect(mini,null(),0);
+ if IsWindowVisible(mini)!=0{if ShowWindowAsync(main,SW_HIDE)!=0{ShowWindow(panel,SW_HIDE);view.store(View::Mini as u8,Ordering::Release);}else{show_main(main,mini,panel,wake,view);}}
 }
-unsafe fn toggle_panel(panel:HWND,x:i32,top:i32,bottom:i32){if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);}else if place_panel(panel,x,top,bottom){SCROLL.with(|s|s.set(0));ShowWindow(panel,SW_SHOW);InvalidateRect(panel,null(),0);}}
+unsafe fn toggle_panel(panel:HWND,x:i32,top:i32,bottom:i32){if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);}else if place_panel(panel,x,top,bottom){SCROLL.with(|s|s.set(0));ShowWindow(panel,SW_SHOWNOACTIVATE);InvalidateRect(panel,null(),0);}}
 unsafe fn button_point(hwnd:HWND,x:i32,y:i32)->LPARAM{let d=dpi(hwnd);((px(y,d) as isize)<<16)|(px(x,d) as isize&0xffff)}
 unsafe fn click(hwnd:HWND,x:i32,y:i32){let l=button_point(hwnd,x,y);PostMessageW(hwnd,WM_LBUTTONDOWN,1,l);PostMessageW(hwnd,WM_LBUTTONUP,0,l);}
 #[allow(clippy::too_many_arguments)]
 fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mutex<Snapshot>>,controller:tokio::sync::mpsc::UnboundedSender<Action>,ctx:egui::Context,exit:Arc<AtomicBool>,rx:mpsc::Receiver<Request>,ready:mpsc::SyncSender<Result<()>>,alive:Arc<AtomicBool>,view:Arc<AtomicU8>,smoke:Arc<AtomicU8>)->Result<()>{
  let _recover=Recover{main,exit:exit.clone(),alive:alive.clone()};
+ let (wake,wake_rx)=mpsc::sync_channel::<()>(1);
+ // The shell never waits for egui or the renderer, even if a repaint callback stalls.
+ std::thread::Builder::new().name("tunneldeck-root-wake".into()).spawn(move||{while wake_rx.recv().is_ok(){ctx.request_repaint_of(egui::ViewportId::ROOT);}})?;
  unsafe{
  SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
  let instance=GetModuleHandleW(null());let class=wide("TunnelDeckNativeAuxV1");let mut wc:WNDCLASSW=std::mem::zeroed();wc.lpfnWndProc=Some(wndproc);wc.hInstance=instance;wc.hCursor=LoadCursorW(null_mut(),IDC_ARROW);wc.lpszClassName=class.as_ptr();
@@ -203,7 +206,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
  let mut saved=load_position(&root);let mut refresh=Instant::now()-Duration::from_secs(2);let mut last_state=255;let mut last_count=None;
  let mut smoke_phase=0u8;let mut reported_phase=0u8;let mut smoke_at=Instant::now();let mut blur_at=None;let mut latest_config=config.clone();let mut moved:Option<[i32;2]>=None;
  alive.store(true,Ordering::Release);if ready.send(Ok(())).is_err(){return Ok(());}
- let mut running=true;let mut restore_visible_since:Option<Instant>=None;
+ let mut running=true;let mut restore_visible_since:Option<Instant>=None;let mut restore_retry=Instant::now();let mut drag_started:Option<Instant>=None;
  while running&&IsWindow(main)!=0{
   // Bound each batch so sustained mouse/paint messages cannot starve lifecycle requests.
   let mut msg:MSG=std::mem::zeroed();for _ in 0..128{if PeekMessageW(&mut msg,null_mut(),0,0,PM_REMOVE)==0{break;}if msg.message==WM_QUIT{running=false;break;}TranslateMessage(&msg);DispatchMessageW(&msg);}
@@ -218,26 +221,26 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
    if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);}else if !blur_at.is_some_and(|t:Instant|t.elapsed()<Duration::from_millis(180)){toggle_panel(panel,x,y,bottom);}
   }}
   for r in requests{match r{
-   Request::Main=>{if IsWindowVisible(mini)!=0{saved=save_position(&root,mini);}show_main(main,mini,panel,&ctx,&view);},
-   Request::ToggleMini=>{if IsWindowVisible(mini)!=0{saved=save_position(&root,mini);}toggle_mini(main,mini,panel,&ctx,&view,saved,config.widget_always_on_top);},
-   Request::MiniClose=>{saved=save_position(&root,mini);show_main(main,mini,panel,&ctx,&view);},
-   Request::Hide=>{if ShowWindowAsync(main,SW_HIDE)!=0{if IsWindowVisible(mini)!=0{saved=save_position(&root,mini);}ShowWindow(panel,SW_HIDE);ShowWindow(mini,SW_HIDE);view.store(View::Hidden as u8,Ordering::Release);}else{show_main(main,mini,panel,&ctx,&view);}},
+   Request::Main=>{if IsWindowVisible(mini)!=0{saved=save_position(&root,mini);}show_main(main,mini,panel,&wake,&view);},
+   Request::ToggleMini=>{if IsWindowVisible(mini)!=0{saved=save_position(&root,mini);}toggle_mini(main,mini,panel,&wake,&view,saved,config.widget_always_on_top);},
+   Request::MiniClose=>{saved=save_position(&root,mini);show_main(main,mini,panel,&wake,&view);},
+   Request::Hide=>{if ShowWindowAsync(main,SW_HIDE)!=0{if IsWindowVisible(mini)!=0{saved=save_position(&root,mini);}ShowWindow(panel,SW_HIDE);ShowWindow(mini,SW_HIDE);view.store(View::Hidden as u8,Ordering::Release);}else{show_main(main,mini,panel,&wake,&view);}},
    Request::PanelClose=>{if IsWindowVisible(panel)!=0{ShowWindow(panel,SW_HIDE);blur_at=Some(Instant::now());}},
    Request::PanelBlur=>{if IsWindowVisible(panel)!=0&&GetForegroundWindow()!=panel{ShowWindow(panel,SW_HIDE);blur_at=Some(Instant::now());}},
    Request::Start=>{let _=controller.send(Action::StartAll);},Request::Stop=>{let _=controller.send(Action::StopAll);},
    Request::SavePosition=>{saved=save_position(&root,mini);},
    Request::DisplayChange=>{if IsWindowVisible(mini)!=0{let r=rect(mini);place_mini(mini,Some([r.left,r.top]),config.widget_always_on_top);saved=save_position(&root,mini);}ShowWindow(panel,SW_HIDE);},
-   Request::Quit=>{let marker=root.join("gui-smoke-quit");let marked=smoke.load(Ordering::Acquire)==1&&mcp_tunnel_deck::config::atomic_write(&marker,b"native tray panel quit action").is_ok();let old_exit=exit.swap(true,Ordering::SeqCst);ShowWindowAsync(main,SW_RESTORE);if PostMessageW(main,WM_CLOSE,0,0)==0{exit.store(old_exit,Ordering::SeqCst);if marked{let _=std::fs::remove_file(marker);}}PostMessageW(main,WM_NULL,0,0);},
+   Request::Quit=>{let marker=root.join("gui-smoke-quit");let marked=smoke.load(Ordering::Acquire)==1&&mcp_tunnel_deck::config::atomic_write(&marker,b"native tray panel quit action").is_ok();let old_exit=exit.swap(true,Ordering::SeqCst);ShowWindowAsync(main,SW_RESTORE);if PostMessageW(main,WM_CLOSE,0,0)==0{exit.store(old_exit,Ordering::SeqCst);if marked{let _=std::fs::remove_file(marker);}}PostMessageW(main,WM_NULL,0,0);let _=wake.try_send(());},
    Request::Shutdown=>{running=false;break;},
-   Request::Smoke=>{if smoke_phase==0{smoke_phase=1;smoke_at=Instant::now();toggle_mini(main,mini,panel,&ctx,&view,saved,config.widget_always_on_top);}},
+   Request::Smoke=>{if smoke_phase==0{smoke_phase=1;smoke_at=Instant::now();toggle_mini(main,mini,panel,&wake,&view,saved,config.widget_always_on_top);}},
    Request::SmokeQuit=>{if smoke_phase==9&&smoke.load(Ordering::Acquire)==1{let r=rect(main);toggle_panel(panel,r.left+100,r.bottom,r.bottom);if IsWindowVisible(panel)!=0{click(panel,100,340);}}}
   }}
   if !running{break;}
   if view.load(Ordering::Acquire)==View::Restoring as u8&&main_visible(main){
    // Two or more observations spanning 100ms avoid dismissing the mini while an earlier Hide is queued.
    let since=restore_visible_since.get_or_insert_with(Instant::now);
-   if since.elapsed()>=Duration::from_millis(100){ShowWindow(mini,SW_HIDE);ShowWindow(panel,SW_HIDE);view.store(View::Main as u8,Ordering::Release);restore_visible_since=None;PostMessageW(main,WM_NULL,0,0);}
-  }else{restore_visible_since=None;}
+   if since.elapsed()>=Duration::from_millis(100){ShowWindow(mini,SW_HIDE);ShowWindow(panel,SW_HIDE);view.store(View::Main as u8,Ordering::Release);restore_visible_since=None;PostMessageW(main,WM_NULL,0,0);let _=wake.try_send(());}
+  }else{restore_visible_since=None;if view.load(Ordering::Acquire)==View::Restoring as u8&&restore_retry.elapsed()>=Duration::from_secs(2){restore_retry=Instant::now();show_main(main,mini,panel,&wake,&view);}}
   if refresh.elapsed()>=Duration::from_millis(500){
    refresh=Instant::now();if let Ok(s)=snapshot.try_lock(){if let Some(c)=&s.saved_config{latest_config=c.clone();}}
    let new_locale=locale(&latest_config);if new_locale!=current_locale{if let Ok(new)=Catalog::load_portable(&new_locale,&portable,&root){cat=new;current_locale=new_locale;last_count=None;for(i,item)in items.iter().enumerate(){item.set_text(labels(&cat)[i].clone());}}}
@@ -251,24 +254,25 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
   }
   // Real hidden-root regression: native message delivery, captured drag, main recovery and tray panel actions.
   if smoke_phase>0&&smoke_phase<9{
-   if smoke_at.elapsed()>Duration::from_secs(25){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}
+   if smoke_at.elapsed()>Duration::from_secs(25){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&wake,&view);}
    else{match smoke_phase{
     1 if IsWindowVisible(mini)!=0&&IsWindowVisible(main)==0=>{
      let r=rect(mini);let d=dpi(mini);let l=((r.top+px(18,d)) as u16 as isize)<<16|((r.left+px(70,d)) as u16 as isize);
-     if SendMessageW(mini,WM_NCHITTEST,0,l)!=HTCLIENT as LRESULT{smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{
-      SendMessageW(mini,WM_LBUTTONDOWN,1,button_point(mini,70,18));SendMessageW(mini,WM_MOUSEMOVE,1,button_point(mini,60,28));SendMessageW(mini,WM_LBUTTONUP,0,button_point(mini,70,18));let actual=rect(mini);moved=Some([actual.left,actual.top]);if moved==Some([r.left,r.top]){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{smoke_phase=2;}
+     if SendMessageW(mini,WM_NCHITTEST,0,l)!=HTCLIENT as LRESULT{smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&wake,&view);}else{
+      if drag_started.is_none(){SendMessageW(mini,WM_LBUTTONDOWN,1,button_point(mini,70,18));drag_started=Some(Instant::now());}
+      if drag_started.is_some_and(|at|at.elapsed()>=Duration::from_millis(750)){SendMessageW(mini,WM_MOUSEMOVE,1,button_point(mini,60,28));SendMessageW(mini,WM_LBUTTONUP,0,button_point(mini,70,18));let actual=rect(mini);moved=Some([actual.left,actual.top]);if moved==Some([r.left,r.top]){smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&wake,&view);}else{smoke_phase=2;}}
      }},
     2 if moved.is_some()&&load_position(&root)==moved=>{
      // A canceled native press must not emit a Main request on a later release.
      let l=button_point(mini,284,24);SendMessageW(mini,WM_LBUTTONDOWN,1,l);SendMessageW(mini,WM_CANCELMODE,0,0);SendMessageW(mini,WM_LBUTTONUP,0,l);
-     if EVENTS.with(|q|q.borrow().contains(&Request::Main))||GetCapture()==mini{smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&ctx,&view);}else{click(mini,284,24);smoke_phase=3;}
+     if EVENTS.with(|q|q.borrow().contains(&Request::Main))||GetCapture()==mini{smoke.store(2,Ordering::Release);smoke_phase=9;show_main(main,mini,panel,&wake,&view);}else{click(mini,284,24);smoke_phase=3;}
     },
     3 if main_visible(main)&&IsWindowVisible(mini)==0=>{let r=rect(main);toggle_panel(panel,r.left+100,r.bottom,r.bottom);smoke_phase=4;},
     4 if IsWindowVisible(panel)!=0=>{click(panel,100,244);smoke_phase=5;},
     5 if IsWindowVisible(mini)!=0&&IsWindowVisible(main)==0=>{let r=rect(mini);toggle_panel(panel,r.left+100,r.bottom,r.bottom);smoke_phase=6;},
     6 if IsWindowVisible(panel)!=0=>{KEY_FOCUS.with(|a|a.set(None));for _ in 0..3{SendMessageW(panel,WM_KEYDOWN,VK_RIGHT as WPARAM,0);}SendMessageW(panel,WM_KEYDOWN,VK_RETURN as WPARAM,0);smoke_phase=7;},
     7 if IsWindowVisible(main)==0&&IsWindowVisible(mini)==0&&IsWindowVisible(panel)==0=>{event(Request::Main);smoke_phase=8;},
-    8 if main_visible(main)&&view.load(Ordering::Acquire)==View::Main as u8&&IsWindowVisible(mini)==0=>{smoke.store(1,Ordering::Release);smoke_phase=9;PostMessageW(main,WM_NULL,0,0);},
+    8 if main_visible(main)&&view.load(Ordering::Acquire)==View::Main as u8&&IsWindowVisible(mini)==0=>{smoke.store(1,Ordering::Release);smoke_phase=9;PostMessageW(main,WM_NULL,0,0);let _=wake.try_send(());},
     _=>{}
    }}
   }

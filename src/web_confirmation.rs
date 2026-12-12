@@ -118,6 +118,7 @@ mod tests{
         c.dark=!c.dark;c.locale="ru".into();c.profiles[0].name="Renamed".into();assert!(!s.reconcile(&c));
         c.profiles[0].endpoint="http://127.0.0.1:9988/mcp".into();assert!(s.reconcile(&c));assert_eq!(s.get(&id,Consumer::Claude).unwrap().stale,Some(StaleReason::ConfigChanged));
     }
+    #[test]fn secret_aliases_are_case_insensitive(){let mut c=Config::default();c.profiles[0].probe_auth_secret="Token-A".into();assert!(secret_affected(&c,"token-a").contains(&c.profiles[0].id));}
     #[test]fn shared_origin_restart_affects_all_connections(){
         let mut c=Config::default();let mut p=c.profiles[0].clone();p.id="tunnel".into();p.tunnel=Some(Default::default());c.profiles.push(p);
         let affected=runtime_affected(&c,"browser-neo");assert!(affected.contains("tunnel"));assert!(!affected.contains("mobile-mcp"));

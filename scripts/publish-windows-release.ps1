@@ -113,9 +113,13 @@ Write-Host "Verified Windows release $tag, PR #$prNum, merge $merged"
 # GitHub auto-deletes the merged PR head only. Prune integrated staging branches in
 # our owned namespaces, never branches with unique commits or an open PR.
 $page=1
+$allBranches=@()
 do {
   $branches=@(Api GET "$api/branches?per_page=100&page=$page")
-  foreach ($candidate in $branches) {
+  $allBranches+=$branches
+  $page++
+} while ($branches.Count -eq 100)
+foreach ($candidate in $allBranches) {
     $name=[string]$candidate.name
     $head=[string]$candidate.commit.sha
     if ($candidate.protected -or $name -notmatch '^(roadmap|fix|release)/[A-Za-z0-9._/-]+$' -or $name -eq $branch) { continue }
@@ -128,6 +132,4 @@ do {
     & git merge-base --is-ancestor $head origin/master
     if ($LASTEXITCODE -eq 0) { RunGit @('push',("--force-with-lease=refs/heads/"+$name+":"+$head),'origin',":refs/heads/$name") }
     elseif ($LASTEXITCODE -ne 1) { throw 'Unable to verify staging branch ancestry' }
-  }
-  $page++
-} while ($branches.Count -eq 100)
+}
