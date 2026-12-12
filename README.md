@@ -20,6 +20,10 @@
 
 ---
 
+## First launch on a clean Windows PC
+
+Open **Welcome**, choose or skip each of the five MCP adapters, follow its official download links, refresh detection after installing prerequisites and check its actual endpoint. Only then configure the selected MCPs' linked tunnels using the OpenAI tunnel ID and runtime API key. The wizard keeps non-secret progress on disk; credentials stay in the local DPAPI vault. The dashboard groups local MCPs and linked tunnels; stopping a tunnel preserves the MCP, and the optional stop-pair policy is unchecked by default. BrowserOS can be monitored without closing its windows. See [the complete first-run procedure](docs/FIRST_RUN_0.6.3.md).
+
 ## Overview
 
 TunnelDeck brings local Model Context Protocol (MCP) services and their tunnel connections into a single control center. See what is running, distinguish local service health from tunnel readiness, start or stop managed processes, and investigate failures without juggling terminal windows.

@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.6.3 — Clean-install workflow and MCP/tunnel pairs
+
+- Start from an empty configuration on a fresh install; Welcome guides five selectable MCPs first, then one linked tunnel at a time. Persist non-secret progress across restarts and allow skipping either stage.
+- Detect BrowserOS Neo, Node/npm/NPX, ADB, uvx and tunnel-client using current Windows paths; provide official installer links and refresh discovery without restarting the app.
+- Manage Mobile MCP and us-all via loopback HTTP; use an authenticated, explicit tool-allowlisted local bridge for minhalvp and Desktop Commander.
+- Monitor a selected BrowserOS executable in the current Windows session without taking ownership or closing it by default. Explicit restart and opt-in pair stop target the selected executable.
+- Group MCPs with linked tunnels; independent start/stop/restart and pair-stop preference (off by default). Preserve unrelated running MCPs when adding local profiles or selecting/installing a client.
+- Separate local handshake, provider readiness and user-confirmed web access; use DPAPI references for credentials and verify the official client archive, including reuse of an already-installed version.
+- Expand regression coverage to 72 rendered desktop states, persistent setup progress, process ownership and incremental configuration changes. Live devices and OpenAI account acceptance remain manual checks.
+
+
 ## v0.6.2 — Guided setup and complete desktop UI refresh
 
 - Compact responsive monochrome dashboard with icon navigation and window actions, centered status counts, readable profile actions and no permanent startup message.

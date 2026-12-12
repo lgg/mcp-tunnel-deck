@@ -112,7 +112,7 @@ impl Queue {
         if self.running.as_ref().is_some_and(|(k,_)|!keys.contains(k)){self.running=None;true}else{false}
     }
     pub fn launch_check(&mut self,p:&Profile){
-        let eligible=self.record(p).is_none_or(|r|!r.fresh(Duration::from_secs(60))&&(r.status==ProbeStatus::Reachable||r.age()>=Duration::from_secs(900)));
+        let eligible=self.record(p).is_none_or(|r|(!r.fresh(Duration::from_secs(60))||matches!(r.status,ProbeStatus::Unreachable|ProbeStatus::Timeout|ProbeStatus::Unknown)&&r.age()>=Duration::from_secs(15))&&(r.status==ProbeStatus::Reachable||matches!(r.status,ProbeStatus::Unreachable|ProbeStatus::Timeout|ProbeStatus::Unknown)&&r.age()>=Duration::from_secs(15)||r.age()>=Duration::from_secs(900)));
         if eligible{self.enqueue(p,false,false);}
     }
     pub fn invalidate_secret(&mut self,id:&str)->bool{

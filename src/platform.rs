@@ -282,3 +282,55 @@ mod storage_tests{
   let layout=storage_at(&app,tmp.path()).unwrap();assert!(!layout.fallback);assert_eq!(layout.data(),app.join("data"));
  }
 }
+
+pub fn browser_executable(path:&Path)->bool{
+ path.is_absolute()&&crate::sessions::plain_file(path)&&path.file_name().and_then(|n|n.to_str()).is_some_and(|n|["browseros.exe","browseros-neo.exe","browseros_neo.exe","browserclaw.exe"].iter().any(|v|n.eq_ignore_ascii_case(v)))
+}
+#[cfg(windows)]
+fn with_browser_processes<T>(path:&Path,terminate:bool,mut visit:impl FnMut(u32,windows_sys::Win32::Foundation::HANDLE)->Result<T>)->Result<Vec<T>>{
+ use anyhow::Context;
+ use windows_sys::Win32::{Foundation::{CloseHandle,HANDLE,INVALID_HANDLE_VALUE},System::{RemoteDesktop::ProcessIdToSessionId,Diagnostics::ToolHelp::{CreateToolhelp32Snapshot,Process32FirstW,Process32NextW,PROCESSENTRY32W,TH32CS_SNAPPROCESS},Threading::{OpenProcess,QueryFullProcessImageNameW,GetCurrentProcessId,PROCESS_QUERY_LIMITED_INFORMATION,PROCESS_TERMINATE}}};
+ use std::os::windows::ffi::OsStringExt;
+ struct Handle(HANDLE);impl Drop for Handle{fn drop(&mut self){unsafe{CloseHandle(self.0);}}}
+ if !browser_executable(path){bail!("BrowserOS executable not found");}
+ let canonical=path.canonicalize()?.to_string_lossy().to_lowercase();
+ let raw=unsafe{CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0)};if raw==INVALID_HANDLE_VALUE{bail!("Process inventory unavailable");}let snapshot=Handle(raw);
+ let mut info:PROCESSENTRY32W=unsafe{std::mem::zeroed()};info.dwSize=std::mem::size_of::<PROCESSENTRY32W>() as u32;
+ if unsafe{Process32FirstW(snapshot.0,&mut info)}==0{bail!("Process inventory unavailable");}
+ let wanted=path.file_name().context("Missing browser executable name")?.to_string_lossy().to_string();
+ let mut session=0u32;if unsafe{ProcessIdToSessionId(GetCurrentProcessId(),&mut session)}==0{bail!("Current Windows session unavailable");}
+ let mut out=Vec::new();loop{
+  let name=String::from_utf16_lossy(&info.szExeFile[..info.szExeFile.iter().position(|v|*v==0).unwrap_or(info.szExeFile.len())]);
+  let mut candidate_session=0u32;if name.eq_ignore_ascii_case(&wanted)&&unsafe{ProcessIdToSessionId(info.th32ProcessID,&mut candidate_session)}!=0&&candidate_session==session{
+   let access=PROCESS_QUERY_LIMITED_INFORMATION|if terminate{PROCESS_TERMINATE}else{0};
+   let handle=unsafe{OpenProcess(access,0,info.th32ProcessID)};
+   if !handle.is_null(){let handle=Handle(handle);let mut buffer=vec![0u16;32768];let mut len=buffer.len() as u32;
+    if unsafe{QueryFullProcessImageNameW(handle.0,0,buffer.as_mut_ptr(),&mut len)}!=0{
+     let image=PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len as usize]));
+     if image.canonicalize().ok().is_some_and(|p|p.to_string_lossy().to_lowercase()==canonical){out.push(visit(info.th32ProcessID,handle.0)?);}
+    }
+   }
+  }
+  if unsafe{Process32NextW(snapshot.0,&mut info)}==0{break;}
+ }Ok(out)
+}
+pub fn browser_pids(path:&Path)->Result<Vec<u32>>{
+ #[cfg(windows)]{with_browser_processes(path,false,|pid,_|Ok(pid))}
+ #[cfg(not(windows))]{let _=path;bail!("BrowserOS process tracking is available only on Windows")}
+}
+/// Called only after explicit restart or opted-in pair stop. The same opened
+/// process handle is checked and terminated, avoiding PID-reuse or name-only kills.
+pub fn stop_browser(path:&Path)->Result<()>{
+ #[cfg(windows)]{
+  use windows_sys::Win32::System::Threading::TerminateProcess;
+  with_browser_processes(path,true,|_,handle|{if unsafe{TerminateProcess(handle,0)}==0{bail!("BrowserOS process could not be stopped");}Ok(())})?;
+  for _ in 0..15{if browser_pids(path)?.is_empty(){return Ok(());}std::thread::sleep(std::time::Duration::from_millis(200));}
+  bail!("BrowserOS is still running; close it manually");
+ }
+ #[cfg(not(windows))]{let _=path;bail!("BrowserOS process tracking is available only on Windows")}
+}
+pub fn launch_browser(path:&Path)->Result<()>{
+ if !browser_executable(path){bail!("Select the installed BrowserOS executable");}
+ if !browser_pids(path)?.is_empty(){return Ok(());}
+ std::process::Command::new(path).spawn()?;Ok(())
+}

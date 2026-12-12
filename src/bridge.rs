@@ -7,13 +7,15 @@ use rmcp::{ServiceExt,ServerHandler,Peer,RoleClient,RoleServer,ErrorData as McpE
 use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
 use crate::{gate::{IpPolicy,HttpsIpProvider},vault::{DpapiVault,SecretProvider}};
 use sha2::{Digest,Sha256};
-#[derive(Deserialize)]
+#[derive(Deserialize,serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings{
  pub executable:PathBuf,pub args:Vec<String>,pub cwd:PathBuf,pub port:u16,
+ #[serde(default)]pub env:std::collections::BTreeMap<String,String>,
  pub allowed_tools:BTreeSet<String>,#[serde(default)]pub token_secret_ref:String,
  #[serde(default)]pub allow_unauthenticated_local:bool,
  #[serde(default)]pub ip:IpPolicy,
+ #[serde(default)]pub managed_config:bool,
 }
 impl Settings{
  pub fn validate(&self)->Result<()>{
@@ -21,12 +23,13 @@ impl Settings{
   #[cfg(windows)]if !self.executable.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("exe")){bail!("Choose an EXE; invoke scripts via an explicitly selected interpreter");}
   if self.port<1024||self.args.len()>100||self.args.iter().any(|a|a.len()>4096||a.contains('\0'))||self.allowed_tools.is_empty()||self.allowed_tools.len()>100||self.allowed_tools.iter().any(|t|t.is_empty()||t.len()>128||t.chars().any(char::is_control)){bail!("Invalid bridge port, arguments or explicit tool allowlist");}
   if self.allow_unauthenticated_local==!self.token_secret_ref.is_empty(){bail!("Choose exactly one authentication policy: vault token or explicit local unauthenticated access");}
+  if self.env.len()>32||self.env.iter().any(|(k,v)|k.is_empty()||k.contains(['=','\0'])||v.len()>32768||v.contains('\0')){bail!("Invalid bridge environment");}
   self.ip.validate()
  }
  pub fn load(path:&Path)->Result<Self>{if std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
 }
 #[derive(Clone)]
-struct Bridge{peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,marker:PathBuf,ip:IpPolicy}
+struct Bridge{config_path:Option<PathBuf>,peer:Peer<RoleClient>,tools:Arc<Vec<Tool>>,allowed:Arc<BTreeSet<String>>,serial:Arc<tokio::sync::Mutex<()>>,uncertain:Arc<AtomicBool>,marker:PathBuf,ip:IpPolicy}
 impl ServerHandler for Bridge{
  fn get_info(&self)->ServerInfo{ServerInfo{capabilities:ServerCapabilities::builder().enable_tools().build(),..Default::default()}}
  async fn list_tools(&self,_request:Option<PaginatedRequestParam>,_ctx:RequestContext<RoleServer>)->std::result::Result<ListToolsResult,McpError>{
@@ -36,7 +39,8 @@ impl ServerHandler for Bridge{
   if !self.allowed.contains(request.name.as_ref()){return Err(McpError::invalid_params("Tool not explicitly allowed",None));}
   if serde_json::to_vec(&request).map(|v|v.len()>256*1024).unwrap_or(true){return Err(McpError::invalid_params("Tool request too large",None));}
   let _serial=self.serial.try_lock().map_err(|_|McpError::internal_error("Bridge busy; inspect prior result before retry",None))?;
-  if !self.ip.check(&HttpsIpProvider::new(self.ip.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("IP guard blocked tool forwarding",None));}
+  let policy=if let Some(path)=&self.config_path{if !crate::sessions::plain_file(path){return Err(McpError::internal_error("Managed bridge configuration unavailable",None));}crate::config::Config::load(path).map_err(|_|McpError::internal_error("Managed bridge configuration unavailable",None))?.ip}else{self.ip.clone()};
+  if !policy.check(&HttpsIpProvider::new(policy.lookup_url.clone())).await.permits_start(){return Err(McpError::internal_error("IP guard blocked tool forwarding",None));}
   if self.uncertain.load(Ordering::Acquire){return Err(McpError::internal_error("Previous upstream result uncertain; inspect and explicitly restart bridge",None));}
   // Set before dispatch. Dropping this future on cancellation must not permit replay.
   if begin_dispatch(&self.marker).is_err(){return Err(McpError::internal_error("Cannot persist dispatch state; inspect bridge marker",None));}
@@ -76,10 +80,30 @@ fn begin_dispatch(marker:&Path)->Result<()>{
  f.write_all(b"An upstream dispatch may have occurred. Inspect before clearing.\n")?;
  f.sync_all()?;Ok(())
 }
+/// Metadata-only preview of an explicitly approved stdio launch. No call_tool requests.
+pub async fn preview(settings:&Settings)->Result<Vec<String>>{
+ settings.validate()?;if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks preview");}
+ let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
+ let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
+ #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
+ #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
+ let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Bridge child launch failed")?;
+ let client=tokio::time::timeout(Duration::from_secs(150),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
+ let tools=tokio::time::timeout(Duration::from_secs(15),async{
+  let mut tools=Vec::new();let mut cursor=None;let mut seen=BTreeSet::new();
+  for _ in 0..10{
+   let page=client.list_tools(cursor.take().map(|cursor|PaginatedRequestParam{cursor:Some(cursor)})).await.map_err(|_|anyhow::anyhow!("Bridge upstream tools/list failed"))?;
+   if tools.len()+page.tools.len()>1000{bail!("Too many upstream tools");}tools.extend(page.tools);
+   match page.next_cursor{None=>return Ok(tools),Some(next) if seen.insert(next.clone())=>cursor=Some(next),_=>bail!("Repeated upstream page cursor")}
+  }bail!("Upstream tool list exceeds page limit")
+ }).await??;
+ let names=tools.iter().map(|t|t.name.to_string()).collect::<Vec<_>>();tokio::time::timeout(Duration::from_secs(5),client.cancel()).await?.map_err(|_|anyhow::anyhow!("Bridge preview cleanup failed"))?;Ok(names)
+}
 pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
  #[cfg(windows)]{crate::platform::secure_private_directory(vault_root.parent().context("Missing portable data directory")?)?;if vault_root.exists(){crate::platform::secure_private_tree(vault_root)?;}}
  settings.validate()?;
- if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks bridge startup");}
+ let startup_policy=if settings.managed_config{let path=vault_root.parent().context("Missing data directory")?.join("config.json");if !crate::sessions::plain_file(&path){bail!("Managed bridge configuration unavailable");}crate::config::Config::load(&path)?.ip}else{settings.ip.clone()};
+ if !startup_policy.check(&HttpsIpProvider::new(startup_policy.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks bridge startup");}
  let token_hash=if settings.allow_unauthenticated_local{None}else{
   let value=DpapiVault::new(vault_root).get(&settings.token_secret_ref)?;
   let text=std::str::from_utf8(&value)?;
@@ -96,12 +120,12 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
   Err(e)=>return Err(e.into()),
  }
- let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).kill_on_drop(true);
+ let mut cmd=tokio::process::Command::new(&settings.executable);cmd.args(&settings.args).current_dir(&settings.cwd).envs(&settings.env).kill_on_drop(true);
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}
  let (transport,_)=TokioChildProcess::builder(wrapped).stderr(std::process::Stdio::null()).spawn().context("Bridge child launch failed")?;
- let client=tokio::time::timeout(Duration::from_secs(20),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
+ let client=tokio::time::timeout(Duration::from_secs(150),ClientInfo::default().serve(transport)).await?.map_err(|_|anyhow::anyhow!("Bridge child MCP initialize failed"))?;
  let tools=tokio::time::timeout(Duration::from_secs(15),async{
   let mut tools=Vec::new();let mut cursor=None;let mut seen=BTreeSet::new();
   for _ in 0..10{
@@ -111,7 +135,7 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   }bail!("Upstream tool list exceeds page limit")
  }).await??;
  let tools=tool_subset(tools,&settings.allowed_tools)?;
- let bridge=Bridge{peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),uncertain:Arc::new(AtomicBool::new(false)),marker,ip:settings.ip};
+ let bridge=Bridge{config_path:settings.managed_config.then(||vault_root.parent().expect("checked data directory").join("config.json")),peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),uncertain:Arc::new(AtomicBool::new(false)),marker,ip:settings.ip};
  let service=StreamableHttpService::new(move||Ok(bridge.clone()),LocalSessionManager::default().into(),Default::default());
  let router=Router::new().nest_service("/mcp",service).layer(middleware::from_fn_with_state(Auth{port:settings.port,token_hash},local_request));
  tokio::select!{

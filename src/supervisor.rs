@@ -10,18 +10,18 @@ pub enum State{Observed,Stopped,WaitingForIp,WaitingForDependency,Running,Backof
 pub struct Supervisor{
     pub profile:Profile,pub state:State,pub desired:bool,pub failures:u32,pub detail:String,
     child:Option<OwnedChild>,started:Option<Instant>,retry_at:Instant,
-    hint:Arc<Mutex<Option<&'static str>>>,unhealthy_since:Option<Instant>,preflight_error:Option<String>,
+    hint:Arc<Mutex<Option<&'static str>>>,unhealthy_since:Option<Instant>,preflight_error:Option<String>,browser_pid:Option<u32>,browser_checked:Option<Instant>,browser_started:bool,
 }
 impl Supervisor{
     pub fn new(profile:Profile)->Self{
         let state=if profile.mode==LaunchMode::Observe{State::Observed}else{State::Stopped};
-        Self{profile,state,desired:false,failures:0,detail:String::new(),child:None,started:None,retry_at:Instant::now(),hint:Arc::new(Mutex::new(None)),unhealthy_since:None,preflight_error:None}
+        Self{profile,state,desired:false,failures:0,detail:String::new(),child:None,started:None,retry_at:Instant::now(),hint:Arc::new(Mutex::new(None)),unhealthy_since:None,preflight_error:None,browser_pid:None,browser_checked:None,browser_started:false}
     }
     pub fn invalid(profile:Profile,reason:String)->Self{let mut s=Self::new(profile);s.state=State::Failed;s.detail=reason.clone();s.preflight_error=Some(reason);s}
     pub fn request_start(&mut self){
         if let Some(reason)=&self.preflight_error{self.state=State::Failed;self.detail=reason.clone();return;}
         if self.profile.mode==LaunchMode::Observe{return;}
-        self.desired=true;self.failures=0;self.retry_at=Instant::now();
+        self.desired=true;self.failures=0;self.retry_at=Instant::now();self.browser_started=false;self.browser_checked=None;
         if self.child.is_none(){self.state=State::Stopped;self.detail.clear();}
     }
     async fn kill_owned(&mut self){
@@ -30,11 +30,23 @@ impl Supervisor{
         }
         self.started=None;self.unhealthy_since=None;
     }
-    pub async fn stop(&mut self){self.desired=false;self.kill_owned().await;self.state=if self.profile.mode==LaunchMode::Observe{State::Observed}else{State::Stopped};}
+    pub async fn stop(&mut self){self.desired=false;self.browser_started=false;self.kill_owned().await;self.state=if self.profile.mode==LaunchMode::Observe{State::Observed}else{State::Stopped};}
     pub fn block_conflict(&mut self){self.desired=false;self.state=State::Failed;self.detail="Endpoint already occupied; use observe mode or stop the existing process".into();}
     pub fn pid(&self)->Option<u32>{self.child.as_ref().and_then(|c|c.id())}
+    pub fn runtime_pid(&self)->Option<u32>{self.pid().or(self.browser_pid)}
+    pub async fn explicit_browser_stop(&mut self)->Result<()>{if !self.profile.browser_watch{self.stop().await;return Ok(());}self.stop().await;let path=std::path::PathBuf::from(&self.profile.executable);tokio::task::spawn_blocking(move||crate::platform::stop_browser(&path)).await??;self.browser_pid=None;self.browser_checked=None;Ok(())}
+    async fn tick_browser(&mut self,gate:&Gate,reachable:Option<bool>){
+        if self.browser_checked.is_some_and(|t|t.elapsed()<Duration::from_secs(3)){return;}self.browser_checked=Some(Instant::now());let path=std::path::PathBuf::from(&self.profile.executable);let selected=path.clone();let result=tokio::task::spawn_blocking(move||crate::platform::browser_pids(&selected)).await;
+        let pids=match result{Ok(Ok(v))=>v,_=>{self.browser_pid=None;self.state=State::Failed;self.detail="Cannot verify installed BrowserOS process; check executable path".into();return;}};
+        self.browser_pid=pids.iter().min().copied();if self.browser_pid.is_some(){self.browser_started=true;self.failures=0;self.state=State::Running;self.detail.clear();return;}
+        if !self.desired{self.state=State::Stopped;return;}if !gate.permits_start(){self.state=State::WaitingForIp;return;}if self.browser_started&&!self.profile.restart{self.desired=false;self.state=State::Stopped;return;}
+        if reachable==Some(true){self.state=State::WaitingForDependency;self.detail="MCP endpoint already responds; no matching BrowserOS process found. Verify executable and endpoint".into();return;}
+        if Instant::now()<self.retry_at{self.state=State::Backoff;return;}if self.failures>=8{self.desired=false;self.state=State::Failed;return;}
+        match tokio::task::spawn_blocking(move||crate::platform::launch_browser(&path)).await{Ok(Ok(()))=>{self.browser_started=true;self.failures=self.failures.saturating_add(1);self.retry_at=Instant::now()+Duration::from_secs(15);self.state=State::Backoff;self.detail="BrowserOS launched; waiting for its process and MCP endpoint".into();},_=>{self.detail="Unable to launch BrowserOS; check installation and permissions".into();self.schedule_retry();}}
+    }
     pub async fn tick(&mut self,gate:&Gate,dependency_ready:bool,stop_on_mismatch:bool,reachable:Option<bool>,vault:&dyn SecretProvider){
         if self.profile.mode==LaunchMode::Observe{return;}
+        if self.profile.browser_watch{self.tick_browser(gate,reachable).await;return;}
         if let Some(child)=self.child.as_mut(){
             match child.try_wait_root(){
                 Ok(Some(status))=>{
@@ -51,7 +63,7 @@ impl Supervisor{
                     if stop_on_mismatch&&!gate.permits_start(){self.kill_owned().await;self.state=State::WaitingForIp;return;}
                     if !dependency_ready{self.kill_owned().await;self.state=State::WaitingForDependency;return;}
                     // Give a fresh process time to initialize before restarting an unhealthy endpoint.
-                    if reachable==Some(false)&&self.started.map(|s|s.elapsed()>=Duration::from_secs(45)).unwrap_or(false){
+                    if reachable==Some(false)&&self.started.map(|s|s.elapsed()>=Duration::from_secs(if self.profile.startup_grace_seconds==0{45}else{self.profile.startup_grace_seconds})).unwrap_or(false){
                         let since=*self.unhealthy_since.get_or_insert_with(Instant::now);
                         if since.elapsed()>=Duration::from_secs(30)&&self.profile.restart{
                             self.kill_owned().await;self.detail="MCP endpoint remained unavailable; restarting owned process".into();self.schedule_retry();return;
@@ -112,7 +124,7 @@ fn build_command(profile:&Profile,vault:&dyn SecretProvider)->Result<TokioComman
     };
     if let Some(cwd)=&profile.cwd{if !cwd.is_dir(){bail!("Working directory not found");}cmd.current_dir(cwd);}
     cmd.envs(&profile.env);
-    for(name,id)in &profile.secret_env{let secret=vault.get(id).context("Missing or unavailable secret")?;let value=std::str::from_utf8(&secret).context("Secret must be UTF-8")?;cmd.env(name,value);}
+    for(name,id)in &profile.secret_env{let secret=vault.get(id).context("Missing or unavailable secret")?;let value=std::str::from_utf8(&secret).context("Secret must be UTF-8")?;if name=="TUNNELDECK_MCP_AUTH_HEADER"&&profile.tunnel.as_ref().is_some_and(|t|t.provider.is_default())&&id==&profile.probe_auth_secret{if !value.bytes().all(|b|b.is_ascii_graphic()){bail!("Invalid static MCP bearer token");}let header=zeroize::Zeroizing::new(format!("Bearer {value}"));cmd.env(name,header.as_str());}else{cmd.env(name,value);}}
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     Ok(crate::owned_process::command(cmd,profile.hide_console))
 }

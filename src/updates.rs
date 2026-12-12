@@ -35,6 +35,11 @@ impl Release{
         let mut matches=self.assets.iter().filter(|a|a.name==expected);let first=matches.next().context("Windows x64 release asset not found")?;if matches.next().is_some(){bail!("Ambiguous Windows x64 release asset");}Ok(first)
     }
 }
+pub fn verified_asset<'a>(release:&'a Release,repo:&str)->Result<&'a str>{
+    let asset=release.asset(repo)?;let expected=asset.digest.as_deref().and_then(|s|s.strip_prefix("sha256:")).context("Release has no SHA-256 asset digest; use manual download")?;
+    if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||asset.size==0||asset.size>200*1024*1024{bail!("Invalid release asset metadata");}
+    Ok(expected)
+}
 pub async fn download(repo:&str,release:&Release,token:Option<&str>,directory:&Path)->Result<PathBuf>{
     download_at(&http()?,API,repo,release,token,directory,approved_redirect).await
 }
@@ -43,8 +48,7 @@ fn approved_redirect(url:&reqwest::Url)->bool{
 }
 async fn download_at(client:&reqwest::Client,api:&str,repo:&str,release:&Release,token:Option<&str>,directory:&Path,redirect_ok:impl Fn(&reqwest::Url)->bool)->Result<PathBuf>{
     allowed_repo(repo)?;parse_tag(&release.tag_name)?;if release.draft||release.prerelease{bail!("Release is not stable");}if repo==CLIENT_REPO&&token.is_some(){bail!("Unexpected token for public release");}
-    let asset=release.asset(repo)?;let expected=asset.digest.as_deref().and_then(|s|s.strip_prefix("sha256:")).context("Release has no SHA-256 asset digest; use manual download")?;
-    if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||asset.size==0||asset.size>200*1024*1024{bail!("Invalid release asset metadata");}
+    let asset=release.asset(repo)?;let expected=verified_asset(release,repo)?;
     fs::create_dir_all(directory)?;
     let url=if api==API&&token.is_none(){format!("https://github.com/{repo}/releases/download/{}/{}",release.tag_name,asset.name)}else{format!("{api}/repos/{repo}/releases/assets/{}",asset.id)};
     let mut request=client.get(url).header("Accept","application/octet-stream");
@@ -87,17 +91,41 @@ pub fn extract_verified(archive:&Path,destination:&Path)->Result<()>{
     }
     fs::rename(staging.path(),destination)?;Ok(())
 }
+// Compare every directory and regular file, including DLLs and auxiliary files. Never execute
+// a pre-existing, unverified installation or overwrite a version with different contents.
+fn installed_tree(root:&Path)->Result<std::collections::BTreeMap<PathBuf,Option<String>>>{
+ let mut files=std::collections::BTreeMap::new();let mut stack=vec![(root.to_path_buf(),0usize)];let mut bytes=0u64;
+ while let Some((dir,depth))=stack.pop(){
+  if depth>16||!crate::sessions::plain_directory(&dir){bail!("Unsafe client directory");}
+  for entry in fs::read_dir(&dir)?{let path=entry?.path();let relative=path.strip_prefix(root)?.to_path_buf();
+   if files.len()>=1024{bail!("Too many installed client entries");}
+   if crate::sessions::plain_directory(&path){files.insert(relative,None);stack.push((path,depth+1));}
+   else if crate::sessions::plain_file(&path){bytes=bytes.checked_add(fs::metadata(&path)?.len()).context("Client size overflow")?;if bytes>500*1024*1024{bail!("Installed client too large");}files.insert(relative,Some(digest_file(&path)?));}
+   else{bail!("Unsafe installed client entry");}
+  }
+ }Ok(files)
+}
 pub async fn install_client(portable:&Path,release:&Release)->Result<PathBuf>{
-    parse_tag(&release.tag_name)?;if release.draft||release.prerelease{bail!("Release is not stable");}
+    let tag=parse_tag(&release.tag_name)?;if release.draft||release.prerelease{bail!("Release is not stable");}
     let root=portable.join("bin/tunnel-client");let target=root.join(&release.tag_name);
-    if target.exists(){bail!("Version already installed; select or remove it manually");}
-    let downloads=portable.join("data/downloads");let archive=download(CLIENT_REPO,release,None,&downloads).await?;
-    extract_verified(&archive,&target)?;
-    let binary=match crate::tunnel::find_binary(&target,"tunnel-client.exe"){Ok(p)=>p,Err(e)=>{let _=fs::remove_dir_all(&target);return Err(e);}};
+    crate::platform::secure_private_directory(&root)?;
+    let downloads=portable.join("data/downloads");crate::platform::secure_private_directory(&downloads)?;let archive=download(CLIENT_REPO,release,None,&downloads).await?;
+    let scratch=tempfile::tempdir_in(&root)?;let extracted=scratch.path().join("verified");
+    extract_verified(&archive,&extracted)?;
+    let binary=crate::tunnel::find_binary(&extracted,"tunnel-client.exe")?;
+    let relative=binary.strip_prefix(&extracted)?.to_path_buf();
     let version=crate::tunnel::version(&binary).await.ok().and_then(|v|semver::Version::parse(&v).ok());
-    let tag=parse_tag(&release.tag_name)?;
-    if !version.map(|v|(v.major,v.minor,v.patch)==(tag.major,tag.minor,tag.patch)&&v.pre.is_empty()).unwrap_or(false){let _=fs::remove_dir_all(&target);bail!("Downloaded client failed its version check");}
-    Ok(binary)
+    if !version.is_some_and(|v|(v.major,v.minor,v.patch)==(tag.major,tag.minor,tag.patch)&&v.pre.is_empty()){bail!("Downloaded client failed its version check");}
+    if target.exists(){
+     if installed_tree(&target)?!=installed_tree(&extracted)?{bail!("Existing client version differs from the verified release; select a trusted existing client or move the conflicting version aside");}
+    }else{fs::rename(&extracted,&target)?;}
+    Ok(target.join(relative))
+}
+#[cfg(test)]#[test]fn installed_client_reuse_requires_exact_tree(){
+ let d=tempfile::tempdir().unwrap();let a=d.path().join("a");let b=d.path().join("b");fs::create_dir(&a).unwrap();fs::create_dir(&b).unwrap();
+ fs::write(a.join("tunnel-client.exe"),b"fixture").unwrap();fs::write(b.join("tunnel-client.exe"),b"fixture").unwrap();assert_eq!(installed_tree(&a).unwrap(),installed_tree(&b).unwrap());
+ fs::write(b.join("extra.dll"),b"unexpected").unwrap();assert_ne!(installed_tree(&a).unwrap(),installed_tree(&b).unwrap());
+ fs::remove_file(b.join("extra.dll")).unwrap();fs::write(b.join("tunnel-client.exe"),b"changed").unwrap();assert_ne!(installed_tree(&a).unwrap(),installed_tree(&b).unwrap());
 }
 pub fn digest_file(path:&Path)->Result<String>{
     let mut f=fs::File::open(path)?;let mut hasher=Sha256::new();let mut buf=[0u8;65536];loop{let n=f.read(&mut buf)?;if n==0{break;}hasher.update(&buf[..n]);}Ok(format!("{:x}",hasher.finalize()))

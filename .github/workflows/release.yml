@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify v0.6.2 responsive desktop, onboarding and transparent auxiliary windows on the exact Portable release.
+# Verify v0.6.3 clean-install workflow, MCP pairs, process ownership and resumable onboarding on the exact Portable release.
 
 on:
   workflow_dispatch:

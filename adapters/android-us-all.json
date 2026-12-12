@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "id": "android-us-all",
+  "name": "Android MCP — us-all",
+  "endpoint": "http://127.0.0.1:9041/mcp",
+  "mode": "observe",
+  "setup_hint": "Node.js 22+, NPX, ADB; authenticated loopback HTTP; read-only by default."
+}

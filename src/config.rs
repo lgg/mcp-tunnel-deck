@@ -28,8 +28,13 @@ pub struct Profile {
     pub auto_start: bool,
     pub restart: bool,
     pub hide_console: bool,
+    #[serde(skip_serializing_if="is_false")] pub stop_with_tunnel: bool,
+    #[serde(skip_serializing_if="is_false")] pub browser_watch: bool,
+    #[serde(skip_serializing_if="is_zero")] pub startup_grace_seconds: u64,
 }
 
+fn is_false(value:&bool)->bool{!*value}
+fn is_zero(value:&u64)->bool{*value==0}
 impl Profile {
     pub fn endpoint_url(&self) -> Result<reqwest::Url> {
         crate::discovery::validate_origin(&self.endpoint, self.origin, self.lan_authorized)
@@ -54,6 +59,8 @@ impl Profile {
             }
         }
         if !self.probe_auth_secret.is_empty(){if self.endpoint.is_empty()||self.probe_auth_secret.len()>100||!self.probe_auth_secret.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')){bail!("Invalid MCP probe secret reference");}}
+        if self.startup_grace_seconds>300{bail!("Startup grace exceeds five minutes");}
+        if self.browser_watch&&(self.origin!=crate::discovery::Origin::Local||self.tunnel.is_some()||self.mode!=LaunchMode::Direct||!self.args.is_empty()||!self.shell_command.is_empty()||!self.env.is_empty()||!self.secret_env.is_empty()||!Path::new(&self.executable).is_absolute()){bail!("Browser monitoring requires an explicitly selected local BrowserOS executable without custom arguments");}
         match self.mode {
             LaunchMode::Direct if self.tunnel.is_none() && self.executable.trim().is_empty() => bail!("Executable is required"),
             LaunchMode::Cmd | LaunchMode::PowerShell if self.shell_command.trim().is_empty() => bail!("Shell command is required"),
@@ -139,7 +146,7 @@ impl Config {
         Ok(order)
     }
     pub fn load(path: &Path) -> Result<Self> {
-        if !path.exists() { return Ok(Self::default()); }
+        if !path.exists() { let mut fresh=Self::default();fresh.profiles.clear();return Ok(fresh); }
         if !crate::sessions::plain_file(path){bail!("Configuration is not a regular file");}
         if fs::metadata(path)?.len()>4*1024*1024 {bail!("Config exceeds size limit");}
         let value: Self = serde_json::from_slice(&fs::read(path)?).context("Invalid config; original has not been changed")?;
@@ -221,3 +228,5 @@ mod lan_profile_tests {
         cfg.validate().unwrap();
     }
 }
+
+#[cfg(test)]#[test]fn fresh_install_has_no_fake_configured_profiles(){let d=tempfile::tempdir().unwrap();assert!(Config::load(&d.path().join("config.json")).unwrap().profiles.is_empty());let p:Profile=serde_json::from_value(serde_json::json!({"id":"old","name":"Old"})).unwrap();assert!(!p.stop_with_tunnel);assert!(!p.browser_watch);assert_eq!(p.startup_grace_seconds,0);}

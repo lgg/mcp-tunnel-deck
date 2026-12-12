@@ -17,7 +17,7 @@ impl ClientSettings{
             ClientMode::External=>self.external_exe.clone(),
             ClientMode::Managed=>{crate::updates::parse_tag(&self.managed_version)?;find_binary(&portable.join("bin/tunnel-client").join(&self.managed_version),"tunnel-client.exe")?}
         };
-        if !path.is_absolute()||!path.is_file(){bail!("Select a valid tunnel-client executable or install the managed client");}
+        if !path.is_absolute()||!crate::sessions::plain_file(&path){bail!("Select a valid tunnel-client executable or install the managed client");}
         Ok(path)
     }
 }
@@ -81,6 +81,7 @@ pub(crate) fn prepare_openai_route(profile:&Profile,settings:&ClientSettings,por
     for(key,id)in [("CONTROL_PLANE_TUNNEL_ID",&t.tunnel_id_secret),("CONTROL_PLANE_API_KEY",&t.api_key_secret)]{
         if !id.is_empty(){p.env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.insert(key.into(),id.clone());}
     }
+    if p.origin==crate::discovery::Origin::Local&&!p.probe_auth_secret.is_empty()&&t.profile_file.is_none(){p.env.retain(|key,_|!key.eq_ignore_ascii_case("TUNNELDECK_MCP_AUTH_HEADER"));p.secret_env.retain(|key,_|!key.eq_ignore_ascii_case("TUNNELDECK_MCP_AUTH_HEADER"));p.args.extend(["--mcp.extra-headers".into(),"Authorization: env:TUNNELDECK_MCP_AUTH_HEADER".into(),"--mcp.oauth-discovery=disabled".into()]);p.secret_env.insert("TUNNELDECK_MCP_AUTH_HEADER".into(),p.probe_auth_secret.clone());}
     p.hide_console=true;Ok(p)
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
@@ -161,7 +162,7 @@ pub(crate) async fn health_openai(binding:&Binding)->Result<bool>{
 }
 /// Collect a bounded amount of output concurrently. The child is owned by this
 /// future and killed on timeout, cancellation or excessive output.
-async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Duration)->Result<std::process::Output>{
+pub(crate) async fn bounded_output(mut cmd:tokio::process::Command,limit:usize,timeout:Duration)->Result<std::process::Output>{
     use tokio::io::AsyncReadExt;
     use std::process::Stdio;
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
