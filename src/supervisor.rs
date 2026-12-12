@@ -30,7 +30,8 @@ impl Supervisor{
         }
         self.started=None;self.unhealthy_since=None;
     }
-    pub async fn stop(&mut self){self.desired=false;self.browser_started=false;self.kill_owned().await;self.state=if self.profile.mode==LaunchMode::Observe{State::Observed}else{State::Stopped};}
+    pub(crate) fn begin_stop(&mut self)->Option<OwnedChild>{self.desired=false;self.browser_started=false;self.started=None;self.unhealthy_since=None;self.state=if self.profile.mode==LaunchMode::Observe{State::Observed}else{State::Stopped};let mut child=self.child.take();if let Some(child)=&mut child{let _=child.terminate();}child}
+    pub async fn stop(&mut self){if let Some(mut child)=self.begin_stop(){let _=tokio::time::timeout(Duration::from_secs(5),child.wait_root()).await;}}
     pub fn block_conflict(&mut self){self.desired=false;self.state=State::Failed;self.detail="Endpoint already occupied; use observe mode or stop the existing process".into();}
     pub fn pid(&self)->Option<u32>{self.child.as_ref().and_then(|c|c.id())}
     pub fn runtime_pid(&self)->Option<u32>{self.pid().or(self.browser_pid)}

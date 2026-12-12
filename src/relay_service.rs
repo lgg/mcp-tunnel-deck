@@ -9,12 +9,14 @@ use tokio::task::JoinHandle;
 use axum::{Router,Json,extract::Request,http::StatusCode,middleware::{self,Next},response::{IntoResponse,Response},routing::get};
 
 #[derive(Clone)]
-struct Shared{queue:Arc<Mutex<Queue>>,config:Arc<RelayConfig>,alive:Arc<AtomicBool>,authorization:Arc<Mutex<Authorization>>}
+struct Shared{queue:Arc<Mutex<Queue>>,config:Arc<RelayConfig>,alive:Arc<AtomicBool>,admitting:Arc<AtomicBool>,authorization:Arc<Mutex<Authorization>>}
 impl Shared{
     fn with_queue<T>(&self,f:impl FnOnce(&mut Queue)->Result<T>)->Result<T>{let mut q=self.queue.lock().map_err(|_|anyhow::anyhow!("Queue lock unavailable"))?;f(&mut q)}
     fn allowed(&self)->bool{self.authorization.lock().map(|a|a.permits()).unwrap_or(false)}
-    fn ready(&self)->bool{self.alive.load(Ordering::Acquire)&&self.allowed()&&self.with_queue(|q|q.paused()).is_ok()}
+    fn ready(&self)->bool{self.alive.load(Ordering::Acquire)&&self.admitting.load(Ordering::Acquire)&&self.allowed()&&self.with_queue(|q|q.paused()).is_ok_and(|paused|!paused)}
     fn check_schedule(&self)->Result<()>{if !self.ready(){anyhow::bail!("Relay is not ready or IP guard is waiting");}Ok(())}
+    fn schedule<T>(&self,f:impl FnOnce(&mut Queue)->Result<T>)->Result<T>{self.with_queue(|q|{anyhow::ensure!(self.alive.load(Ordering::Acquire)&&self.admitting.load(Ordering::Acquire)&&self.allowed(),"Relay is not admitting tasks");f(q)})}
+    fn claim(&self)->Result<Option<Claimed>>{self.with_queue(|q|{if !self.alive.load(Ordering::Acquire)||!self.admitting.load(Ordering::Acquire)||!self.allowed(){return Ok(None);}q.claim(relay::now())})}
 }
 #[derive(Clone)]
 struct RelayServer{shared:Shared,tool_router:ToolRouter<Self>}
@@ -36,11 +38,11 @@ impl RelayServer{
     }
     #[tool(description="Schedule a read-only one-shot Neo connectivity probe. Reuse a request key only to retry the same request.")]
     fn schedule_probe(&self,Parameters(a):Parameters<ProbeArgs>)->std::result::Result<CallToolResult,McpError>{
-        reply((||{self.shared.check_schedule()?;self.shared.with_queue(|q|Ok(serde_json::to_value(q.schedule("probe","","",&a.request_key,a.delay_seconds,5,relay::now())?)?))})())
+        reply((||{self.shared.check_schedule()?;self.shared.schedule(|q|Ok(serde_json::to_value(q.schedule("probe","","",&a.request_key,a.delay_seconds,5,relay::now())?)?))})())
     }
     #[tool(description="Schedule one locally configured fixed message for an approved alias. Do not use for repeated or limit-bypassing jobs. Dry-run does not write.")]
     fn schedule_chat_message(&self,Parameters(a):Parameters<ChatArgs>)->std::result::Result<CallToolResult,McpError>{
-        reply((||{let s=&self.shared;s.check_schedule()?;if !s.config.chat_enabled{anyhow::bail!("Chat scheduling disabled locally");}let target=s.config.targets.get(&a.target).context("Unknown local target alias")?;let fp=target.fingerprint()?;s.with_queue(|q|Ok(serde_json::to_value(q.schedule("chat",&a.target,&fp,&a.request_key,a.delay_seconds,target.max_per_day,relay::now())?)?))})())
+        reply((||{let s=&self.shared;s.check_schedule()?;if !s.config.chat_enabled{anyhow::bail!("Chat scheduling disabled locally");}let target=s.config.targets.get(&a.target).context("Unknown local target alias")?;let fp=target.fingerprint()?;s.schedule(|q|Ok(serde_json::to_value(q.schedule("chat",&a.target,&fp,&a.request_key,a.delay_seconds,target.max_per_day,relay::now())?)?))})())
     }
     #[tool(description="Get a persistent job by ID. Success means observed submission, not completion of the chat response.")]
     fn get_job(&self,Parameters(a):Parameters<JobArgs>)->std::result::Result<CallToolResult,McpError>{reply(self.shared.with_queue(|q|Ok(serde_json::to_value(q.get(&a.job_id)?.context("Unknown job ID")?)?)))}
@@ -63,7 +65,7 @@ impl RelayRuntime{
         let listener=tokio::net::TcpListener::bind(("127.0.0.1",config.port)).await.context("Relay port is unavailable")?;
         let queue=Queue::open(path)?;queue.recover()?;
         if !authorization.permits(){anyhow::bail!("IP authorization expired before Relay startup");}
-        let shared=Shared{queue:Arc::new(Mutex::new(queue)),config:Arc::new(config),alive:Arc::new(AtomicBool::new(true)),authorization:Arc::new(Mutex::new(authorization))};
+        let shared=Shared{queue:Arc::new(Mutex::new(queue)),config:Arc::new(config),alive:Arc::new(AtomicBool::new(true)),admitting:Arc::new(AtomicBool::new(true)),authorization:Arc::new(Mutex::new(authorization))};
         let s=shared.clone();
         let service=StreamableHttpService::new(move||Ok(RelayServer::new(s.clone())),LocalSessionManager::default().into(),Default::default());
         let h=shared.clone();let r=shared.clone();
@@ -82,11 +84,14 @@ impl RelayRuntime{
     pub(crate) fn schedule_local(&self,kind:&str,target:&str,key:&str,delay:i64)->Result<relay::Job>{
         self.shared.check_schedule()?;
         match kind{
-            "probe" if target.is_empty()=>self.shared.with_queue(|q|q.schedule("probe","","",key,delay,5,relay::now())),
-            "chat"=>{if !self.shared.config.chat_enabled{anyhow::bail!("Chat scheduling disabled locally");}let approved=self.shared.config.targets.get(target).context("Unknown local target alias")?;let fp=approved.fingerprint()?;self.shared.with_queue(|q|q.schedule("chat",target,&fp,key,delay,approved.max_per_day,relay::now()))},
+            "probe" if target.is_empty()=>self.shared.schedule(|q|q.schedule("probe","","",key,delay,5,relay::now())),
+            "chat"=>{if !self.shared.config.chat_enabled{anyhow::bail!("Chat scheduling disabled locally");}let approved=self.shared.config.targets.get(target).context("Unknown local target alias")?;let fp=approved.fingerprint()?;self.shared.schedule(|q|q.schedule("chat",target,&fp,key,delay,approved.max_per_day,relay::now()))},
             _=>anyhow::bail!("Unknown task kind")
         }
     }
+    pub(crate) fn quiesce_if_idle(&self)->Result<bool>{let q=match self.shared.queue.try_lock(){Ok(q)=>q,Err(std::sync::TryLockError::WouldBlock)=>return Ok(false),Err(_)=>anyhow::bail!("Queue lock unavailable")};if q.has_running()?{return Ok(false);}self.shared.admitting.store(false,Ordering::Release);Ok(true)}
+    pub(crate) fn resume_admission(&self){self.shared.admitting.store(true,Ordering::Release);}
+    pub(crate) fn try_snapshot(&self)->Result<Option<(bool,Vec<relay::Job>)>>{match self.shared.queue.try_lock(){Ok(q)=>Ok(Some((q.paused()?,q.list(100)?))),Err(std::sync::TryLockError::WouldBlock)=>Ok(None),Err(_)=>anyhow::bail!("Queue lock unavailable")}}
     pub fn jobs(&self)->Result<Vec<relay::Job>>{self.shared.with_queue(|q|q.list(100))}
     pub fn paused(&self)->Result<bool>{self.shared.with_queue(|q|q.paused())}
     pub fn pause(&self,value:bool)->Result<()>{self.shared.with_queue(|q|q.set_paused(value))}
@@ -109,7 +114,7 @@ async fn worker_loop(s:Shared){
     loop{
         if !s.alive.load(Ordering::Acquire){return;}
         if !s.allowed(){tokio::time::sleep(Duration::from_millis(500)).await;continue;}
-        let claimed=match s.with_queue(|q|q.claim(relay::now())){Ok(v)=>v,Err(_)=>return};
+        let claimed=match s.claim(){Ok(v)=>v,Err(_)=>return};
         if let Some(item)=claimed{
             let(status,detail)=if !s.allowed(){("retry","ip_guard_blocked")}
                 else if item.job.kind=="probe"{dispatch(&s,&s.config.neo_url,PROBE,true).await}
@@ -208,3 +213,5 @@ mod tests{
     #[test]fn decodes_only_known_outcomes(){assert_eq!(decode(json!({"ok":true,"value":{"status":"succeeded","reason":"neo_reachable"}})),Some(("succeeded","neo_reachable")));assert!(decode(json!({"status":"succeeded","reason":"arbitrary"})).is_none());}
     #[test]fn message_is_json_literal(){let t=Target{message:"quote \" newline\nend".into(),..Target::default()};let code=chat_code(&t).unwrap();assert!(code.contains("quote \\\" newline\\nend"));}
 }
+
+#[cfg(test)]#[tokio::test]async fn quiescence_fences_claims_and_admission(){let d=tempfile::tempdir().unwrap();let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let port=listener.local_addr().unwrap().port();drop(listener);let mut cfg=RelayConfig::default();cfg.port=port;if cfg.neo_url==format!("http://127.0.0.1:{port}/mcp"){cfg.neo_url="http://127.0.0.1:9011/mcp".into();}let r=RelayRuntime::start_guarded(cfg,&d.path().join("q"),Authorization::Disabled).await.unwrap();r.pause(true).unwrap();assert!(!r.shared.ready());r.pause(false).unwrap();assert!(r.quiesce_if_idle().unwrap());assert!(r.schedule_local("probe","","blocked",5).is_err());assert!(r.shared.claim().unwrap().is_none());r.resume_admission();assert!(r.schedule_local("probe","","accepted",5).is_ok());r.stop().await;}

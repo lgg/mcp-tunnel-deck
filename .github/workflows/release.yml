@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify v0.7.1: post-release audit of asynchronous UI, Relay, discovery, LAN prefixes and runtime performance.
+# Verify v0.7.2: transactional Relay admission, immutable sessions, review tokens and bounded owned process stops.
 
 on:
   workflow_dispatch:

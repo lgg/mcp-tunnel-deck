@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.7.2 — Transactional reliability and bounded process stops
+
+- Fence Relay queue admission and worker claims during settings changes; query actual running work and prioritize outstanding jobs.
+- Return an explicit rejection while startup is held; avoid waiting on a busy queue mutex for status snapshots.
+- Preserve immutable session write snapshots and atomically switch session controls after loading metadata.
+- Bind handoff sending to the exact reviewed preview token and manual web evidence to the configuration revision.
+- Terminate owned processes in dependency order and await root exits concurrently during bulk stops, updates and configuration replacement.
+- Add regression coverage; physical/live acceptance remains separate (#26).
+
 ## v0.7.1 — Runtime and asynchronous workflow reliability
 
 - Preserve newer drafts during autosave acknowledgement and avoid false external-change conflicts.
