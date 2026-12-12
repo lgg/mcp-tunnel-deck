@@ -357,5 +357,10 @@
   "probe_non_mcp": "Non-MCP HTTP response",
   "public_updates_hint": "Public stable releases can be checked and downloaded without a GitHub token.",
   "shell_root_unresponsive": "Dashboard not responding · use Exit",
-  "shell_quitting": "Stopping TunnelDeck…"
+  "shell_quitting": "Stopping TunnelDeck…",
+  "configuration_changed": "Saved configuration changed. Reload or discard the draft before saving.",
+  "unsaved": "Unsaved changes",
+  "adapters": "Launch adapters",
+  "mcp_origin": "MCP source",
+  "provider": "Tunnel provider"
 }

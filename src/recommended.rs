@@ -1,8 +1,8 @@
 //! Bundled, data-only recommendations. Discovery never installs packages or exposes a tunnel.
 use anyhow::{bail,Result};
-use serde::Deserialize;
+use serde::{Deserialize,Serialize};
 use std::{collections::BTreeSet,path::PathBuf};
-#[derive(Clone,Debug,Deserialize)]
+#[derive(Clone,Debug,Deserialize,Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recommendation{
  pub id:String,pub name:String,pub category:String,pub source:String,pub install:String,pub releases:String,
@@ -184,3 +184,18 @@ pub async fn resolve_windows_asset(id:&str)->Result<Option<String>>{
 
 pub fn executable_evidence(value:&str)->bool{let path=std::path::Path::new(value);if path.is_absolute(){return crate::sessions::plain_file(path);}if path.components().count()!=1{return false;}let name=path.file_stem().and_then(|s|s.to_str()).unwrap_or("");prerequisite_on_path(name)}
 #[cfg(test)]#[test]fn versioned_manifest_rejects_unknown_schema(){assert!(parse_manifest(r#"{"schema":2,"entries":[]}"#).is_err());assert!(parse_manifest(r#"{"schema":1,"entries":[]}"#).is_ok());}
+
+#[cfg(test)]
+mod frontend_contract_tests {
+ use super::*;
+ #[test]
+ fn recommendation_catalog_roundtrips_over_desktop_ipc() {
+  let original=bundled().unwrap();
+  let payload=serde_json::to_value(&original).unwrap();
+  let decoded:Vec<Recommendation>=serde_json::from_value(payload.clone()).unwrap();
+  assert_eq!(decoded.len(),original.len());
+  validate_rows(&decoded).unwrap();
+  assert_eq!(serde_json::to_value(decoded).unwrap(),payload);
+  assert!(payload.as_array().unwrap().iter().any(|r|r["id"]=="docker-hub" && r["endpoint"]==""));
+ }
+}

@@ -1,0 +1,283 @@
+//! Tauri desktop boundary. All service/process ownership stays in the Rust controller.
+use anyhow::{anyhow,bail,Context,Result};
+use mcp_tunnel_deck::{config::{Config,Profile},controller::{Action,Controller,Snapshot},discovery,mcp_health,web_confirmation::Consumer,checkpoint::Checkpoint,runner,handoff_backend,sessions,tunnel,recommended,replace_app,i18n::Catalog,vault::{DpapiVault,SecretProvider}};
+use serde::{de::DeserializeOwned,Serialize};
+use serde_json::{json,Value};
+use std::{fs,path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,Ordering}},time::{Duration,Instant,SystemTime}};
+use tauri::{AppHandle,Manager,WebviewWindow,WebviewWindowBuilder,WebviewUrl,PhysicalPosition,RunEvent,WindowEvent};
+use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
+
+const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
+struct Desktop{
+ controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
+ ready:AtomicU8,tray:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,
+ transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,handoff_backend::Settings,String)>>,
+ save_inflight:Mutex<Option<(u64,Instant)>>,
+ autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,
+}
+impl Desktop{
+ fn snapshot(&self)->Result<Snapshot>{self.controller.snapshot.try_lock().map(|s|s.clone()).map_err(|_|anyhow!("Runtime snapshot busy; try again"))}
+ fn config(&self,s:&Snapshot)->Config{s.saved_config.clone().unwrap_or_else(||self.initial.clone())}
+ fn send(&self,a:Action)->Result<Value>{if self.quitting.load(Ordering::Acquire){bail!("TunnelDeck is shutting down");}self.controller.tx.send(a).map_err(|_|anyhow!("Controller unavailable"))?;Ok(json!({"accepted":true}))}
+ fn editable(&self,s:&Snapshot)->Result<()>{if s.startup_pending||s.updates.busy||s.updates.exit_for_update||self.quitting.load(Ordering::Acquire){bail!("Configuration is locked during startup/update/shutdown");}Ok(())}
+}
+type Shared=Arc<Desktop>;
+fn field<T:DeserializeOwned>(v:&Value,key:&str)->Result<T>{serde_json::from_value(v.get(key).cloned().ok_or_else(||anyhow!("Missing field: {key}"))?).with_context(||format!("Invalid field: {key}"))}
+fn val<T:Serialize>(v:T)->Result<Value>{Ok(serde_json::to_value(v)?)}
+fn stamp(t:SystemTime)->u64{t.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()}
+fn entry_state(state:mcp_tunnel_deck::supervisor::State)->&'static str{use mcp_tunnel_deck::supervisor::State::*;match state{Observed=>"external",Stopped=>"stopped",WaitingForIp=>"waiting",WaitingForDependency=>"dependency",Running=>"running",Backoff=>"backoff",Failed=>"failed"}}
+fn view(s:&Snapshot,c:&Config,full:bool)->Value{
+ let rows:Vec<_>=s.entries.iter().map(|e|{
+  let health=if e.provider.is_some(){e.tunnel_ready}else{e.reachable};
+  let mut v=json!({"id":e.id,"name":e.name,"state":entry_state(e.state),"desired":e.desired,"healthy":health,"provider":e.provider.map(|p|p.label()),"mcp":e.mcp_status.map(|p|p.key())});
+  let marks:Vec<_>=Consumer::ALL.iter().map(|v|{let mark=s.web_confirmations.as_ref().and_then(|store|store.get(&e.id,*v));json!({"consumer":v,"label":v.label(),"docs":v.docs(),"guidance":v.guidance(),"checked":mark.is_some(),"at":mark.map(|m|m.confirmed_at),"stale":mark.and_then(|m|m.stale).map(|r|r.key())})}).collect();v["confirmations"]=json!(marks);
+  if full{v["pid"]=json!(e.pid);v["endpoint"]=json!(e.endpoint);v["detail"]=json!(e.detail);v["failures"]=json!(e.failures);}
+  v
+ }).collect();
+ let mut out=json!({"version":env!("CARGO_PKG_VERSION"),"revision":s.config_revision,"dark":c.dark,"locale":c.locale,"entries":rows,
+ "gate":match s.gate{mcp_tunnel_deck::gate::Gate::Disabled=>"disabled",mcp_tunnel_deck::gate::Gate::Allowed(_)=>"ip_allowed",mcp_tunnel_deck::gate::Gate::Mismatch(_)=>"ip_mismatch",mcp_tunnel_deck::gate::Gate::Unavailable=>"ip_unavailable"},
+ "startupPending":s.startup_pending,"busy":s.updates.busy,"exitForUpdate":s.updates.exit_for_update});
+ if !full{return out;}
+ let records:Vec<_>=s.mcp_records.iter().map(|(k,r)|json!({"endpoint":k.endpoint,"origin":k.origin,"secret":k.secret_ref,"status":r.status.key(),"at":stamp(r.checked_at()),"success":r.last_success.map(stamp),"fresh":r.fresh(c.mcp_checks.stale_after())})).collect();
+ let pending:Vec<_>=s.mcp_pending.iter().map(|k|json!({"endpoint":k.endpoint,"origin":k.origin,"secret":k.secret_ref})).collect();
+ let remote:Vec<_>=s.remote_records.iter().map(|((url,secret),(status,at))|json!({"url":url,"secret":secret,"status":status.key(),"at":stamp(*at)})).collect();
+ let info=|i:&discovery::ServerInfo|json!({"name":i.name,"version":i.version,"protocol":i.protocol_version,"capabilities":i.capabilities,"tools":i.tools,"resources":i.resources,"prompts":i.prompts,"transport":format!("{:?}",i.transport),"complete":i.metadata_complete});
+ let release=|r:&mcp_tunnel_deck::updates::Release|json!({"tag":r.tag_name,"body":r.body});
+ out["config"]=json!(c);out["message"]=json!(s.message);out["records"]=json!(records);out["pending"]=json!(pending);out["remote"]=json!(remote);out["remotePending"]=json!(s.remote_pending);out["webError"]=json!(s.web_confirmation_error);
+ out["relay"]=json!({"enabled":s.relay.enabled,"desired":s.relay.desired,"alive":s.relay.alive,"paused":s.relay.paused,"jobs":s.relay.jobs,"error":s.relay.error});
+ out["updates"]=json!({"client":s.updates.latest_client.as_ref().map(release),"app":s.updates.latest_app.as_ref().map(release),"version":s.updates.version,"message":s.updates.message,"busy":s.updates.busy,"staged":s.updates.staged,"stagedVersion":s.updates.staged_version});
+ out["discovery"]=json!({"scanning":s.scanning,"found":s.found.iter().map(|f|json!({"endpoint":f.endpoint,"pid":f.pid,"process":f.process,"status":f.status.key(),"info":f.info.as_ref().map(info)})).collect::<Vec<_>>(),"inspector":s.inspector.as_ref().map(info),"endpoint":s.inspector_endpoint,"status":s.inspector_status.map(|p|p.key())});
+ out["docker"]=json!({"status":s.docker_status,"busy":s.docker_probe_busy,"error":s.docker_probe_error,"profiles":s.docker_inventory.as_ref().map(|d|d.profiles.iter().map(|p|json!({"id":p.id,"servers":p.servers.iter().map(|v|json!({"name":v.name,"kind":v.kind})).collect::<Vec<_>>()})).collect::<Vec<_>>()),"probe":s.docker_probe.as_ref().map(|p|json!({"profile":p.profile,"server":p.server,"tools":p.tools}))});
+ out["runner"]=json!({"active":s.runner_active,"paused":s.runner_pause_requested,"message":s.runner_message,"handoffBusy":s.handoff_busy,"handoffResult":s.handoff_result,"handoffError":s.handoff_error,"handoffOwner":s.handoff_owner});
+ out["events"]=json!(s.events);out["doctorBusy"]=json!(s.doctor_busy);out
+}
+fn open_https(input:&str)->Result<Value>{
+ let url=reqwest::Url::parse(input)?;
+ if url.scheme()!="https"||!url.username().is_empty()||url.password().is_some()||url.host_str().is_none(){bail!("Only explicit HTTPS documentation links are supported");}
+ #[cfg(windows)]{
+  use windows_sys::Win32::UI::{Shell::ShellExecuteW,WindowsAndMessaging::SW_SHOWNORMAL};
+  let verb:Vec<u16>="open".encode_utf16().chain(Some(0)).collect();let address:Vec<u16>=url.as_str().encode_utf16().chain(Some(0)).collect();
+  let r=unsafe{ShellExecuteW(std::ptr::null_mut(),verb.as_ptr(),address.as_ptr(),std::ptr::null(),std::ptr::null(),SW_SHOWNORMAL)};
+  if r as isize<=32{bail!("Could not open browser");}
+ }
+ #[cfg(not(windows))]bail!("This release supports Windows only");
+ #[allow(unreachable_code)]Ok(Value::Null)
+}
+fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
+ let main=label==MAIN;
+ if !main&&!matches!(op,"snapshot"|"catalog"|"start_all"|"stop_all"){bail!("This operation is available only in the main window");}
+ let s=d.snapshot()?;let c=d.config(&s);let id=||field::<String>(&p,"id");
+ let session=||field::<String>(&p,"session");
+ let store=sessions::SessionStore::new(&d.root);
+ match op{
+ "snapshot"=>Ok(view(&s,&c,main)),
+ "catalog"=>{let locale=if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale};let catalog=Catalog::load_portable(&locale,&d.portable,&d.root).or_else(|_|Catalog::builtin("en"))?;Ok(json!({"strings":catalog.dictionary(),"locales":mcp_tunnel_deck::i18n::available_portable(&d.portable,&d.root),"system":mcp_tunnel_deck::platform::system_locale()}))},
+ "start_all"=>d.send(Action::StartAll),"stop_all"=>d.send(Action::StopAll),"restart_all"=>d.send(Action::RestartAll),
+ "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"restart"=>d.send(Action::Restart(id()?)),
+ "save_config"=>{d.editable(&s)?;let expected=field::<u64>(&p,"revision")?;if expected!=s.config_revision{bail!("Configuration changed; reload before saving");}let next:Config=field(&p,"config")?;next.validate()?;let mut pending=d.save_inflight.lock().map_err(|_|anyhow!("Save lock unavailable"))?;if pending.as_ref().is_some_and(|(r,t)|*r==expected&&t.elapsed()<Duration::from_secs(8)){bail!("A configuration save is pending");}let canonical=serde_json::to_value(&next)?;d.send(Action::Apply(next))?;*pending=Some((expected,Instant::now()));Ok(json!({"accepted":true,"config":canonical}))},
+ "default_profile"=>val(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Default::default()}),
+ "new_tunnel"=>{let cfg:Config=field(&p,"config")?;let local:Option<String>=field(&p,"local")?;val(tunnel::new_binding(&cfg,local.as_deref())?)},
+ "import_openai"=>{let cfg:Config=field(&p,"config")?;let mut next=cfg;let mut count=0;for entry in tunnel::default_inventory()?{if tunnel::add_observed(&mut next,&entry)?{count+=1;}}Ok(json!({"config":next,"count":count}))},
+ "draft_keys"=>{let profiles:Vec<Profile>=field(&p,"profiles")?;if profiles.len()>100{bail!("Too many profiles");}d.send(Action::DraftKeys(profiles.iter().filter_map(|p|mcp_health::Key::of(p).map(|k|(p.id.clone(),k))).collect()))},
+ "test_mcp"=>{let profile:Profile=field(&p,"profile")?;let manual:bool=field(&p,"manual")?;profile.endpoint_url()?;d.send(Action::TestMcp(profile,manual))},
+ "inspect_saved"=>d.send(Action::InspectProfile(id()?)),"scan"=>d.send(Action::Scan),"inspect"=>{let endpoint=field::<String>(&p,"endpoint")?;discovery::validate_endpoint(&endpoint)?;d.send(Action::Inspect(endpoint))},
+ "test_remote"=>{let profile:Profile=field(&p,"profile")?;let t=profile.tunnel.context("Missing tunnel")?;if t.provider.is_default(){bail!("OpenAI private routes do not support public HTTPS testing");}if !t.remote_probe_secret.is_empty()&&t.remote_probe_secret.eq_ignore_ascii_case(&profile.probe_auth_secret){bail!("Use separate origin and remote credentials");}discovery::validate_remote(&t.remote_url)?;d.send(Action::TestRemote(t.remote_url,t.remote_probe_secret))},
+ "confirm_web"=>d.send(Action::ConfirmWeb(id()?,field(&p,"consumer")?,field(&p,"confirmed")?)),
+ "generate_route"=>{d.editable(&s)?;let id=format!("lan-route-{}",uuid::Uuid::new_v4().simple());let token=zeroize::Zeroizing::new(mcp_tunnel_deck::lan_forwarder::new_capability());DpapiVault::new(d.root.join("secrets")).put(&id,token.as_bytes())?;Ok(json!(id))},
+ "route_url"=>{let reference:String=field(&p,"reference")?;let port:u16=field(&p,"port")?;let token=DpapiVault::new(d.root.join("secrets")).get(&reference)?;val(mcp_tunnel_deck::lan_forwarder::route_url(port,std::str::from_utf8(&token)?)?)},
+ "gemini_config"=>val(mcp_tunnel_deck::tunnel_provider::gemini_config(&field(&p,"profile")?)?),
+ "save_secret"=>{d.editable(&s)?;let reference:String=field(&p,"reference")?;let token=zeroize::Zeroizing::new(field::<String>(&p,"value")?);DpapiVault::new(d.root.join("secrets")).put(&reference,token.as_bytes())?;d.send(Action::SecretChanged(reference))},
+ "relay_start"=>d.send(Action::RelayStart),"relay_stop"=>d.send(Action::RelayStop),"relay_pause"=>d.send(Action::RelayPause(field(&p,"paused")?)),"relay_cancel"=>d.send(Action::RelayCancel(id()?)),"relay_resolve"=>d.send(Action::RelayResolve(id()?)),
+ "recommendations"=>val(recommended::load_extensions(&d.root.join("catalog"))?),
+ "adapters"=>{let mut rows=Vec::new();for a in mcp_tunnel_deck::adapter::portable_adapters(&d.portable,&d.root)?{rows.push(a.profile()?);}val(rows)},
+ "resolve_asset"=>{let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;val(runtime.block_on(recommended::resolve_windows_asset(&id()?))?)},
+ "docker_inventory"=>d.send(Action::DockerInventory),"docker_probe"=>{if !field::<bool>(&p,"confirmed")?{bail!("Confirm the Docker probe");}d.send(Action::DockerProbe(id()?))},
+ "sessions"=>val(store.list()?),
+ "session_new"=>Ok(json!({"id":uuid::Uuid::new_v4().simple().to_string(),"checkpoint":Checkpoint::default(),"runner":runner::Settings::default(),"backend":handoff_backend::Settings::default()})),
+ "session_load"=>{let id=session()?;let cp=if id==sessions::LEGACY&&!store.list()?.iter().any(|(i,_)|i==&id){Checkpoint::default()}else{store.load(&id)?};Ok(json!({"id":id,"checkpoint":cp,"runner":runner::Settings::load(&d.root,&id)?,"backend":handoff_backend::Settings::load(&d.root,&id)?}))},
+ "session_save"=>{d.editable(&s)?;let id=session()?;if s.runner_active.as_deref()==Some(id.as_str())||s.handoff_busy{bail!("Session is active");}store.save(&id,&field(&p,"checkpoint")?)?;Ok(Value::Null)},
+ "session_export"=>val(store.handoff(&session()?,&field(&p,"checkpoint")?)?),
+ "runner_report"=>{let id=session()?;let report=store.report(&id)?;report.validate(&id,mcp_tunnel_deck::relay::now())?;val(report)},
+ "runner_state"=>{let id=session()?;Ok(json!({"state":runner::state(&d.root,&id)?,"history":runner::history(&d.root,&id)?}))},
+ "runner_save"|"runner_dry"|"runner_start"=>{d.editable(&s)?;let id=session()?;if s.runner_active.is_some()||s.handoff_busy{bail!("A runner or summary is active");}let settings:runner::Settings=field(&p,"settings")?;settings.validate()?;if op=="runner_dry"{runner::dry_run(&d.root,&id,&settings)?;return Ok(Value::Null);}if op=="runner_start"{if !field::<bool>(&p,"confirmed")?{bail!("Confirm local process execution");}store.save(&id,&field(&p,"checkpoint")?)?;}else{store.load(&id)?;}settings.save(&d.root,&id)?;if op=="runner_start"{d.send(Action::StartRunner(id,settings))}else{Ok(Value::Null)}},
+ "runner_ack"=>{d.editable(&s)?;if s.runner_active.is_some(){bail!("Runner is active");}runner::acknowledge(&d.root,&session()?)?;Ok(Value::Null)},
+ "runner_pause"=>d.send(Action::PauseRunner(field(&p,"paused")?)),"runner_stop"=>d.send(Action::StopRunner),
+ "codex_thread"=>val(mcp_tunnel_deck::codex_adapter::load_thread(&d.root,&session()?)?),
+ "codex_config"=>{let path=PathBuf::from(field::<String>(&p,"executable")?);let mode:String=field(&p,"mode")?;if !path.is_absolute()||!path.is_file()||(mode!="new"&&uuid::Uuid::parse_str(&mode).is_err()){bail!("Select a valid Codex executable and session UUID or new");}let mut settings:runner::Settings=field(&p,"settings")?;settings.executable=std::env::current_exe()?;settings.args=vec!["--codex-runner".into(),path.to_string_lossy().into_owned(),mode];settings.retry_limit=0;settings.heartbeat_seconds=30;val(settings)},
+ "backend_save"=>{d.editable(&s)?;let id=session()?;store.load(&id)?;let settings:handoff_backend::Settings=field(&p,"settings")?;settings.save(&d.root,&id)?;Ok(Value::Null)},
+ "summary_preview"=>{let id=session()?;let settings:handoff_backend::Settings=field(&p,"settings")?;let cp:Checkpoint=field(&p,"checkpoint")?;settings.validate()?;let input=cp.handoff()?;let budget=settings.preview_budget(&input)?;*d.preview.lock().map_err(|_|anyhow!("Preview lock unavailable"))?=Some((id,settings,input.clone()));Ok(json!({"input":input,"budget":budget}))},
+ "summary_cancel"=>{*d.preview.lock().map_err(|_|anyhow!("Preview lock unavailable"))?=None;Ok(Value::Null)},
+ "summary_send"=>{d.editable(&s)?;if !field::<bool>(&p,"confirmed")?||s.handoff_busy{bail!("Review the exact summary input first");}let(id,settings,input)=d.preview.lock().map_err(|_|anyhow!("Preview lock unavailable"))?.take().context("No reviewed summary")?;d.send(Action::Summarize(id,settings,input))},
+ "client_version"=>d.send(Action::CheckClientVersion),"client_check"=>d.send(Action::CheckClient),"client_install"=>d.send(Action::InstallClient),
+ "app_check"=>d.send(Action::CheckApp),"app_stage"=>d.send(Action::StageApp),"app_apply"=>{if d.drafts.load(Ordering::Acquire){bail!("Save or discard drafts before updating");}if !field::<bool>(&p,"confirmed")?{bail!("Confirm update");}d.send(Action::ApplyStaged)},
+ "update_discard"=>d.send(Action::DiscardUpdateIntent),"export_diagnostics"=>d.send(Action::ExportDiagnostics),"doctor"=>d.send(Action::Doctor(id()?)),
+ "open_https"=>open_https(&field::<String>(&p,"url")?),
+ _=>bail!("Unknown operation")
+ }
+}
+#[tauri::command]
+async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,payload:Value)->Result<Value,String>{
+ let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
+ let d=state.inner().clone();
+ if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
+ if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
+ if op=="window"{
+  let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
+  if action=="drag"&&label==MINI{return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
+  let _serial=d.transition.lock().await;
+  let app=window.app_handle();
+  let result:Result<()>=match action.as_str(){
+    "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
+    "quit"=>{if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){let _=show_main(app);Err(anyhow!("Save or discard the dashboard drafts first"))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
+  };return result.map(|_|Value::Null).map_err(|e|e.to_string());
+ }
+ tauri::async_runtime::spawn_blocking(move||data(&d,&label,&op,payload).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?
+}
+fn get(app:&AppHandle,label:&str)->Result<WebviewWindow>{app.get_webview_window(label).with_context(||format!("Window {label} unavailable"))}
+fn show_main(app:&AppHandle)->Result<()>{
+ let d=app.state::<Shared>();if d.ready.load(Ordering::Acquire)&1==0{bail!("Dashboard is still initializing");}
+ let w=get(app,MAIN)?;w.show()?;w.unminimize()?;w.set_focus()?;
+ if w.is_visible()?{if let Some(m)=app.get_webview_window(MINI){m.hide()?;}if let Some(p)=app.get_webview_window(PANEL){p.hide()?;}}
+ Ok(())
+}
+fn clamp_axis(pos:i32,size:u32,start:i32,extent:u32,margin:i32)->i32{
+ let a=start as i64;let lo=a+margin as i64;let hi=a+extent as i64-size as i64-margin as i64;if hi<lo{start}else{(pos as i64).clamp(lo,hi) as i32}
+}
+fn keep_on_screen(w:&WebviewWindow,preferred:Option<[i32;2]>)->Result<()>{
+ let pos=w.outer_position()?;let size=w.outer_size()?;let [x,y]=preferred.unwrap_or([pos.x,pos.y]);
+ let monitors=w.available_monitors()?;let overlap=|m:&tauri::window::Monitor|{
+  let a=m.work_area();let left=(x as i64).max(a.position.x as i64);let right=(x as i64+size.width as i64).min(a.position.x as i64+a.size.width as i64);
+  let top=(y as i64).max(a.position.y as i64);let bottom=(y as i64+size.height as i64).min(a.position.y as i64+a.size.height as i64);(right-left).max(0)*(bottom-top).max(0)
+ };
+ let selected=monitors.iter().max_by_key(|m|overlap(m)).filter(|m|overlap(m)>0).cloned();
+ let had=selected.is_some();if let Some(m)=selected.or(w.primary_monitor()?).or_else(||monitors.first().cloned()){
+  let a=m.work_area();let margin=(12.*m.scale_factor()).round() as i32;
+  let x=if had{x}else{a.position.x.saturating_add(a.size.width as i32).saturating_sub(size.width as i32).saturating_sub(margin)};
+  let y=if had{y}else{a.position.y.saturating_add(margin)};
+  w.set_position(PhysicalPosition::new(clamp_axis(x,size.width,a.position.x,a.size.width,margin),clamp_axis(y,size.height,a.position.y,a.size.height,margin)))?;
+ }Ok(())
+}
+fn toggle_mini(app:&AppHandle,d:&Desktop)->Result<()>{
+ let m=get(app,MINI)?;if m.is_visible()?{let before=m.outer_position()?;keep_on_screen(&m,None)?;if m.outer_position()?!=before{return Ok(());}return show_main(app);}
+ if d.ready.load(Ordering::Acquire)&2==0{bail!("Mini View is still initializing");}
+ let c=d.config(&d.snapshot()?);m.set_always_on_top(c.widget_always_on_top)?;keep_on_screen(&m,None)?;m.show()?;m.unminimize()?;m.set_focus()?;
+ if m.is_visible()?{get(app,MAIN)?.hide()?;get(app,PANEL)?.hide()?;}Ok(())
+}
+fn hide_all(app:&AppHandle,d:&Desktop)->Result<()>{
+ if !d.tray.load(Ordering::Acquire)||d.ready.load(Ordering::Acquire)&4==0{bail!("Tray controls are not ready; leave a window visible");}
+ get(app,PANEL)?.hide()?;get(app,MINI)?.hide()?;get(app,MAIN)?.hide()?;Ok(())
+}
+fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{
+ let p=get(app,PANEL)?;if p.is_visible()?{p.hide()?;return Ok(());}
+ let size=p.outer_size()?;let y=if let Some(m)=p.monitor_from_point(x as f64,top as f64)?{let a=m.work_area();if top as i64>a.position.y as i64+a.size.height as i64/2{top-size.height as i32}else{bottom}}else{top-size.height as i32};
+ keep_on_screen(&p,Some([x-size.width as i32/2,y]))?;p.show()?;p.set_focus()?;Ok(())
+}
+fn begin_exit(app:&AppHandle,d:&Shared,for_update:bool){
+ if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true)){return;}
+ if d.quitting.swap(true,Ordering::AcqRel){return;}
+ let _=d.controller.tx.send(Action::Shutdown);
+ let app=app.clone();let d=d.clone();
+ std::thread::spawn(move||{while !d.controller.stopped.load(Ordering::Acquire){std::thread::sleep(Duration::from_millis(50));}app.exit(0);});
+}
+fn load_position(path:&Path)->Option<[i32;2]>{let bytes=fs::read(path).ok()?;if bytes.len()>1024{return None;}let p:[f64;2]=serde_json::from_slice(&bytes).ok()?;if p.iter().all(|n|n.is_finite()&&n.abs()<100000.){Some([p[0].round() as i32,p[1].round() as i32])}else{None}}
+fn install_events(w:&WebviewWindow,d:&Shared){
+ let label=w.label().to_string();let win=w.clone();let app=w.app_handle().clone();let d=d.clone();
+ let writer=if label==MINI{crate::ui_io::LatestWriter::start(d.root.join("widget-position.json")).ok()}else if label==MAIN{crate::ui_io::LatestWriter::start(d.root.join("window.json")).ok()}else{None};
+ w.on_window_event(move|event|match event{
+  WindowEvent::CloseRequested{api,..}=>{
+   if d.quitting.load(Ordering::Acquire){return;}api.prevent_close();
+   let app=app.clone();let d=d.clone();let label=label.clone();
+   tauri::async_runtime::spawn(async move{let _serial=d.transition.lock().await;if label==MAIN{let close=d.snapshot().map(|s|d.config(&s).close_to_tray).unwrap_or(false);if close{let _=hide_all(&app,&d);}else if d.drafts.load(Ordering::Acquire){if let Ok(main)=get(&app,MAIN){let _=main.eval("document.getElementById('main-quit')?.click()");}}else{begin_exit(&app,&d,false);}}else if label==MINI{let _=show_main(&app);}else if let Ok(p)=get(&app,PANEL){let _=p.hide();}});
+  },
+  WindowEvent::Focused(false) if label==PANEL=>{let _=win.hide();},
+  WindowEvent::Moved(pos) if label==MINI=>{if let Some(w)=&writer{if let Ok(bytes)=serde_json::to_vec(&[pos.x,pos.y]){w.submit(bytes);}}},
+  WindowEvent::Moved(_)|WindowEvent::Resized(_) if label==MAIN=>{if let Some(w)=&writer{if let(Ok(pos),Ok(size),Ok(scale))=(win.outer_position(),win.inner_size(),win.scale_factor()){if size.width>=320&&size.height>=230&&scale>0.{let b=[pos.x as f64/scale,pos.y as f64/scale,size.width as f64/scale,size.height as f64/scale];if let Ok(bytes)=serde_json::to_vec(&b){w.submit(bytes);}}}}},
+  _=>{}
+ });
+}
+fn window(app:&tauri::App,label:&str,cache:&Path,main:bool,w:f64,h:f64)->Result<WebviewWindow>{
+ let builder=WebviewWindowBuilder::new(app,label,WebviewUrl::App(format!("index.html?view={label}").into())).title(if main{"TunnelDeck"}else if label==MINI{"TunnelDeck Mini"}else{"TunnelDeck Tray"})
+  .inner_size(w,h).visible(main).decorations(main).resizable(main).skip_taskbar(!main).always_on_top(!main).focused(main)
+  .data_directory(cache.to_path_buf()).devtools(false).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_navigation(|url|{
+    matches!(url.scheme(),"http"|"https")&&url.host_str()==Some("tauri.localhost")||url.scheme()=="tauri"&&url.host_str()==Some("localhost")
+  }).on_page_load(|w,payload|{if matches!(payload.event(),tauri::webview::PageLoadEvent::Started){let mask=match w.label(){MAIN=>1,MINI=>2,_=>4};w.state::<Shared>().ready.fetch_and(!mask,Ordering::AcqRel);}});
+ let builder=if main{builder.min_inner_size(640.,460.)}else{builder};
+ Ok(builder.build()?)
+}
+fn monitor(app:AppHandle,d:Shared){
+ std::thread::spawn(move||{
+  let start=Instant::now();let mut resumed=false;let mut marked=false;let mut smoke_done=false;let mut auto_hidden=false;
+  while !d.quitting.load(Ordering::Acquire){
+   let ready=d.ready.load(Ordering::Acquire);
+   if ready&1!=0&&!resumed{let _=fs::remove_file(d.portable.join("startup-error.txt"));
+    if let Some(nonce)=&d.post_update{
+     if !marked{match replace_app::mark_started(&d.root,nonce){Ok(())=>marked=true,Err(_)=>{}}}
+     if marked&&!replace_app::helper_active(&d.root)&&!replace_app::marker_pending(&d.root,nonce){
+      let plan=Config::load(&d.root.join("config.json")).and_then(|saved|mcp_tunnel_deck::update_resume::Plan::take(&d.root,&saved,nonce));
+      match plan{Ok(Some(p))=>{let _=d.send(Action::ResumeStartup(Some(p.profiles)));},Ok(None) if !d.require_intent=>{let _=d.send(Action::ResumeStartup(None));},_=>{}}
+      resumed=true;
+     }
+    }else if !d.interrupted{let _=d.send(Action::ResumeStartup(None));resumed=true;}
+    if d.interrupted{resumed=true;}
+   }
+   if d.autostart&&!auto_hidden&&ready==7&&d.tray.load(Ordering::Acquire){auto_hidden=true;let _=hide_all(&app,&d);}
+   if let Ok(s)=d.snapshot(){if s.updates.exit_for_update{begin_exit(&app,&d,true);break;}}
+   if d.smoke&&!smoke_done&&ready==7&&resumed&&d.snapshot().is_ok_and(|s|!s.startup_pending){
+    smoke_done=true;let a=app.clone();let state=d.clone();
+    tauri::async_runtime::spawn(async move{let result=smoke_cycle(&a,&state).await;if let Err(e)=result{let _=fs::write(state.root.join("native-shell-error.txt"),format!("Tauri smoke: {e:#}"));begin_exit(&a,&state,false);}});
+   }
+   if d.smoke&&start.elapsed()>Duration::from_secs(85){begin_exit(&app,&d,false);break;}
+   std::thread::sleep(Duration::from_millis(100));
+  }
+ });
+}
+async fn wait_for(mut condition:impl FnMut()->Result<bool>)->Result<()>{
+ let start=Instant::now();loop{if condition()?{return Ok(());}if start.elapsed()>Duration::from_secs(8){bail!("Window transition did not complete");}tokio::time::sleep(Duration::from_millis(80)).await;}
+}
+fn click(w:&WebviewWindow,id:&str)->Result<()>{w.eval(format!("document.getElementById({})?.click()",serde_json::to_string(id)?))?;Ok(())}
+async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
+ let main=get(app,MAIN)?;let mini=get(app,MINI)?;let panel=get(app,PANEL)?;
+ for cycle in 0..3{
+  click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
+  let before=mini.outer_position()?;mini.set_position(PhysicalPosition::new(before.x-5,before.y+5))?;
+  tokio::time::sleep(Duration::from_millis(180)).await;
+  click(&mini,"mini-open")?;wait_for(||Ok(main.is_visible()?&&!mini.is_visible()?)).await?;
+  panel_near(app,500,500,520)?;wait_for(||Ok(panel.is_visible()?)).await?;
+  click(&panel,"tray-hide")?;wait_for(||Ok(!main.is_visible()?&&!mini.is_visible()?&&!panel.is_visible()?)).await?;
+  show_main(app)?;wait_for(||Ok(main.is_visible()?)).await?;
+  fs::write(d.root.join("native-shell-smoke-phase.txt"),format!("{}",cycle+1))?;
+ }
+ anyhow::ensure!(load_position(&d.root.join("widget-position.json")).is_some(),"Mini position not persisted");
+ fs::write(d.root.join("gui-smoke-ok"),"three Tauri frontend button cycles; frontend ready; moved mini; tray panel; restore")?;
+ click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
+ click(&mini,"mini-quit")?;Ok(())
+}
+#[allow(clippy::too_many_arguments)]
+pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool)->Result<()>{
+ let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
+ let controller=Controller::launch(config.clone(),root.clone(),true)?;
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke});
+ let setup=d.clone();
+ let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
+  let main=window(app,MAIN,&cache,true,1120.,760.)?;
+  if let Ok(bytes)=fs::read(setup.root.join("window.json")){if bytes.len()<1024{if let Ok(b)=serde_json::from_slice::<[f64;4]>(&bytes){if b.iter().all(|v|v.is_finite())&&(640.0..5000.0).contains(&b[2])&&(460.0..5000.0).contains(&b[3]){let _=main.set_size(tauri::LogicalSize::new(b[2],b[3]));let _=main.set_position(tauri::LogicalPosition::new(b[0],b[1]));let _=keep_on_screen(&main,None);}}}}
+  install_events(&main,&setup);
+  let mini=window(app,MINI,&cache,false,350.,124.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
+  let panel=window(app,PANEL,&cache,false,350.,390.)?;install_events(&panel,&setup);
+  let icon=tauri::image::Image::new_owned(icon_rgba(),32,32);
+  match TrayIconBuilder::with_id("tunneldeck").icon(icon).tooltip("TunnelDeck").on_tray_icon_event(|tray,event|{
+   if let TrayIconEvent::Click{button:MouseButton::Left|MouseButton::Right,button_state:MouseButtonState::Up,rect,..}=event{
+    let app=tray.app_handle().clone();let pos=rect.position.to_physical::<i32>(1.);let size=rect.size.to_physical::<u32>(1.);
+    tauri::async_runtime::spawn(async move{let d=app.state::<Shared>().inner().clone();let _serial=d.transition.lock().await;if d.ready.load(Ordering::Acquire)&4!=0{let _=panel_near(&app,pos.x+size.width as i32/2,pos.y,pos.y+size.height as i32);}else{let _=show_main(&app);}});
+   }
+  }).build(app){Ok(_)=>{setup.tray.store(true,Ordering::Release);},Err(e)=>{let _=fs::write(setup.root.join("native-shell-error.txt"),format!("Tray initialization: {e}"));}}
+  monitor(app.handle().clone(),setup.clone());Ok(())
+ }).build(tauri::generate_context!())?;
+ app.run(move|app,event|if let RunEvent::ExitRequested{api,..}=event{if !d.controller.stopped.load(Ordering::Acquire){api.prevent_exit();begin_exit(app,&d,false);}});
+ Ok(())
+}
+fn icon_rgba()->Vec<u8>{let mut out=Vec::with_capacity(4096);for y in 0..32{for x in 0..32{let edge=(3..=28).contains(&x)&&(3..=28).contains(&y);let line=((7..=24).contains(&x)&&matches!(y,9|10|21|22))||((9..=22).contains(&y)&&matches!(x,7|8|23|24))||((13..=18).contains(&x)&&(14..=17).contains(&y));let v=if line{235}else{35};out.extend([v,v,v,if edge{255}else{0}]);}}out}
+#[cfg(test)]mod tests{use super::*;
+ #[test]fn negative_monitor_coordinates(){assert_eq!(clamp_axis(-1500,350,-1920,1920,12),-1500);assert_eq!(clamp_axis(-2500,350,-1920,1920,12),-1908);}
+ #[test]fn mini_snapshot_does_not_expose_config(){let v=view(&Snapshot::default(),&Config::default(),false);assert!(v.get("config").is_none());assert!(v.get("records").is_none());}
+}

@@ -18,6 +18,7 @@ impl Catalog{
         }}
         Ok(Self{fallback,selected})
     }
+    pub fn dictionary(&self)->BTreeMap<String,String>{let mut out=self.fallback.clone();out.extend(self.selected.clone());out}
     pub fn get<'a>(&'a self,key:&'a str)->&'a str{self.selected.get(key).or_else(||self.fallback.get(key)).map(String::as_str).unwrap_or(key)}
 }
 pub fn available(custom:&Path)->Vec<String>{

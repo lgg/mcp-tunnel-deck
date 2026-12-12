@@ -45,3 +45,7 @@ Record actual results, account type, provider version, transport and Windows bui
 ## v0.5.0 native-shell regression
 
 Repeat the physical checklist in [Windows shell](windows-shell.md) on the previously affected PC. Verify that delayed dashboard restoration leaves native controls responsive and that explicit mini Exit works without Task Manager. Automated Win32 smoke does not replace physical input/GPU acceptance.
+
+## v0.6.0 Tauri migration
+
+Validate clean/migrated startup, portable cache isolation, all dashboard sections, manual and automatic MCP checks, saved drafts, web confirmations, vault, Relay, sessions, provider setup, updater and all native window transitions. No WGPU or DirectX command-line override is required. See [Windows desktop](windows-shell.md). Record physical results in #26.

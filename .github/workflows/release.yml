@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify the exact portable Windows release on GitHub-hosted runners; corrected cleanup script.
+# Verify the exact Tauri/WebView2 portable Windows release, including the recommendation IPC contract.
 
 on:
   workflow_dispatch:
@@ -42,7 +42,7 @@ jobs:
         run: ./scripts/windows-release-gate.ps1 -Phase Build
       - name: Assemble portable ZIP and source manifest
         run: ./scripts/windows-release-gate.ps1 -Phase Package
-      - name: Verify the exact portable GUI and native tray
+      - name: Verify the exact portable Tauri frontend and tray
         run: ./scripts/windows-release-gate.ps1 -Phase Smoke
       - name: Verify updater transactions and rollback
         timeout-minutes: 15

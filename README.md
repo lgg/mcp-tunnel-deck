@@ -24,7 +24,7 @@
 
 TunnelDeck brings local Model Context Protocol (MCP) services and their tunnel connections into a single control center. See what is running, distinguish local service health from tunnel readiness, start or stop managed processes, and investigate failures without juggling terminal windows.
 
-The main dashboard, a compact always-on-top Mini View and a system tray panel give you three ways to manage the same infrastructure. Mini View keeps its controls available until the dashboard completes a new frame; the power button requests a normal application shutdown. TunnelDeck is a bridge and diagnostic application, not an AI model or universal cloud connector.
+The main dashboard, a compact always-on-top Mini View and a system tray panel give you three ways to manage the same infrastructure. Mini View and tray panel use separate Tauri webview windows. The mini is shown before the dashboard is hidden, and the power button requests normal controller shutdown. TunnelDeck is a bridge and diagnostic application, not an AI model or universal cloud connector.
 
 ## Features
 
@@ -56,7 +56,7 @@ Automatic MCP checks default to every 12 hours. Select Events only, 15 minutes, 
 4. Save your profile configuration. Existing services start in observe-only mode; managed launch, tunnels, Relay and Windows autostart require explicit configuration.
 5. Use the tray icon or Mini View to monitor your services without keeping the main dashboard open.
 
-If the dashboard fails to render or restore on your GPU, start with `TunnelDeck.exe --renderer glow`. See [Windows acceptance & migration](docs/windows-acceptance.md) for existing tunnel profiles and troubleshooting.
+Windows requires the Microsoft Edge WebView2 Runtime (normally already present on Windows 10/11). If startup fails, review `startup-error.txt` beside the executable for the exact failed stage. Use a private local NTFS directory, not a shared or redirected folder. See [Windows acceptance & migration](docs/windows-acceptance.md) for existing tunnel profiles and troubleshooting.
 
 ### Tunnel providers
 
@@ -83,7 +83,7 @@ Use **Updates** to check stable releases. This public repository supports automa
 
 ## Development
 
-Built with Rust, Tokio, egui/eframe, SQLite and the official MCP Rust SDK. Windows native auxiliary windows are independent of the main renderer.
+Built with Rust, Tokio, Tauri 2, SQLite and the official MCP Rust SDK. The desktop interface uses Tauri 2 and bundled HTML/CSS/JavaScript with the system WebView2 runtime; no egui, WGPU or application-level DirectX 12 dependency.
 
 ```sh
 cargo test --locked --target x86_64-pc-windows-msvc --release --all-targets --features test-fixtures
@@ -94,7 +94,7 @@ Release automation runs on GitHub-hosted Windows x64 (`windows-2022`). One relea
 
 ## Support & contributions
 
-Report reproducible bugs in [GitHub Issues](https://github.com/lgg/mcp-tunnel-deck/issues), including your Windows version, TunnelDeck version and renderer. Do not attach credentials, private URLs or vault files. For suspected security issues, contact the maintainer privately rather than publishing secrets. Contributions should include regression tests and keep platform-specific changes scoped. No license file is currently published; public visibility alone does not grant an open-source license.
+Report reproducible bugs in [GitHub Issues](https://github.com/lgg/mcp-tunnel-deck/issues), including your Windows version, TunnelDeck version and the precise startup stage if relevant. Do not attach credentials, private URLs or vault files. For suspected security issues, contact the maintainer privately rather than publishing secrets. Contributions should include regression tests and keep platform-specific changes scoped. No license file is currently published; public visibility alone does not grant an open-source license.
 
 ## Documentation
 

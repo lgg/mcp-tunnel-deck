@@ -1,6 +1,6 @@
 [package]
 name = "mcp-tunnel-deck"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 publish = false
 
@@ -12,7 +12,18 @@ name = "tunneldeck-fixture"
 path = "tests/fixtures/windows_peer.rs"
 required-features = ["test-fixtures"]
 
+[build-dependencies]
+tauri-build = "=2.6.3"
+# Keep the Tauri compiler/runtime family in the tested HomeRun compatibility set.
+tauri-codegen = { version = "=2.6.3", default-features = false }
+tauri-utils = { version = "=2.9.3", default-features = false }
+tauri-winres = "=0.3.6"
+
 [dependencies]
+tauri = { version = "=2.11.5", features = ["tray-icon"] }
+tauri-macros = "=2.6.3"
+tauri-runtime = { version = "=2.11.3", default-features = false }
+tauri-runtime-wry = { version = "=2.11.4", default-features = false }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -20,7 +31,6 @@ serde_yaml = "0.9"
 toml = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wgpu", "x11"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile = "3"
 zeroize = "1"
@@ -38,12 +48,12 @@ schemars = "1"
 process-wrap = { version = "=8.2.2", features = ["tokio1"] }
 
 [target.'cfg(windows)'.dependencies]
-wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
+tao = { version = "=0.35.3", default-features = false }
+wry = { version = "=0.55.1", default-features = false }
+webview2-com = "=0.38.2"
 windows = { version = "0.61", features = ["Win32_System_Threading"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Globalization", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Globalization", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell"] }
 winreg = "0.55"
-tray-icon = { version = "=0.19.3", default-features = false }
-raw-window-handle = "0.6"
 
 [dev-dependencies]
 rmcp = { version = "=0.8.4", features = ["transport-sse-server"] }

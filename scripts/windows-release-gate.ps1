@@ -94,6 +94,8 @@ switch ($Phase) {
         if (!$env:CI_FIXTURE_ROOT -or !$env:CARGO_TARGET_DIR) { throw 'CI directories not initialized' }
         # The integration targets require Cargo to compile the normal executable as well.
         # The feature only enables the standalone test peer. No second cargo build.
+        node --check frontend/app.js; Require-Native 'Frontend syntax'
+        node frontend/test.cjs; Require-Native 'Frontend regression tests'
         cargo test --locked --target x86_64-pc-windows-msvc --release --all-targets --features test-fixtures
         Require-Native 'Cargo build and tests'
         if (!(Test-Path -LiteralPath (App-Binary) -PathType Leaf)) { throw 'Cargo did not produce the application executable' }
@@ -129,14 +131,14 @@ switch ($Phase) {
         $data=Join-Path $root 'data'
         New-Item -ItemType Directory -Path $data -Force | Out-Null
         Write-Json (Join-Path $data 'config.json') @{profiles=@();relay_enabled=$false}
-        $env:WGPU_BACKEND='dx12'
+        # Exercise the actual default Tauri/WebView2 runtime without renderer overrides.
         $app=Start-Process -FilePath $exe -ArgumentList '--smoke-gui' -PassThru
         try {
             if (!$app.WaitForExit(90000)) { throw 'GUI smoke timed out before clean exit' }
             $app.Refresh()
             if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
-            if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-ok'))) { throw 'Native hidden-root interaction marker missing' }
-            if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-quit'))) { throw 'Native tray Quit action marker missing' }
+            if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-ok'))) { throw 'Tauri frontend window interaction marker missing' }
+            if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-quit'))) { throw 'Tauri frontend Quit action marker missing' }
         } finally {
             if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
             foreach ($name in @('startup-error.txt','data/native-shell-error.txt','data/native-shell-smoke-phase.txt')) {

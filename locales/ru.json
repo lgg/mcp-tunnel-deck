@@ -357,5 +357,10 @@
   "probe_non_mcp": "Ответ HTTP не является MCP",
   "public_updates_hint": "Публичные стабильные релизы доступны для проверки и загрузки без токена GitHub.",
   "shell_root_unresponsive": "Панель не отвечает · доступен выход",
-  "shell_quitting": "Завершение TunnelDeck…"
+  "shell_quitting": "Завершение TunnelDeck…",
+  "configuration_changed": "Сохранённые настройки изменились. Перезагрузите или отбросьте черновик перед сохранением.",
+  "unsaved": "Несохранённые изменения",
+  "adapters": "Адаптеры запуска",
+  "mcp_origin": "Источник MCP",
+  "provider": "Провайдер туннеля"
 }

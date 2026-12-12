@@ -5,3 +5,7 @@ Current stable release: [v0.5.0](https://github.com/lgg/mcp-tunnel-deck/releases
 The release includes audit A01–A08, nonmodal captured dragging, independent Explorer tray host, coalesced geometry I/O, bounded input, root-frame acknowledgement, watchdogs, explicit Exit and public token-free updates. The original freeze stack is unknown. Physical desktop acceptance and actual external providers remain #26; roadmap implementation acceptance remains #28; other platforms #12. See [native shell](windows-shell.md) and [CHANGELOG](../CHANGELOG.md).
 
 Post-release repository maintenance corrects branch-list enumeration and separates branch cleanup from the build. No change to the published binary or tag is required.
+
+## v0.6.0 candidate
+
+The interface moves to Tauri 2 with local bundled assets and three distinct windows, using HomeRun as the architecture reference. The existing Rust core, DPAPI, data schema, IPC controller actions and update transaction remain. Application-level eframe/WGPU/DirectX 12 dependencies are removed. A new locked Windows portable gate is required. Physical startup and mini regression acceptance remain in #26.
