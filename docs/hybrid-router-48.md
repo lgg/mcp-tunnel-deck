@@ -27,7 +27,7 @@ This slice supports typed local and explicitly authorized saved LAN Streamable H
 - A2 comparison and pinned source reviewed; actual binary protocol, resource/failure tests pending.
 - A3 typed plan, pinned installer, config generation and supervisor preparation implemented, uncompiled; lifecycle/repair UI and proof pending.
 - A4 ingress config implemented, tunnel integration and actual negative test pending.
-- B1–B4 Docker detection/profile management/catalog matrix: remaining.
+- B1–B5 Docker detection/profile management/catalog matrix: see current checkpoint below.
 - C1–C5 native adapters, generic setup, remote transport, route assignment: remaining; existing five adapters preserved.
 - D1–D4 unified onboarding, dedicated Router page, recommended setup, revision/UX: remaining.
 - E1–E4 protocol fidelity, tool policy, security, cloud setup: partial source design only; actual proofs pending.
@@ -41,3 +41,29 @@ Added private binary installation receipts, exact review digest, source inspecti
 ## Guarded runtime checkpoint
 
 The existing owned-process supervisor launches a headless TunnelDeck router wrapper, not the upstream binary directly. The wrapper validates the registered binary receipt and saved content-addressed plan, resolves each reviewed credential from the vault, starts a loopback-only bearer-authenticated forwarding route per source, then owns the upstream proxy in an existing job/process wrapper. Caller authorization is not forwarded upstream; upstream authorization is independent. Redirects/proxies are disabled, and the existing request/response bounds apply. Local and saved explicitly authorized LAN profiles are eligible, and LAN authorization/endpoint changes invalidate the saved route. Public HTTPS routing, offline-source isolation under the actual upstream implementation, legacy SSE, Docker lifecycle and catalog, setup and provider completion remain pending. The added negative tests have not been executed. No intermediate CI. Stable master and release remain v0.7.2. Roadmap baseline: 1/27 criteria (A1 inspected), 26 remaining; no completion claim for uncompiled implementation.
+
+
+## Continuation checkpoint — 2026-12-13
+
+Base for this pass: `caa206ee7d2c77270e8a02f1843269bd08fb7871`. Six implementation commits since that base:
+- `9773fa7` — explicitly authorized public HTTPS origins, public-address DNS checks and pinned resolution, observe-only profiles and network-change invalidation.
+- `b61e132` — native and Docker source drafts, structured executable/arguments/cwd, environment vault references, exact Docker catalog/profile membership operations, Docker state distinctions.
+- `6252a8f` — revision-bound metadata review, executable digest and immutable bridge settings, exact reviewed tool subset, credential rotation stop behavior.
+- `cd3290a` — shared source/Docker setup panels in Welcome, Router and Recommended, Explorer folder picker, localized UI and explicit review.
+- `f5217be` — Docker inventory refresh with actual operation result, known management-tool exclusions and source review race fix; do not mark a newly saved source as verified.
+- `b3cfe83` — legacy SSE source via the existing tools-only authenticated Streamable HTTP bridge; explicit origin and optional upstream vault reference, same-origin SSE message transport, separate local ingress credential. No upstream process ownership for SSE.
+
+Evidence: parsed the current frontend and test file in V8 (syntax only), EN/RU key parity and referenced static UI keys checked, six extracted source-payload assertions passed (native/Docker/SSE plus three invalid argv inputs). These checks are not a full Node test run or Rust/Windows/GUI verification. Rust regression tests are added but unexecuted. GitHub MCP writes are available; this environment has no Rust compiler and cannot directly resolve github.com to fetch artifacts. No intermediate CI triggered. PR #49 stays draft; master/release stay v0.7.2.
+
+### Remaining work and actual gates
+
+- A2–A4: run pinned binary against real protocol fixtures; verify failure isolation, secure ingress/admin behavior, compatibility and resource use; finish install repair/update/rollback/removal, explicit router autostart, logs and provider integration. Upstream unconditional 10-second ping loop needs resource/monitoring assessment.
+- B1–B4: Docker source and profile/catalog CLI/UI code exists, but real Toolkit CLI and one real catalog member remain unverified. Complete local context revalidation at actual gateway startup, membership and lifecycle/status reconciliation, official dependency setup and recovery; verify native-only use and Docker absent/stopped/ready. B5: reviewed 28-entry catalog matrix and real catalog IDs.
+- C1–C3: existing five adapters retained; generic native and SSE path implemented at source level, but guided package/ZIP install/update/repair/rollback/uninstall and five approved recipe validations remain. C4: remote HTTPS and legacy SSE source code exists; verify network boundaries, DNS failures and cancellation. C5: complete explicit router/direct/both assignment, staged verification and rollback, migration, no unrelated process restart.
+- D1–D4: integrated setup panels and router page exist; complete recommended source cards, route choice/resume, per-source health/logs, stale status and config transaction audit, UI proof.
+- E1–E4: real aggregate session/tools/call and permissions tests are still required; prove pagination, collisions, schema/result fidelity, bounded failures, cancellation, no unsafe management methods, refresh behavior and provider/cloud instructions.
+- F1–F5: complete mixed-topology tests and real pinned binary gate, Windows test and load evidence, docs/version and single final release workflow. Publish stable release and verify assets before closing issue; update follow-up #40/#41 and physical acceptance #26.
+
+Known review items: remote DNS currently resolved before router starts, so unavailable DNS can prevent aggregate initialization; assess fail-closed per-connection DNS and real upstream offline behavior. Docker context is validated at review but must be revalidated at start. Management-tool exclusions are exact known-name restrictions, not a proof of benign arbitrary tool behavior. SSE integration is not runtime-verified and requires compile/protocol tests. No changes to the existing release workflow or published tags.
+
+Issue progress remains conservatively **1/27 criteria completely verified**; the six new code commits implement substantial portions of the remaining 26, but do not constitute verified completion of those compound criteria.
