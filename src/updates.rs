@@ -6,6 +6,12 @@ use std::{fs,io::{Read,Write},path::{Path,PathBuf},time::Duration};
 const API:&str="https://api.github.com";
 pub const CLIENT_REPO:&str="openai/tunnel-client";
 pub const APP_REPO:&str="lgg/mcp-tunnel-deck";
+const SCREENSHOT_REPO:&str="ZhaiSoul/screenshot-mcp";
+const SCREENSHOT_TAG:&str="v0.1";
+const SCREENSHOT_ASSET:&str="screenshot-mcp-v0.1-windows-x64.zip";
+const SCREENSHOT_SHA:&str="133676f924e5819b43a406c7f72be33b7657c8310ad47421f86488ec29f29dbb";
+const SCREENSHOT_SIZE:u64=3873739;
+const SCREENSHOT_ID:u64=409027093;
 #[derive(Clone,Debug,Deserialize)]
 pub struct Release{pub tag_name:String,pub name:Option<String>,pub body:Option<String>,pub draft:bool,pub prerelease:bool,pub assets:Vec<Asset>}
 #[derive(Clone,Debug,Deserialize)]
@@ -14,7 +20,7 @@ pub fn parse_tag(tag:&str)->Result<semver::Version>{
     let version=semver::Version::parse(tag.strip_prefix('v').context("Expected v-prefixed release tag")?)?;
     if !version.pre.is_empty()||!version.build.is_empty()||format!("v{version}")!=tag{bail!("Only stable canonical release tags are accepted");}Ok(version)
 }
-fn allowed_repo(repo:&str)->Result<()>{if !matches!(repo,CLIENT_REPO|APP_REPO|crate::router::REPO){bail!("Untrusted release repository");}Ok(())}
+fn allowed_repo(repo:&str)->Result<()>{if !matches!(repo,CLIENT_REPO|APP_REPO|crate::router::REPO|SCREENSHOT_REPO){bail!("Untrusted release repository");}Ok(())}
 fn http()->Result<reqwest::Client>{Ok(reqwest::Client::builder().user_agent("MCP-TunnelDeck").timeout(Duration::from_secs(90)).redirect(reqwest::redirect::Policy::none()).build()?)}
 pub async fn latest(repo:&str,token:Option<&str>)->Result<Release>{
     latest_at(&http()?,API,repo,token).await
@@ -31,7 +37,7 @@ async fn latest_at(client:&reqwest::Client,api:&str,repo:&str,token:Option<&str>
 impl Release{
     pub fn asset(&self,repo:&str)->Result<&Asset>{
         allowed_repo(repo)?;
-        let expected=if repo==crate::router::REPO{anyhow::ensure!(self.tag_name==crate::router::TAG,"Only the reviewed router pin is supported");crate::router::ASSET.to_owned()}else if repo==CLIENT_REPO{format!("tunnel-client-{}-windows-amd64.zip",self.tag_name)}else{format!("TunnelDeck-{}-windows-x64.zip",self.tag_name)};
+        let expected=if repo==crate::router::REPO{anyhow::ensure!(self.tag_name==crate::router::TAG,"Only the reviewed router pin is supported");crate::router::ASSET.to_owned()}else if repo==SCREENSHOT_REPO{anyhow::ensure!(self.tag_name==SCREENSHOT_TAG,"Only the reviewed screenshot pin is supported");SCREENSHOT_ASSET.to_owned()}else if repo==CLIENT_REPO{format!("tunnel-client-{}-windows-amd64.zip",self.tag_name)}else{format!("TunnelDeck-{}-windows-x64.zip",self.tag_name)};
         let mut matches=self.assets.iter().filter(|a|a.name==expected);let first=matches.next().context("Windows x64 release asset not found")?;if matches.next().is_some(){bail!("Ambiguous Windows x64 release asset");}Ok(first)
     }
 }
@@ -39,6 +45,7 @@ pub fn verified_asset<'a>(release:&'a Release,repo:&str)->Result<&'a str>{
     let asset=release.asset(repo)?;let expected=asset.digest.as_deref().and_then(|s|s.strip_prefix("sha256:")).context("Release has no SHA-256 asset digest; use manual download")?;
     if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||asset.size==0||asset.size>200*1024*1024{bail!("Invalid release asset metadata");}
     if repo==crate::router::REPO{anyhow::ensure!(asset.size==crate::router::ASSET_SIZE&&asset.id==crate::router::ASSET_ID&&expected.eq_ignore_ascii_case(crate::router::ASSET_SHA256),"Router release does not match the reviewed pin");}
+    if repo==SCREENSHOT_REPO{anyhow::ensure!(asset.size==SCREENSHOT_SIZE&&asset.id==SCREENSHOT_ID&&expected.eq_ignore_ascii_case(SCREENSHOT_SHA),"Screenshot release does not match the reviewed pin");}
     Ok(expected)
 }
 pub async fn download(repo:&str,release:&Release,token:Option<&str>,directory:&Path)->Result<PathBuf>{
@@ -48,7 +55,7 @@ fn approved_redirect(url:&reqwest::Url)->bool{
     url.scheme()=="https"&&url.username().is_empty()&&url.password().is_none()&&url.fragment().is_none()&&url.port_or_known_default()==Some(443)&&matches!(url.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))
 }
 async fn download_at(client:&reqwest::Client,api:&str,repo:&str,release:&Release,token:Option<&str>,directory:&Path,redirect_ok:impl Fn(&reqwest::Url)->bool)->Result<PathBuf>{
-    allowed_repo(repo)?;parse_tag(&release.tag_name)?;if release.draft||release.prerelease{bail!("Release is not stable");}if repo!=APP_REPO&&token.is_some(){bail!("Unexpected token for public release");}
+    allowed_repo(repo)?;if repo==SCREENSHOT_REPO{anyhow::ensure!(release.tag_name==SCREENSHOT_TAG,"Unsupported screenshot release");}else{parse_tag(&release.tag_name)?;}if release.draft||release.prerelease{bail!("Release is not stable");}if repo!=APP_REPO&&token.is_some(){bail!("Unexpected token for public release");}
     let asset=release.asset(repo)?;let expected=verified_asset(release,repo)?;
     fs::create_dir_all(directory)?;
     let url=if api==API&&token.is_none(){format!("https://github.com/{repo}/releases/download/{}/{}",release.tag_name,asset.name)}else{format!("{api}/repos/{repo}/releases/assets/{}",asset.id)};
@@ -258,5 +265,20 @@ pub async fn install_router(selected:&Path,data:&Path)->Result<crate::router::Bi
   if target.exists(){anyhow::ensure!(installed_tree(&target)?==installed_tree(&extracted)?,"Existing router directory differs from the verified release; choose another folder or explicitly repair it");}
   else{fs::rename(&extracted,&target)?;}
   let receipt=BinaryReceipt{path:target.join(relative),sha256:digest,tag:router::TAG.into()};receipt.register(&data)?;Ok(receipt)
+ }).await?
+}
+
+pub async fn install_screenshot(selected:&Path,data:&Path)->Result<PathBuf>{
+ anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing, writable installation directory");
+ let root=selected.join("TunnelDeck-screenshot");crate::platform::secure_private_directory(&root)?;
+ let downloads=data.join("source-downloads");crate::platform::secure_private_directory(&downloads)?;
+ let release=Release{tag_name:SCREENSHOT_TAG.into(),name:None,body:None,draft:false,prerelease:false,assets:vec![Asset{id:SCREENSHOT_ID,name:SCREENSHOT_ASSET.into(),size:SCREENSHOT_SIZE,digest:Some(format!("sha256:{SCREENSHOT_SHA}"))}]};
+ let archive=download(SCREENSHOT_REPO,&release,None,&downloads).await?;
+ tokio::task::spawn_blocking(move||{
+  let scratch=tempfile::tempdir_in(&root)?;let extracted=scratch.path().join("verified");extract_verified(&archive,&extracted)?;
+  let executable=crate::tunnel::find_binary(&extracted,"screenshot-mcp.exe")?;let relative=executable.strip_prefix(&extracted)?.to_owned();
+  let target=root.join(SCREENSHOT_TAG);
+  if target.exists(){anyhow::ensure!(installed_tree(&target)?==installed_tree(&extracted)?,"Existing screenshot installation differs; select another directory");}else{fs::rename(&extracted,&target)?;}
+  Ok(target.join(relative))
  }).await?
 }

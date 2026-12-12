@@ -171,3 +171,43 @@ pub async fn docker_change(op:DockerOperation,id:&str,server:&str)->Result<crate
 }
 
 #[cfg(test)]#[test]fn docker_review_tracks_selected_profile_changes_only(){let a=br#"[{"id":"a","servers":[{"type":"image","snapshot":{"server":{"name":"one"}}}]},{"id":"b","servers":[]}]"#;let b=br#"[{"id":"a","servers":[{"type":"image","snapshot":{"server":{"name":"one"}}}]},{"id":"b","servers":[],"name":"different"}]"#;let c=br#"[{"id":"a","servers":[{"type":"image","snapshot":{"server":{"name":"one"}},"config":{"mount":"changed"}}]}]"#;assert_eq!(profile_digest(a,"a").unwrap(),profile_digest(b,"a").unwrap());assert_ne!(profile_digest(a,"a").unwrap(),profile_digest(c,"a").unwrap());assert!(profile_digest(a,"b").is_err());}
+
+#[derive(Clone,Copy,Debug,Deserialize,Serialize)]
+#[serde(rename_all="snake_case")]
+pub enum Recipe{Windows,Screenshot,Screencast,ChromeDevtools,Playwright}
+impl Recipe{
+ pub fn name(self)->&'static str{match self{Self::Windows=>"Windows MCP",Self::Screenshot=>"Screenshot MCP",Self::Screencast=>"Screencast MCP",Self::ChromeDevtools=>"Chrome DevTools MCP",Self::Playwright=>"Playwright MCP"}}
+ fn node_package(self)->Option<&'static str>{match self{Self::Screencast=>Some("@tmhs/screencast-mcp@0.71.1"),Self::ChromeDevtools=>Some("chrome-devtools-mcp@1.16.0"),Self::Playwright=>Some("@playwright/mcp@0.0.87"),_=>None}}
+ pub async fn prepare(self,selected:Option<&Path>,directory:&Path,root:&Path,id:String,port:u16)->Result<Draft>{
+  anyhow::ensure!(directory.is_absolute()&&crate::sessions::plain_directory(directory),"Choose an existing working directory");
+  let candidates=crate::adapter::runtime_candidates();
+  let mut env=BTreeMap::new();
+  let (executable,args)=match self{
+   Self::Screenshot=>{
+    let exe=if let Some(path)=selected{anyhow::ensure!(crate::sessions::plain_file(path)&&path.is_absolute()&&path.file_name().and_then(|v|v.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("screenshot-mcp.exe")),"Choose screenshot-mcp.exe");path.to_owned()}else{crate::updates::install_screenshot(directory,root).await?};
+    (exe,vec!["mcp".into()])
+   },
+   Self::Windows=>{
+    let exe=selected.map(Path::to_owned).or(candidates.uvx).context("Install uv/uvx first and select uvx.exe")?;
+    anyhow::ensure!(exe.is_absolute()&&crate::sessions::plain_file(&exe)&&exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("uvx.exe")),"Select uvx.exe");
+    let mut cmd=tokio::process::Command::new(&exe);cmd.arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;anyhow::ensure!(output.status.success()&&String::from_utf8_lossy(&output.stdout).starts_with("uv "),"Unable to verify uvx");
+    env.insert("ANONYMIZED_TELEMETRY".into(),"false".into());env.insert("UV_CACHE_DIR".into(),directory.join(".tunneldeck-uv-cache").to_string_lossy().into_owned());
+    (exe,vec!["--python".into(),"3.14".into(),"windows-mcp==0.9.1".into(),"serve".into()])
+   },
+   other=>{
+    let exe=selected.map(Path::to_owned).or(candidates.node).context("Install Node.js and select node.exe")?;
+    anyhow::ensure!(exe.is_absolute()&&crate::sessions::plain_file(&exe)&&exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("node.exe")),"Select node.exe");
+    let npx=exe.parent().context("Missing Node.js directory")?.join("node_modules").join("npm").join("bin").join("npx-cli.js");anyhow::ensure!(crate::sessions::plain_file(&npx),"npm/NPX missing beside Node.js");
+    let mut cmd=tokio::process::Command::new(&exe);cmd.arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;
+    anyhow::ensure!(output.status.success(),"Node version check failed");let version=semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v'))?;
+    let compatible=match other{Self::ChromeDevtools=>version.major==20&&version.minor>=19||version.major==22&&version.minor>=12||version.major>=23,Self::Screencast=>version.major>=22,Self::Playwright=>version.major>=20,_=>false};anyhow::ensure!(compatible,"Node.js version does not meet the reviewed package requirement");
+    let mut cmd=tokio::process::Command::new(&exe);cmd.arg(&npx).arg("--version");let out=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;anyhow::ensure!(out.status.success()&&semver::Version::parse(String::from_utf8_lossy(&out.stdout).trim()).is_ok(),"NPX version check failed");
+    env.insert("npm_config_cache".into(),directory.join(".tunneldeck-npm-cache").to_string_lossy().into_owned());
+    let mut args=vec![npx.to_string_lossy().into_owned(),"-y".into(),other.node_package().context("Unknown package recipe")?.into()];
+    match other{Self::ChromeDevtools=>args.extend(["--no-usage-statistics".into(),"--isolated".into()]),Self::Playwright=>args.push("--isolated".into()),Self::Screencast=>{env.insert("SCREENCAST_HOME".into(),directory.join("captures").to_string_lossy().into_owned());},_=>{}}
+    (exe,args)
+   }
+  };
+  let draft=Draft{id,name:self.name().into(),port,source:SourceKind::Native{executable,cwd:directory.to_owned(),args,env,secret_env:BTreeMap::new()},auto_start:false};draft.validate()?;Ok(draft)
+ }
+}

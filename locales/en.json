@@ -876,5 +876,16 @@
   "source_sse_ui": "Legacy SSE (bridge)",
   "source_sse_hint_ui": "Bridge selected SSE tools to authenticated local Streamable HTTP. Remote process ownership is not assumed.",
   "source_sse_authorize_ui": "Authorize this exact LAN/HTTPS endpoint",
-  "source_sse_token_ui": "Upstream vault token reference (optional)"
+  "source_sse_token_ui": "Upstream vault token reference (optional)",
+  "recipe_recommended_ui": "Recommended native recipes",
+  "recipe_intro_ui": "Optional pinned upstream recipes. Dependencies are not installed silently; actual MCP metadata and tool grants are reviewed separately.",
+  "recipe_windows_ui": "Windows 10/11 · uvx · Python 3.14 · v0.9.1. Desktop access requires explicit tool grants.",
+  "recipe_screenshot_ui": "Windows WGC capture · v0.1 · verified upstream ZIP or existing EXE. No automatic screen capture.",
+  "recipe_screencast_ui": "Node 22+ · FFmpeg 8 full · v0.71.1 · non-commercial license; configure FFmpeg first.",
+  "recipe_chrome_ui": "Node 20.19/22.12/23+ · v1.16.0 · isolated browser, usage statistics disabled.",
+  "recipe_playwright_ui": "Node 20+ · v0.0.87 · isolated browser session. Browser installation may be required.",
+  "recipe_prepare_hint_ui": "Leave the executable empty to detect a runtime or download the pinned Screenshot ZIP. Choose a working folder; npm/uv caches are kept there.",
+  "recipe_prepare_ui": "Prepare recipe",
+  "recipe_prepare_confirm_ui": "Prepare this pinned upstream recipe. Runtime version checks may execute the selected program; Screenshot may download a verified ZIP. Review the upstream license and permissions first.",
+  "recipe_detect_ui": "Detect installed runtime / official download"
 }

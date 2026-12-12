@@ -168,7 +168,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="pick_directory"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_directory(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
  #[cfg(windows)]
  if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
- if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status"|"docker_profiles_now")&&label==MAIN{
+ if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status"|"docker_profiles_now"|"source_recipe")&&label==MAIN{
   let result:Result<Value>=async{
    use mcp_tunnel_deck::source_setup::{self,Draft};
    use std::collections::BTreeSet;
@@ -182,6 +182,14 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision,"Configuration changed; review again");
    anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm exact source or Docker operation");
    let cfg=d.config(&s);let vault=DpapiVault::new(d.root.join("secrets"));
+   if op=="source_recipe"{
+    let recipe:source_setup::Recipe=field(&payload,"recipe")?;
+    let directory:PathBuf=field(&payload,"directory")?;
+    let selected=payload.get("runtime").and_then(Value::as_str).filter(|v|!v.is_empty()).map(PathBuf::from);
+    let draft=recipe.prepare(selected.as_deref(),&directory,&d.root,field(&payload,"id")?,field(&payload,"port")?).await?;
+    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during recipe preparation");
+    draft.validate_links(&cfg)?;return val(draft);
+   }
    if op=="docker_change"{
     let id:String=field(&payload,"id")?;let server:String=field(&payload,"server")?;
     // Refuse to edit Docker's persisted membership while our managed gateway
