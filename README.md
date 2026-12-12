@@ -56,7 +56,7 @@ Automatic MCP checks default to every 12 hours. Select Events only, 15 minutes, 
 
 1. Download the latest **TunnelDeck-vX.Y.Z-windows-x64.zip** from [Releases](https://github.com/lgg/mcp-tunnel-deck/releases/latest).
 2. Extract into a writable local NTFS directory and run **TunnelDeck.exe**. No installer or elevation is required.
-3. Review the default BrowserOS Neo and Mobile MCP profiles in **Profiles**, or use **Discovery** to inspect your existing services.
+3. Open **Welcome** and configure or skip the five built-in MCPs. Existing installations are detected again after prerequisite setup; enter a custom adb.exe path if platform-tools is outside PATH. No fake default profiles are created on a clean installation.
 4. Save your profile configuration. Existing services start in observe-only mode; managed launch, tunnels, Relay and Windows autostart require explicit configuration.
 5. Use the tray icon or Mini View to monitor your services without keeping the main dashboard open.
 

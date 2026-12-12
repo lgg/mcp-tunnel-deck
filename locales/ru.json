@@ -650,5 +650,8 @@
   "runtime_detected_unverified_ui": "NPX найден — версия не проверена",
   "node_includes_npx_ui": "Установите актуальный Node.js LTS для Windows (MSI) с npm: NPX входит в комплект. После установки повторите проверку версий; отдельно устанавливать NPX обычно не нужно.",
   "adb_install_hint_ui": "Распакуйте Android platform-tools, добавьте папку в пользовательский PATH или в Android SDK, затем обновите обнаружение. Включите отладку по USB и подтвердите разрешение на устройстве.",
-  "setup_adapter_progress_ui": "Встроенные MCP настроены или пропущены:"
+  "setup_adapter_progress_ui": "Встроенные MCP настроены или пропущены:",
+  "adb_path_ui": "Путь к adb.exe (если не найден автоматически)",
+  "running_processes_ui": "Запущенные отслеживаемые процессы:",
+  "tunnels_running_ui": "туннелей"
 }

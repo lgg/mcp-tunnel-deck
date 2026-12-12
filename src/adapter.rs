@@ -121,7 +121,8 @@ pub fn runtime_candidates()->RuntimeCandidates{
 }
 /// Resolve a real Node/npm pair without invoking a shell or accepting arbitrary package arguments.
 pub async fn mobile_profile(p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool)->Result<Profile>{node_profile(p,node,port,restart,auto_start,false).await}
-pub async fn node_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool,android:bool)->Result<Profile>{
+pub async fn node_profile(p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool,android:bool)->Result<Profile>{node_profile_with_adb(p,node,port,restart,auto_start,android,None).await}
+pub async fn node_profile_with_adb(mut p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool,android:bool,adb_path:Option<&Path>)->Result<Profile>{
  if port<1024{bail!("Mobile MCP port must be 1024–65535");}
  if p.tunnel.is_some()||p.origin!=crate::discovery::Origin::Local{bail!("Choose a local MCP profile");}
  let node=candidate(node).context("Select an existing absolute Node.js executable")?;
@@ -138,7 +139,7 @@ pub async fn node_profile(mut p:Profile,node:&Path,port:u16,restart:bool,auto_st
  p.args=if android{vec![npx.to_string_lossy().into_owned(),"-y".into(),"@us-all/android-mcp@1.14.4".into()]}else{vec![npx.to_string_lossy().into_owned(),"-y".into(),MOBILE_PACKAGE.into(),"--listen".into(),format!("127.0.0.1:{port}")]};
  if android{p.env.insert("MCP_TRANSPORT".into(),"http".into());p.env.insert("MCP_HTTP_PORT".into(),port.to_string());p.env.insert("MCP_HTTP_HOST".into(),"127.0.0.1".into());p.env.insert("ANDROID_MCP_ALLOW_WRITE".into(),"false".into());p.env.insert("ANDROID_MCP_ALLOW_SHELL".into(),"false".into());p.env.insert("MCP_HTTP_SKIP_AUTH".into(),"false".into());let secret=format!("{}-local-auth",p.id);p.probe_auth_secret=secret.clone();p.secret_env.insert("MCP_HTTP_TOKEN".into(),secret);}
  p.shell_command.clear();p.cwd=None;p.hide_console=true;p.restart=restart;p.auto_start=auto_start;p.startup_grace_seconds=180;
- let adb=runtime_candidates().adb;if android&&adb.is_none(){bail!("Install Android platform-tools first");}let mut preferred=vec![node.parent().context("Node.js directory missing")?.to_path_buf()];if let Some(adb)=adb{if let Some(dir)=adb.parent(){preferred.push(dir.to_path_buf());}if android{p.env.insert("ADB_PATH".into(),adb.to_string_lossy().into_owned());}}p.env.retain(|k,_|!k.eq_ignore_ascii_case("PATH"));p.env.insert("PATH".into(),fresh_child_path(preferred)?);
+ let adb=resolve_adb(adb_path)?;if android&&adb.is_none(){bail!("Install Android platform-tools first");}let mut preferred=vec![node.parent().context("Node.js directory missing")?.to_path_buf()];if let Some(adb)=adb{if let Some(dir)=adb.parent(){preferred.push(dir.to_path_buf());}p.env.insert("ADB_PATH".into(),adb.to_string_lossy().into_owned());}p.env.retain(|k,_|!k.eq_ignore_ascii_case("PATH"));p.env.insert("PATH".into(),fresh_child_path(preferred)?);
  p.validate()?;Ok(p)
 }
 pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Result<Profile>{
@@ -155,15 +156,18 @@ pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Re
   assert!(find_in_dirs(&[".".into()],&["node.exe"]).is_none());
   assert!(find_in_dirs(&[d.path().to_path_buf()],&["missing.exe"]).is_none());
  }
+ #[test]fn explicit_adb_path_is_validated(){let d=tempfile::tempdir().unwrap();let adb=d.path().join("adb.exe");std::fs::write(&adb,b"fixture").unwrap();assert_eq!(resolve_adb(Some(&adb)).unwrap(),Some(adb.canonicalize().unwrap()));assert!(resolve_adb(Some(Path::new("adb.exe"))).is_err());let other=d.path().join("other.exe");std::fs::write(&other,b"fixture").unwrap();assert!(resolve_adb(Some(&other)).is_err());}
  #[test]fn mobile_package_is_pinned(){assert_eq!(MOBILE_PACKAGE,"@mobilenext/mobile-mcp@1.0.21");}
 }
 
-pub fn stdio_settings(kind:&str,runtime:&Path,root:&Path,port:u16,allowed:std::collections::BTreeSet<String>,ip:crate::gate::IpPolicy)->Result<crate::bridge::Settings>{
+pub fn stdio_settings(kind:&str,runtime:&Path,root:&Path,port:u16,allowed:std::collections::BTreeSet<String>,ip:crate::gate::IpPolicy)->Result<crate::bridge::Settings>{stdio_settings_with_adb(kind,runtime,root,port,allowed,ip,None)}
+pub fn stdio_settings_with_adb(kind:&str,runtime:&Path,root:&Path,port:u16,allowed:std::collections::BTreeSet<String>,ip:crate::gate::IpPolicy,adb_path:Option<&Path>)->Result<crate::bridge::Settings>{
  if !matches!(kind,"android-minhalvp"|"desktop-commander"){bail!("Unsupported stdio adapter");}
  let runtime=candidate(runtime).context("Select an installed absolute executable")?;
  let mut env=BTreeMap::new();let mut preferred=vec![runtime.parent().context("Missing runtime directory")?.to_path_buf()];let args=if kind=="android-minhalvp"{
   if !runtime.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("uvx.exe")){bail!("Select uvx.exe");}
-  let adb=runtime_candidates().adb.context("Install Android platform-tools first")?;
+  let adb=resolve_adb(adb_path)?.context("Install Android platform-tools first")?;
+  env.insert("ADB_PATH".into(),adb.to_string_lossy().into_owned());
   env.insert("ANDROID_AUTO_START_EMULATOR".into(),"false".into());
   preferred.push(adb.parent().context("Missing ADB directory")?.to_path_buf());
   vec!["mcp-server-android==0.3.1".into()]
@@ -189,8 +193,12 @@ fn fresh_child_path(mut preferred:Vec<std::path::PathBuf>)->Result<String>{
 }
 #[derive(serde::Serialize)]
 pub struct AdbStatus{pub ready:u32,pub unauthorized:u32,pub offline:u32}
-pub async fn adb_check()->Result<AdbStatus>{
- let path=runtime_candidates().adb.context("ADB is not installed or detected")?;
+pub fn resolve_adb(path:Option<&Path>)->Result<Option<std::path::PathBuf>>{
+ match path{None=>Ok(runtime_candidates().adb),Some(path)=>{let selected=candidate(path).context("Select an existing absolute adb.exe path")?;if !selected.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("adb.exe")){bail!("Select adb.exe from Android platform-tools");}Ok(Some(selected))}}
+}
+pub async fn adb_check()->Result<AdbStatus>{adb_check_with_path(None).await}
+pub async fn adb_check_with_path(selected:Option<&Path>)->Result<AdbStatus>{
+ let path=resolve_adb(selected)?.context("ADB is not installed or detected")?;
  let mut cmd=tokio::process::Command::new(path);cmd.arg("devices");
  let out=crate::tunnel::bounded_output(cmd,8192,std::time::Duration::from_secs(12)).await?;
  if !out.status.success(){bail!("ADB devices check failed");}

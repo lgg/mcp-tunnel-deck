@@ -20,3 +20,5 @@ CI fixtures cannot prove successful installation on every clean Windows PC, an a
 ## Follow-up hardening
 
 The BrowserOS download action resolves an unambiguous architecture-specific GitHub installer or opens the official latest release for manual selection. Rechecking Node/NPX refreshes runtime discovery first, including newly installed Windows PATH entries; Node LTS includes npm and NPX. A built-in BrowserOS setup requires explicit process monitoring before completion. A different profile at the same endpoint is not silently repurposed. The final STDIO profile save independently validates the selected runtime, including NPX for Desktop Commander.
+
+Android users may paste the absolute path to an extracted `adb.exe` directly in Welcome, without changing system PATH. The same validated path is used by device checks and managed launches. Overview additionally distinguishes running tracked processes from verified local/tunnel readiness.

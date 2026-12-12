@@ -27,6 +27,7 @@ assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(Object.keys(pages))'
 assert.equal(vm.runInContext('Object.keys(pages)[0]',env),"welcome");
 assert.equal(vm.runInContext('Object.keys(pages).at(-1)',env),"settings");
 assert.equal(vm.runInContext('builtins.length',env),5);
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(runningCounts([{pid:42,state:"running",healthy:false},{pid:43,state:"running",provider:"OpenAI"},{state:"external",healthy:true},{pid:44,state:"backoff"}]))',env)),[1,1]);
 assert.equal(vm.runInContext('(()=>{S={entries:[{id:"browser-neo",pid:42,desired:true}],records:[{endpoint:"http://127.0.0.1:9010/mcp",origin:"local",secret:"",fresh:true,status:"reachable"}]};setupChoice="browser-neo";const p={id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"observe"};return wizardLocalReady(p)})()',env),false);
 assert.equal(vm.runInContext('wizardLocalReady({id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",origin:"local",mode:"direct",browser_watch:true})',env),true);
 assert.equal(vm.runInContext('(()=>{resetRuntime({id:"browser-neo",endpoint:"http://127.0.0.1:9010/mcp",mode:"direct",executable:"D:/BrowserOS/browseros.exe"},"browser-neo");return setupPath})()',env),"D:/BrowserOS/browseros.exe");
