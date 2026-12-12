@@ -37,7 +37,7 @@ function Ensure-PrivateDirectory([string]$Path,$Acl) {
 switch ($Phase) {
     'Preflight' {
         # Parse every release script before allocating build directories.
-        foreach ($script in @('windows-release-gate.ps1','publish-windows-release.ps1','windows-update-smoke.ps1')) {
+        foreach ($script in @('windows-release-gate.ps1','publish-windows-release.ps1','windows-update-smoke.ps1','prune-integrated-branches.ps1')) {
             $tokens=$null; $errors=$null
             $null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $script),[ref]$tokens,[ref]$errors)
             if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Host $_.Message }; throw "PowerShell syntax error in $script" }

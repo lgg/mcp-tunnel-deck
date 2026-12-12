@@ -1,0 +1,25 @@
+name: Integrated branch cleanup
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: read
+concurrency:
+  group: tunneldeck-branch-cleanup
+  cancel-in-progress: false
+jobs:
+  prune:
+    if: github.repository == 'lgg/mcp-tunnel-deck' && github.ref == 'refs/heads/master'
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prune only integrated staging branches
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/prune-integrated-branches.ps1
