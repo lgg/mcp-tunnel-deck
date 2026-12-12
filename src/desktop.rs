@@ -30,7 +30,7 @@ fn view(s:&Snapshot,c:&Config,full:bool)->Value{
  let rows:Vec<_>=s.entries.iter().map(|e|{
   let health=if e.provider.is_some(){e.tunnel_ready}else{e.reachable};
   let mut v=json!({"id":e.id,"name":e.name,"state":entry_state(e.state),"desired":e.desired,"mode":e.mode,"healthy":health,"provider":e.provider.map(|p|p.label()),"mcp":e.mcp_status.map(|p|p.key())});
-  let marks:Vec<_>=Consumer::ALL.iter().map(|v|{let mark=s.web_confirmations.as_ref().and_then(|store|store.get(&e.id,*v));json!({"consumer":v,"label":v.label(),"docs":v.docs(),"guidance":v.guidance(),"checked":mark.is_some(),"at":mark.map(|m|m.confirmed_at),"stale":mark.and_then(|m|m.stale).map(|r|r.key())})}).collect();v["confirmations"]=json!(marks);if full{v["localMcp"]=json!(e.reachable);v["tunnelReady"]=json!(e.tunnel_ready);v["dependencies"]=json!(c.profiles.iter().find(|p|p.id==e.id).map(|p|p.depends_on.clone()).unwrap_or_default());}
+  if full{let marks:Vec<_>=Consumer::ALL.iter().map(|v|{let mark=s.web_confirmations.as_ref().and_then(|store|store.get(&e.id,*v));json!({"consumer":v,"label":v.label(),"docs":v.docs(),"guidance":v.guidance(),"checked":mark.is_some(),"at":mark.map(|m|m.confirmed_at),"stale":mark.and_then(|m|m.stale).map(|r|r.key())})}).collect();v["confirmations"]=json!(marks);v["localMcp"]=json!(e.reachable);v["tunnelReady"]=json!(e.tunnel_ready);v["dependencies"]=json!(c.profiles.iter().find(|p|p.id==e.id).map(|p|p.depends_on.clone()).unwrap_or_default());}
   if full{v["browserWatch"]=json!(c.profiles.iter().find(|p|p.id==e.id).is_some_and(|p|p.browser_watch));v["pid"]=json!(e.pid);v["endpoint"]=json!(e.endpoint);v["detail"]=json!(e.detail);v["failures"]=json!(e.failures);}
   v
  }).collect();
@@ -181,17 +181,17 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   let app=window.app_handle();
   let result:Result<()>=match action.as_str(){
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
-    "mini_passthrough" if matches!(label.as_str(),MINI|PANEL)=>set_mini_passthrough(app,&d,!d.mini_passthrough.load(Ordering::Acquire)),
+    "mini_passthrough" if matches!(label.as_str(),MINI|PANEL)=>match field::<bool>(&payload,"enabled"){Ok(enabled)=>set_mini_passthrough(app,&d,enabled),Err(e)=>Err(e)},
     "compact" if label==MAIN=>(||{window.unmaximize()?;window.set_size(tauri::LogicalSize::new(860.,600.))?;keep_on_screen(&window,None)})(),
     "quit"=>{if d.drafts.load(Ordering::Acquire)&&!(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){let _=show_main(app);Err(anyhow!("Save or discard the dashboard drafts first"))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
- let mini_visible=op=="snapshot"&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
+ let mini_visible=op=="snapshot"&&label!=MAIN&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
  tauri::async_runtime::spawn_blocking(move||{let mut result=data(&d,&label,&op,payload).map_err(|e|e.to_string())?;if op=="snapshot"{result["miniVisible"]=json!(mini_visible);result["miniPassthrough"]=json!(d.mini_passthrough.load(Ordering::Acquire));result["trayReady"]=json!(d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0);}Ok(result)}).await.map_err(|e|e.to_string())?
 }
 fn get(app:&AppHandle,label:&str)->Result<WebviewWindow>{app.get_webview_window(label).with_context(||format!("Window {label} unavailable"))}
 fn set_mini_passthrough(app:&AppHandle,d:&Desktop,enabled:bool)->Result<()>{
- let mini=get(app,MINI)?;if enabled{anyhow::ensure!(mini.is_visible()?&&d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0,"Show the widget and wait for tray recovery before enabling click-through");}
+ let mini=get(app,MINI)?;if enabled==d.mini_passthrough.load(Ordering::Acquire){return Ok(());}if enabled{anyhow::ensure!(mini.is_visible()?&&d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0,"Show the widget and wait for tray recovery before enabling click-through");}
  mini.set_ignore_cursor_events(enabled)?;d.mini_passthrough.store(enabled,Ordering::Release);Ok(())
 }
 fn reset_mini_passthrough(app:&AppHandle,d:&Desktop)->Result<()>{if d.mini_passthrough.load(Ordering::Acquire){set_mini_passthrough(app,d,false)?;}Ok(())}
@@ -314,7 +314,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
  for cycle in 0..3{
   click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
   if cycle==0{mini.eval("runAuxLayoutSmoke()")?;wait_for(||{if d.root.join("layout-smoke-error.txt").is_file(){bail!("Mini layout: {}",fs::read_to_string(d.root.join("layout-smoke-error.txt"))?);}Ok(d.root.join("layout-smoke-mini.txt").is_file())}).await?;}
-  if cycle==0{set_mini_passthrough(app,d,true)?;anyhow::ensure!(d.mini_passthrough.load(Ordering::Acquire),"Mini click-through not enabled");panel_near(app,500,500,520)?;wait_for(||Ok(panel.is_visible()?)).await?;panel.eval("(async()=>{for(let i=0;i<20;i++){await poll(true);const b=document.getElementById('tray-passthrough');if(S?.miniPassthrough&&b&&!b.disabled){b.click();return}await new Promise(r=>setTimeout(r,150))}})()")?;wait_for(||Ok(!d.mini_passthrough.load(Ordering::Acquire))).await?;panel.hide()?;}
+  if cycle==0{set_mini_passthrough(app,d,true)?;set_mini_passthrough(app,d,true)?;anyhow::ensure!(d.mini_passthrough.load(Ordering::Acquire),"Mini click-through not enabled");panel_near(app,500,500,520)?;wait_for(||Ok(panel.is_visible()?)).await?;panel.eval("(async()=>{for(let i=0;i<20;i++){await poll(true);const b=document.getElementById('tray-passthrough');if(S?.miniPassthrough&&b&&!b.disabled){b.click();return}await new Promise(r=>setTimeout(r,150))}})()")?;wait_for(||Ok(!d.mini_passthrough.load(Ordering::Acquire))).await?;panel.hide()?;}
   let before=mini.outer_position()?;mini.set_position(PhysicalPosition::new(before.x-5,before.y+5))?;
   tokio::time::sleep(Duration::from_millis(180)).await;
   click(&mini,"mini-open")?;wait_for(||Ok(main.is_visible()?&&!mini.is_visible()?)).await?;

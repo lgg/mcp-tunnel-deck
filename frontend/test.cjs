@@ -59,3 +59,6 @@ assert.equal(vm.runInContext('removablePlaceholder("x",["x"],[{id:"x",mode:"obse
 assert.equal(vm.runInContext('(()=>{base={profiles:[{id:"x",mode:"observe",endpoint:"http://127.0.0.1:9020/mcp"}]};restoreSetup({step:2,id:"x",choice:"mobile-mcp",created:["x"],draft:{path:"D:/node/node.exe",adb:"D:/adb.exe",port:9040,restart:false,autoStart:true,stop:false}});return setupPath==="D:/node/node.exe"&&setupAdbPath==="D:/adb.exe"&&setupPort===9040&&!setupRestart&&setupAutostart&&!setupStop&&setupCreated.includes("x")})()',env),true);
 
 assert.equal(vm.runInContext('(()=>{restoreSetup({step:2,id:"x",choice:"mobile-mcp",draft:{endpoint:""}});return setupEndpoint})()',env),"http://127.0.0.1:9020/mcp");
+
+assert.equal(vm.runInContext('(()=>{page="welcome";wizardStep=2;wizardId="x";localWaitEpoch=11;return localWaitCurrent(11,"x")&&!localWaitCurrent(10,"x")&&!localWaitCurrent(11,"y")})()',env),true);
+assert.equal(vm.runInContext('(()=>{wizardStep=3;return localWaitCurrent(11,"x")})()',env),false);

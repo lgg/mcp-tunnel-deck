@@ -658,5 +658,6 @@
   "use_detected_client_ui": "Use detected tunnel-client",
   "mini_passthrough_ui": "Click-through",
   "mini_interactive_ui": "Restore widget interaction",
-  "mini_gesture_hint_ui": "Drag anywhere except controls. Triple-click the surface for click-through; restore interaction from the tray."
+  "mini_gesture_hint_ui": "Drag anywhere except controls. Triple-click the surface for click-through; restore interaction from the tray.",
+  "wizard_transaction_ui": "A setup change is being saved. Please wait."
 }

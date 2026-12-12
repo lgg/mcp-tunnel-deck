@@ -37,3 +37,5 @@ button.pending .button-label,button.pending .icon{opacity:.15}
 
 /* All noninteractive mini surfaces drag; preserve normal controls and HomeRun-style glass. */
 .mini{cursor:grab;-webkit-user-select:none;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}.mini button{cursor:pointer}.mini button:disabled{cursor:not-allowed}.mini .head .row{flex-wrap:nowrap;gap:4px}.mini .head button[aria-pressed="true"],.tray button[aria-pressed="true"]{border-color:var(--muted);background:var(--hover)}
+
+#app[aria-busy="true"] .wizard,#app[aria-busy="true"] .sidebar{cursor:progress}

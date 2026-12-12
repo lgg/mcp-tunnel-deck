@@ -6,6 +6,8 @@
 - Offer the official WebView2 runtime download when desktop initialization fails at that stage on a fresh Windows installation.
 - Preserve non-secret onboarding draft paths, endpoints, ports and supervision preferences across restarts. Remove only newly created, inactive, unreferenced observation placeholders when explicitly skipped.
 - Preserve credentials across redraws only within the same tunnel form; create independent DPAPI references before saving configuration. Never persist credentials in setup progress.
+- Serialize wizard configuration mutations without blocking the runtime; cancel obsolete readiness watchers and metadata checks. Keep start targets and supervision preferences bound to the confirmed operation. Skip-all clears only wizard-owned unconfigured observations. Reconfigure BrowserOS monitoring without closing the browser.
+- Avoid redundant auxiliary confirmation serialization, metric repaint and duplicate click-through toggles.
 - Add gesture, tray recovery, credential, resume and incremental configuration regression coverage. Live device and account acceptance remains separate.
 
 ## v0.6.4 — Streamlined clean Windows setup
