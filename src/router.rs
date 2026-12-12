@@ -42,7 +42,7 @@ fn safe_tool(s:&str)->bool{
 }
 fn endpoint(value:&str,port:u16,origin:Origin,authorized:bool)->Result<reqwest::Url>{
  let u=discovery::validate_origin(value,origin,authorized)?;
- // Only explicitly authorized LAN and literal local Streamable HTTP sources.
+ // Explicitly authorized LAN/HTTPS and literal local Streamable HTTP sources.
  anyhow::ensure!((origin!=Origin::Local||(u.scheme()=="http"&&u.port_or_known_default()!=Some(port)))&&!u.path().trim_end_matches('/').ends_with("/sse")&&!value.contains(['$','{','}'])&&value.len()<=2048,"Router source must be a nonrecursive authorized Streamable HTTP endpoint");
  Ok(u)
 }
@@ -159,7 +159,7 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
  let mut guards=Vec::new();let mut routes=BTreeMap::new();let mut caps=BTreeMap::new();
  for source in &plan.sources{
   let target=endpoint(&source.endpoint,plan.port,source.origin,source.authorized)?;
-  let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(300)).build()?;
+  let http=discovery::router_client(&target,source.origin).await?;
   let token=zeroize::Zeroizing::new(crate::lan_forwarder::new_capability());
   let upstream=if source.secret_ref.is_empty(){None}else{Some(read_token(&vault,&source.secret_ref)?)};
   let guard=crate::lan_forwarder::Forwarder::start_router(target,http,token.as_str(),upstream.as_ref().map(|v|v.as_str())).await?;guard.set_enabled(true);
@@ -184,3 +184,5 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
 }
 
 #[cfg(test)]#[test]fn lan_router_source_requires_explicit_authorization(){assert!(endpoint("http://192.168.10.2:9020/mcp",9045,Origin::Lan,false).is_err());assert!(endpoint("http://192.168.10.2:9020/mcp",9045,Origin::Lan,true).is_ok());assert!(endpoint("http://169.254.169.254:80/mcp",9045,Origin::Lan,true).is_err());assert!(endpoint("http://127.0.0.1:9045/",9045,Origin::Local,false).is_err());}
+
+#[cfg(test)]#[test]fn remote_router_source_boundary(){assert!(endpoint("https://mcp.example.com/mcp",9045,Origin::Remote,false).is_err());assert!(endpoint("https://mcp.example.com/mcp",9045,Origin::Remote,true).is_ok());for url in ["https://127.0.0.1/mcp","https://mcp.local/mcp","https://user@a.example.com/mcp","https://a.example.com/mcp?token=secret"]{assert!(endpoint(url,9045,Origin::Remote,true).is_err(),"{url}");}}

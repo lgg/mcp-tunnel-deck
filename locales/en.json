@@ -812,7 +812,7 @@
   "alternative_endpoint_linked_ui": "This profile has linked tunnels. Review their endpoints in Profiles before changing the address.",
   "router": "MCP Router",
   "router_intro_ui": "One authenticated endpoint for reviewed sources",
-  "router_preview_status_ui": "Development candidate: local HTTP sources only; real aggregate protocol acceptance is pending.",
+  "router_preview_status_ui": "Development candidate: guarded HTTP sources; actual aggregate protocol acceptance is pending.",
   "router_directory_ui": "Existing installation folder",
   "router_binary_ui": "Pinned native router",
   "router_install_ui": "Install verified binary",
@@ -829,5 +829,8 @@
   "router_apply_ui": "Validate and save router",
   "router_apply_confirm_ui": "Approve these exact sources, tool permissions and authenticated loopback configuration. Existing direct tunnels are preserved.",
   "router_not_configured_ui": "Router is not configured",
-  "router_independent_ui": "Stopping the router leaves independently managed source processes untouched."
+  "router_independent_ui": "Stopping the router leaves independently managed source processes untouched.",
+  "origin_remote_ui": "Remote HTTPS",
+  "remote_origin_hint_ui": "Use a public HTTPS MCP URL. DNS is restricted to public addresses; redirects are blocked. Remote processes are not managed locally.",
+  "remote_origin_ack_ui": "Authorize this exact remote MCP endpoint"
 }

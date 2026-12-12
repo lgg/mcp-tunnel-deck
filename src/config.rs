@@ -45,6 +45,7 @@ impl Profile {
         if self.name.trim().is_empty()||self.name.len()>512||self.name.contains('\0') { bail!("Invalid profile name"); }
         if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; if !tunnel.remote_probe_secret.is_empty()&&tunnel.remote_probe_secret.eq_ignore_ascii_case(&self.probe_auth_secret){bail!("Use a separate remote MCP probe secret reference");} if self.endpoint.is_empty(){bail!("Tunnel requires a local MCP endpoint");} if !tunnel.provider.is_default()&&self.mode==LaunchMode::Direct&&self.executable.trim().is_empty(){bail!("Provider executable is required");} }
         if !self.endpoint.is_empty() { self.endpoint_url()?; }
+        if self.origin==crate::discovery::Origin::Remote{if self.endpoint.is_empty()||self.mode!=LaunchMode::Observe||self.tunnel.is_some(){bail!("Remote HTTPS sources are observe-only; use the authenticated router for exposure");}}
         if self.origin == crate::discovery::Origin::Lan {
             if self.endpoint.is_empty() { bail!("LAN origin requires an explicit endpoint"); }
             if self.tunnel.is_none() && self.mode != LaunchMode::Observe { bail!("A LAN MCP origin can only be observed; TunnelDeck cannot manage a remote process"); }

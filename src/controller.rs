@@ -170,6 +170,8 @@ async fn inspect_profile(profile:&crate::config::Profile,root:&std::path::Path,m
     discovery::probe_origin(&profile.endpoint,profile.origin,profile.lan_authorized,metadata,Some(token)).await
 }
 async fn tcp_origin(p:&crate::config::Profile)->bool{
+    // Remote sources use explicitly requested MCP checks with pinned public DNS, not raw periodic DNS/TCP probes.
+    if p.origin==discovery::Origin::Remote{return false;}
     let Ok(url)=p.endpoint_url()else{return false;};
     let Some(host)=url.host_str()else{return false;};let Some(port)=url.port_or_known_default()else{return false;};
     matches!(tokio::time::timeout(Duration::from_millis(500),tokio::net::TcpStream::connect((host.trim_matches(['[',']']),port))).await,Ok(Ok(_)))
@@ -480,6 +482,8 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
                 if (!forwards.is_empty()||web.is_some()||(config.mcp_checks.enabled&&config.mcp_checks.on_network))&&network_at.is_none_or(|at|at.elapsed()>=Duration::from_secs(if forwards.is_empty(){30}else{5})){
                     let hint=mcp_health::route_hint(&config.profiles);network_at=Some(Instant::now());
                     if network_hint.as_ref().is_some_and(|old|old!=&hint){
+                       let remote_routers=config.profiles.iter().filter(|p|p.router.as_ref().is_some_and(|plan|plan.sources.iter().any(|s|s.origin!=discovery::Origin::Local))).map(|p|p.id.clone()).collect::<Vec<_>>();
+                       for id in remote_routers{stop_dependents(&id,&config,&mut all).await;if let Some(s)=all.get_mut(&id){s.detail="Router source network changed; review and explicitly start again".into();}}
                        // A changed source route revokes LAN exposure; a new explicit Start is required.
                        for f in forwards.values(){f.set_enabled(false);}
                        for p in &config.profiles{if p.origin==discovery::Origin::Lan{if checks.invalidate_origin(p){if let Some(task)=check_task.take(){task.abort();}check_epoch=check_epoch.wrapping_add(1);}if let Some(s)=all.get_mut(&p.id){if s.profile.tunnel.is_some()&&(s.desired||s.pid().is_some()){s.stop().await;s.detail="LAN network changed; review the trusted network and start again".into();}}}}

@@ -139,8 +139,8 @@ function profileEditor(p){
  if(p.router)return detail(p.name,text(p.endpoint),btn(t("router"),()=>navigate("router"),{icon:"tunnels"}));
  const tunnel=p.tunnel, body=el("div","stack");const choices=[["observe",t("external")],["direct",t("direct")],["cmd","CMD"],["power_shell","PowerShell"]];
  const endpoint=()=>probe(p,false);
- const fields=grid(input(p,"name",t("name")),input(p,"origin",t("mcp_origin"),{choices:[["local",t("origin_local")],["lan",t("origin_lan")]],changed:()=>{resetRoute(p);if(p.origin==="lan"&&!p.tunnel){p.mode="observe";p.auto_start=false;p.browser_watch=false}draw()}}),input(p,"endpoint",t("endpoint"),{changed:()=>resetRoute(p),blur:endpoint}),input(p,"mode",t("launch_mode"),{choices:tunnel?choices.slice(0,2):p.origin==="lan"?choices.slice(0,1):choices,changed:()=>{if(p.mode!=="direct")p.browser_watch=false;draw()}}));
- append(body,fields,detail(t("advanced_connection"),grid(input(p,"id",t("id")),input(p,"probe_auth_secret",t("probe_auth"),{changed:()=>resetRoute(p),blur:endpoint}))),p.origin==="lan"?text(t("lan_origin_hint")):null,p.origin==="lan"?check(p,"lan_authorized",t("lan_origin_ack"),"config",endpoint):null,row(btn(t("test_mcp"),()=>testProfile(p)),btn(t("inspect_saved"),async()=>{await call("inspect_saved",{id:p.id});navigate("discovery")})),live("health-"+p.id),live("marks-"+p.id));
+ const fields=grid(input(p,"name",t("name")),input(p,"origin",t("mcp_origin"),{choices:tunnel?[["local",t("origin_local")],["lan",t("origin_lan")]]:[["local",t("origin_local")],["lan",t("origin_lan")],["remote",t("origin_remote_ui")]],changed:()=>{resetRoute(p);if(p.origin!=="local"&&!p.tunnel){p.mode="observe";p.auto_start=false;p.browser_watch=false}draw()}}),input(p,"endpoint",t("endpoint"),{changed:()=>resetRoute(p),blur:endpoint}),input(p,"mode",t("launch_mode"),{choices:tunnel?choices.slice(0,2):p.origin!=="local"?choices.slice(0,1):choices,changed:()=>{if(p.mode!=="direct")p.browser_watch=false;draw()}}));
+ append(body,fields,detail(t("advanced_connection"),grid(input(p,"id",t("id")),input(p,"probe_auth_secret",t("probe_auth"),{changed:()=>resetRoute(p),blur:endpoint}))),p.origin!=="local"?text(t(p.origin==="remote"?"remote_origin_hint_ui":"lan_origin_hint")):null,p.origin!=="local"?check(p,"lan_authorized",t(p.origin==="remote"?"remote_origin_ack_ui":"lan_origin_ack"),"config",endpoint):null,row(btn(t("test_mcp"),()=>testProfile(p)),btn(t("inspect_saved"),async()=>{await call("inspect_saved",{id:p.id});navigate("discovery")})),live("health-"+p.id),live("marks-"+p.id));
  if(tunnel){
  const types=[["open_ai","OpenAI"],["cloudflare","Cloudflare"],["ngrok","ngrok"],["custom","Custom"]];
  body.append(input(tunnel,"provider",t("provider"),{defaultValue:"open_ai",choices:types,changed:(v)=>{p.tunnel={provider:v,health_port:tunnel.health_port,ready_path:v==="custom"?"/ready":""};p.mode="observe";p.auto_start=false;p.executable=C.provider_executables?.[v]||"";p.args=[];p.env={};p.secret_env={};draw()}}));
@@ -220,7 +220,7 @@ function connectionBoard(profiles){
  container.append(append(el("div","connection-head"),el("b","",t("local_mcp_column")),el("span",""),el("b","",t("tunnel_column"))));
  for(const {local,tunnels} of g.groups){
   const right=el("div","stack");for(const tunnel of tunnels)right.append(connectionCard(tunnel,true));
-  right.append(btn(t(tunnels.length?"add_another_tunnel":"add_tunnel_for_mcp"),()=>openSetup(local.id,3),{icon:"plus",subtle:true,disabled:dirty||!base?.profiles?.some(p=>p.id===local.id)}));
+  right.append(local.origin==="remote"?btn(t("router"),()=>navigate("router"),{icon:"router",subtle:true}):btn(t(tunnels.length?"add_another_tunnel":"add_tunnel_for_mcp"),()=>openSetup(local.id,3),{icon:"plus",subtle:true,disabled:dirty||!base?.profiles?.some(p=>p.id===local.id)}));
   if(!tunnels.length)right.prepend(text(t("no_tunnel_ui")));
   container.append(append(el("div","connection-pair"),connectionCard(local),append(el("div","connection-arrow"),icon("chevron")),right));
  }
@@ -478,7 +478,7 @@ function welcomePage(){
 
 
 let routerDraft=null,routerBusy=false;
-function routerSources(config){return config.profiles.filter(p=>{if(p.tunnel||p.router||(p.origin!=="local"&&!(p.origin==="lan"&&p.lan_authorized))||!p.endpoint)return false;try{return new URL(p.endpoint).pathname.split("/").filter(Boolean).at(-1)!=="sse"}catch{return false}})}
+function routerSources(config){return config.profiles.filter(p=>{if(p.tunnel||p.router||(p.origin!=="local"&&!((p.origin==="lan"||p.origin==="remote")&&p.lan_authorized))||!p.endpoint)return false;try{return new URL(p.endpoint).pathname.split("/").filter(Boolean).at(-1)!=="sse"}catch{return false}})}
 function routerInitial(existing=null){return {id:existing?.id||("router-"+crypto.randomUUID().replaceAll("-","")),binary:existing?.router.binary||null,port:existing?.router.port||9045,directory:"",sources:(existing?.router.sources||[]).map(s=>({profile_id:s.selection.profile_id,namespace:s.selection.namespace,tools:[...s.selection.tools],allow_write:s.selection.allow_write})),inventory:{},review:null}}
 function routerTouch(){if(routerDraft)routerDraft.review=null}
 function routerPayload(d){return {id:d.id,binary:clone(d.binary),port:Number(d.port),sources:d.sources.map(s=>({profile_id:s.profile_id,namespace:s.namespace,tools:[...s.tools].sort(),allow_write:!!s.allow_write})),revision}}

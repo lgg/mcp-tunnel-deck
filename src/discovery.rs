@@ -7,7 +7,7 @@ use rmcp::transport::{SseClientTransport,sse_client::{SseClient,SseClientConfig,
 use axum::http::Uri;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all="snake_case")]
-pub enum Origin { #[default] Local, Lan }
+pub enum Origin { #[default] Local, Lan, Remote }
 
 pub fn validate_endpoint(input:&str)->Result<reqwest::Url>{
     validate_origin(input, Origin::Local, false)
@@ -16,6 +16,7 @@ pub fn validate_endpoint(input:&str)->Result<reqwest::Url>{
 /// Only explicitly authorized literal RFC1918 IPv4 or ULA IPv6 origins are accepted.
 /// No DNS resolution, public targets, link-local addresses or IPv4-mapped IPv6.
 pub fn validate_origin(input:&str, origin:Origin, authorized:bool)->Result<reqwest::Url>{
+    if origin==Origin::Remote{anyhow::ensure!(authorized,"Authorize this remote HTTPS origin first");return validate_remote(input);}
     let url=reqwest::Url::parse(input)?;
     if !matches!(url.scheme(),"http"|"https")||!url.username().is_empty()||url.password().is_some()||url.fragment().is_some()||url.query().is_some(){bail!("Invalid MCP endpoint");}
     let host=url.host_str().context("No endpoint host")?.trim_matches(['[',']']);
@@ -144,12 +145,20 @@ fn public_ip(ip:IpAddr)->bool{
         IpAddr::V6(v)=>{let s=v.segments();(s[0]&0xe000)==0x2000&&s[0]!=0x2002&&!(s[0]==0x2001&&(s[1]<0x0200||s[1]==0xdb8))&&s[0]!=0x3fff},
     }
 }
-async fn remote_client(u:&reqwest::Url)->Result<reqwest::Client>{
+async fn remote_addresses(u:&reqwest::Url)->Result<Vec<std::net::SocketAddr>>{
     let host=u.host_str().context("Missing remote hostname")?;
     let addresses:Vec<_>=tokio::time::timeout(Duration::from_secs(3),tokio::net::lookup_host((host,443))).await??.take(33).collect();
     if addresses.is_empty()||addresses.len()>32||addresses.iter().any(|a|!public_ip(a.ip())){bail!("Remote DNS must resolve only to public addresses");}
-    // Pin every validated resolution for the lifetime of this diagnostic. Never use a proxy or follow redirects.
-    Ok(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(host,&addresses).timeout(Duration::from_secs(3)).build()?)
+    Ok(addresses)
+}
+async fn remote_client(u:&reqwest::Url)->Result<reqwest::Client>{
+ let addresses=remote_addresses(u).await?;let host=u.host_str().context("Missing remote hostname")?;
+ Ok(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(host,&addresses).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(8)).build()?)
+}
+pub(crate) async fn router_client(u:&reqwest::Url,origin:Origin)->Result<reqwest::Client>{
+ let builder=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(300));
+ if origin==Origin::Remote{let addresses=remote_addresses(u).await?;let host=u.host_str().context("Missing remote hostname")?;return Ok(builder.resolve_to_addrs(host,&addresses).build()?);}
+ Ok(builder.build()?)
 }
 pub async fn probe_remote(input:&str,token:Option<&str>)->ProbeStatus{
     let Ok(url)=validate_remote(input)else{return ProbeStatus::Unknown;};
@@ -187,9 +196,11 @@ pub async fn probe_outcome_auth(input:&str,metadata:bool,token:Option<&str>)->(P
 }
 pub async fn probe_origin(input:&str,origin:Origin,authorized:bool,metadata:bool,token:Option<&str>)->(ProbeStatus,Option<ServerInfo>){
  let Ok(url)=validate_origin(input,origin,authorized)else{return (ProbeStatus::Unknown,None);};
- let result=connect_url(url.clone(),metadata,token).await;
+ let client=if origin==Origin::Remote{remote_client(&url).await}else{reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(8)).build().map_err(anyhow::Error::from)};
+ let Ok(client)=client else{return(ProbeStatus::Unknown,None);};
+ let result=connect_client(url.clone(),metadata,token,client.clone()).await;
  match result{Ok(info)=>(ProbeStatus::Reachable,Some(info)),Err(e)=>{
-  let status=match reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build(){Ok(client)=>diagnose_client(url,client,token).await,Err(_)=>ProbeStatus::Unknown};let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};
+  let status=tokio::time::timeout(Duration::from_secs(3),diagnose_client(url,client,token)).await.unwrap_or(ProbeStatus::Timeout);let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};
   (if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status},None)
  }}
 }
