@@ -10,7 +10,7 @@ use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
- ready:AtomicU8,tray:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,
+ ready:AtomicU8,tray:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,handoff_backend::Settings,String)>>,
  save_inflight:Mutex<Option<(u64,Instant)>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
@@ -83,7 +83,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  let session=||field::<String>(&p,"session");
  let store=sessions::SessionStore::new(&d.root);
  match op{
- "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});}Ok(v)},
+ "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});v["setupSuggested"]=json!(!d.onboarding_done.load(Ordering::Acquire)&&!d.autostart&&d.post_update.is_none());}Ok(v)},
  "catalog"=>{let locale=if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale};let catalog=Catalog::load_portable(&locale,&d.portable,&d.root).or_else(|_|Catalog::builtin("en"))?;Ok(json!({"strings":catalog.dictionary(),"locales":mcp_tunnel_deck::i18n::available_portable(&d.portable,&d.root),"system":mcp_tunnel_deck::platform::system_locale()}))},
  "start_all"=>d.send(Action::StartAll),"stop_all"=>d.send(Action::StopAll),"restart_all"=>d.send(Action::RestartAll),
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"restart"=>d.send(Action::Restart(id()?)),
@@ -126,6 +126,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "update_discard"=>{if d.relocated{bail!("Manual update recovery required for relocated storage");}d.send(Action::DiscardUpdateIntent)},"export_diagnostics"=>d.send(Action::ExportDiagnostics),"doctor"=>d.send(Action::Doctor(id()?)),
  "open_https"=>open_https(&field::<String>(&p,"url")?),
  "open_storage"=>open_storage(&d.root),
+ "onboarding_finish"=>{mcp_tunnel_deck::config::atomic_write(&d.root.join("onboarding-v1"),b"done")?;d.onboarding_done.store(true,Ordering::Release);Ok(Value::Null)},
  _=>bail!("Unknown operation")
  }
 }
@@ -270,7 +271,8 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
 pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool,relocated:bool,legacy_data:bool)->Result<()>{
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
+ let done_path=root.join("onboarding-v1");let onboarding_done=mcp_tunnel_deck::sessions::plain_file(&done_path)&&fs::metadata(&done_path).is_ok_and(|m|m.len()==4)&&fs::read(&done_path).is_ok_and(|b|b==b"done");
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1000.,680.)?;
