@@ -895,5 +895,8 @@
   "route_mode_both": "Router + direct tunnel configured",
   "route_direct_ui": "Separate tunnel",
   "route_both_confirm_ui": "Keep the existing route and explicitly add a second route for this MCP? No existing tunnel is removed.",
-  "route_migration_hint_ui": "The configured route is not proof of cloud availability. Verify the new route and confirm it in your web client before optionally stopping the old tunnel. Existing routes are never automatically removed."
+  "route_migration_hint_ui": "The configured route is not proof of cloud availability. Verify the new route and confirm it in your web client before optionally stopping the old tunnel. Existing routes are never automatically removed.",
+  "source_edit_ui": "Review / edit source",
+  "source_tool_readonly_ui": "Upstream declares read-only",
+  "source_tool_write_ui": "May perform actions; review permissions"
 }

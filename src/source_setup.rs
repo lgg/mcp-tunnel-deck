@@ -45,7 +45,11 @@ impl Draft{
  pub fn validate_links(&self,cfg:&Config)->Result<()>{
   self.validate()?;anyhow::ensure!(self.port!=cfg.relay.port,"Source port conflicts with Relay");
   for p in &cfg.profiles{
-   anyhow::ensure!(p.id!=self.id,"Source profile already exists; edit its saved configuration instead");
+   if p.id==self.id{
+    anyhow::ensure!(p.tunnel.is_none()&&p.router.is_none()&&p.mode==LaunchMode::Direct&&p.args.len()==2&&p.args[0]=="--bridge"&&p.id.starts_with("source-"),"Source identity belongs to another profile");
+    if p.endpoint_url()?.port_or_known_default()!=Some(self.port){anyhow::ensure!(!cfg.profiles.iter().any(|r|r.depends_on.contains(&p.id)||r.router.as_ref().is_some_and(|r|r.sources.iter().any(|s|s.selection.profile_id==p.id))),"Detach reviewed routes before changing this source port");}
+    continue;
+   }
    if let Some(t)=&p.tunnel{anyhow::ensure!(t.health_port!=self.port&&t.lan_forward_port!=Some(self.port),"Source port conflicts with a tunnel");}
    else if p.origin==crate::discovery::Origin::Local&&!p.endpoint.is_empty(){anyhow::ensure!(p.endpoint_url()?.port_or_known_default()!=Some(self.port),"Source port already configured");}
    if let SourceKind::Docker{profile}=&self.source{anyhow::ensure!(p.env.get("TUNNELDECK_DOCKER_PROFILE")!=Some(profile),"This Docker profile already has a managed source");}
@@ -55,7 +59,7 @@ impl Draft{
  pub async fn settings(&self,root:&Path,ip:IpPolicy,tools:BTreeSet<String>)->Result<Settings>{
   self.validate()?;
   if let SourceKind::Sse{endpoint,origin,authorized,secret_ref}=&self.source{
-   let s=Settings{executable:PathBuf::new(),cwd:PathBuf::new(),args:vec![],env:BTreeMap::new(),secret_env:BTreeMap::new(),port:self.port,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone()),executable_sha256:None,docker:None,network:Some(crate::bridge::NetworkSource{endpoint:endpoint.clone(),origin:*origin,authorized:*authorized,secret_ref:secret_ref.clone()})};s.validate()?;return Ok(s);
+   let s=Settings{executable:PathBuf::new(),cwd:PathBuf::new(),args:vec![],env:BTreeMap::new(),secret_env:BTreeMap::new(),port:self.port,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone()),executable_sha256:None,docker:None,tool_digests:BTreeMap::new(),network:Some(crate::bridge::NetworkSource{endpoint:endpoint.clone(),origin:*origin,authorized:*authorized,secret_ref:secret_ref.clone()})};s.validate()?;return Ok(s);
   }
   let mut docker=None;
   let (executable,cwd,args,env,secret_env)=match &self.source{
@@ -69,7 +73,16 @@ impl Draft{
    },SourceKind::Sse{..}=>unreachable!("SSE handled above")
   };
   let path=executable.clone();let executable_sha256=Some(tokio::task::spawn_blocking(move||executable_digest(&path)).await??);
-  let s=Settings{executable,args,cwd,port:self.port,env,secret_env,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone()),executable_sha256,network:None,docker};s.validate()?;Ok(s)
+  let s=Settings{executable,args,cwd,port:self.port,env,secret_env,allowed_tools:tools,token_secret_ref:format!("{}-auth",self.id),allow_unauthenticated_local:false,ip,managed_config:true,owner_profile:Some(self.id.clone()),executable_sha256,network:None,docker,tool_digests:BTreeMap::new()};s.validate()?;Ok(s)
+ }
+ pub fn from_profile(p:&Profile,root:&Path)->Result<Self>{
+  anyhow::ensure!(p.id.starts_with("source-")&&p.mode==LaunchMode::Direct&&p.tunnel.is_none()&&p.router.is_none()&&p.args.len()==2&&p.args[0]=="--bridge","Not a managed generic source");
+  let file=Path::new(&p.args[1]);let expected_dir=root.join("bridge-config").canonicalize()?;let actual=file.canonicalize()?;
+  anyhow::ensure!(actual.parent()==Some(expected_dir.as_path())&&crate::sessions::plain_file(file),"Invalid managed source settings location");
+  let hash=crate::updates::digest_file(file)?;anyhow::ensure!(file.file_name().and_then(|v|v.to_str())==Some(format!("{hash}.json").as_str()),"Managed source settings changed");
+  let settings=Settings::load(file)?;anyhow::ensure!(settings.owner_profile.as_deref()==Some(p.id.as_str())&&settings.token_secret_ref==p.probe_auth_secret&&p.endpoint==format!("http://127.0.0.1:{}/mcp",settings.port),"Managed source settings do not match profile");
+  let source=if let Some(net)=settings.network{SourceKind::Sse{endpoint:net.endpoint,origin:net.origin,authorized:net.authorized,secret_ref:net.secret_ref}}else if let Some(binding)=settings.docker{SourceKind::Docker{profile:binding.profile}}else{SourceKind::Native{executable:settings.executable,cwd:settings.cwd,args:settings.args,env:settings.env,secret_env:settings.secret_env}};
+  Ok(Self{id:p.id.clone(),name:p.name.clone(),port:settings.port,source,auto_start:p.auto_start})
  }
  pub fn stage(&self,settings:&Settings,root:&Path,vault:&dyn SecretProvider)->Result<Profile>{
   anyhow::ensure!(settings.network.is_some()||settings.executable_sha256.as_ref().is_some_and(|expected|executable_digest(&settings.executable).is_ok_and(|actual|actual.eq_ignore_ascii_case(expected))),"Source executable changed; review again");
@@ -190,7 +203,7 @@ impl Recipe{
    Self::Windows=>{
     let exe=selected.map(Path::to_owned).or(candidates.uvx).context("Install uv/uvx first and select uvx.exe")?;
     anyhow::ensure!(exe.is_absolute()&&crate::sessions::plain_file(&exe)&&exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("uvx.exe")),"Select uvx.exe");
-    let mut cmd=tokio::process::Command::new(&exe);cmd.arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;anyhow::ensure!(output.status.success()&&String::from_utf8_lossy(&output.stdout).starts_with("uv "),"Unable to verify uvx");
+    let mut cmd=tokio::process::Command::new(&exe);cmd.arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;anyhow::ensure!(output.status.success()&&{let version=String::from_utf8_lossy(&output.stdout);version.starts_with("uv ")||version.starts_with("uvx ")},"Unable to verify uvx");
     env.insert("ANONYMIZED_TELEMETRY".into(),"false".into());env.insert("UV_CACHE_DIR".into(),directory.join(".tunneldeck-uv-cache").to_string_lossy().into_owned());
     (exe,vec!["--python".into(),"3.14".into(),"windows-mcp==0.9.1".into(),"serve".into()])
    },

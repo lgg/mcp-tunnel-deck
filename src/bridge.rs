@@ -31,6 +31,7 @@ pub struct Settings{
  #[serde(default)]pub executable_sha256:Option<String>,
  #[serde(default)]pub network:Option<NetworkSource>,
  #[serde(default)]pub docker:Option<crate::source_setup::DockerBinding>,
+ #[serde(default)]pub tool_digests:std::collections::BTreeMap<String,String>,
 }
 impl Settings{
  pub fn validate(&self)->Result<()>{
@@ -46,6 +47,7 @@ impl Settings{
   if self.owner_profile.is_some(){crate::source_setup::validate_environment(&self.env,&self.secret_env)?;}else if !self.secret_env.is_empty(){bail!("Legacy bridge may not carry generic secret references");}
   if let Some(id)=&self.owner_profile{anyhow::ensure!(self.managed_config&&crate::source_setup::valid_id(id)&&(self.network.is_some()||self.executable_sha256.as_ref().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid managed bridge owner or executable digest");}
   if let Some(binding)=&self.docker{binding.validate()?;anyhow::ensure!(self.owner_profile.is_some()&&self.network.is_none()&&self.args==binding.args()&&self.env.len()==1&&self.env.get("DOCKER_CONTEXT")==Some(&binding.context)&&self.secret_env.is_empty(),"Docker settings differ from reviewed binding");}
+  anyhow::ensure!(self.tool_digests.is_empty()||self.owner_profile.is_some()&&self.tool_digests.keys().cloned().collect::<BTreeSet<_>>()==self.allowed_tools&&self.tool_digests.values().all(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid reviewed tool schema digest set");
   self.ip.validate()
  }
  pub fn load(path:&Path)->Result<Self>{if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>128*1024{bail!("Bridge settings too large");}let s:Self=serde_json::from_slice(&std::fs::read(path)?)?;s.validate()?;Ok(s)}
@@ -132,6 +134,17 @@ async fn open_client(settings:&Settings,vault:Option<&dyn SecretProvider>)->Resu
 /// Metadata-only preview of an explicitly approved source. No call_tool requests.
 pub async fn preview(settings:&Settings)->Result<Vec<String>>{preview_with_vault(settings,None).await}
 pub async fn preview_with_vault(settings:&Settings,vault:Option<&dyn SecretProvider>)->Result<Vec<String>>{
+ Ok(preview_catalog(settings,vault).await?.into_iter().map(|t|t.name).collect())
+}
+#[derive(Clone,serde::Serialize)]
+pub struct ReviewedTool{pub name:String,pub digest:String,pub description:String,pub read_only:bool}
+fn review_tool(tool:&Tool)->Result<ReviewedTool>{
+ let value=serde_json::to_value(tool)?;
+ let bytes=serde_json::to_vec(&value)?;anyhow::ensure!(bytes.len()<=256*1024,"Upstream tool schema exceeds review limit");
+ let name=tool.name.to_string();anyhow::ensure!(!name.is_empty()&&name.len()<=128&&!name.chars().any(char::is_control),"Invalid upstream tool name");
+ Ok(ReviewedTool{name,digest:format!("{:x}",Sha256::digest(bytes)),description:value.get("description").and_then(|v|v.as_str()).unwrap_or("").chars().take(500).collect(),read_only:value.pointer("/annotations/readOnlyHint").and_then(|v|v.as_bool())==Some(true)})
+}
+pub async fn preview_catalog(settings:&Settings,vault:Option<&dyn SecretProvider>)->Result<Vec<ReviewedTool>>{
  settings.validate()?;if !settings.ip.check(&HttpsIpProvider::new(settings.ip.lookup_url.clone())).await.permits_start(){bail!("IP guard blocks preview");}
  let client=open_client(settings,vault).await?;
  let tools=tokio::time::timeout(Duration::from_secs(15),async{
@@ -142,7 +155,7 @@ pub async fn preview_with_vault(settings:&Settings,vault:Option<&dyn SecretProvi
    match page.next_cursor{None=>return Ok(tools),Some(next) if seen.insert(next.clone())=>cursor=Some(next),_=>bail!("Repeated upstream page cursor")}
   }bail!("Upstream tool list exceeds page limit")
  }).await??;
- let names=tools.iter().map(|t|t.name.to_string()).collect::<Vec<_>>();tokio::time::timeout(Duration::from_secs(5),client.cancel()).await?.map_err(|_|anyhow::anyhow!("Bridge preview cleanup failed"))?;Ok(names)
+ let reviewed=tools.iter().map(review_tool).collect::<Result<Vec<_>>>();tokio::time::timeout(Duration::from_secs(5),client.cancel()).await?.map_err(|_|anyhow::anyhow!("Bridge preview cleanup failed"))?;reviewed
 }
 pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
  #[cfg(windows)]{crate::platform::secure_private_directory(vault_root.parent().context("Missing portable data directory")?)?;if vault_root.exists(){crate::platform::secure_private_tree(vault_root)?;}}
@@ -175,6 +188,10 @@ pub async fn run(settings:Settings,vault_root:&Path)->Result<()>{
   }bail!("Upstream tool list exceeds page limit")
  }).await??;
  let tools=tool_subset(tools,&settings.allowed_tools)?;
+ if settings.owner_profile.is_some(){
+  anyhow::ensure!(!settings.tool_digests.is_empty(),"Managed source requires reviewed tool schemas");
+  for tool in &tools{let review=review_tool(tool)?;anyhow::ensure!(settings.tool_digests.get(&review.name)==Some(&review.digest),"Upstream tool schema changed; review source again");}
+ }
  let bridge=Bridge{config_path:settings.managed_config.then(||vault_root.parent().expect("checked data directory").join("config.json")),peer:client.peer().clone(),tools:Arc::new(tools),allowed:Arc::new(settings.allowed_tools),serial:Arc::new(tokio::sync::Mutex::new(())),uncertain:Arc::new(AtomicBool::new(false)),marker,ip:settings.ip};
  let service=StreamableHttpService::new(move||Ok(bridge.clone()),LocalSessionManager::default().into(),Default::default());
  let router=Router::new().nest_service("/mcp",service).layer(middleware::from_fn_with_state(Auth{port:settings.port,token_hash},local_request));

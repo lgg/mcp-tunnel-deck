@@ -9,7 +9,7 @@ use tauri::menu::{Menu,MenuItem,PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
-struct SourceReview{revision:u64,draft_hash:String,review:String,settings:mcp_tunnel_deck::bridge::Settings,tools:std::collections::BTreeSet<String>}
+struct SourceReview{revision:u64,draft_hash:String,review:String,settings:mcp_tunnel_deck::bridge::Settings,tools:std::collections::BTreeMap<String,String>}
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
  ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
@@ -168,7 +168,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="pick_directory"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_directory(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
  #[cfg(windows)]
  if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
- if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status"|"docker_profiles_now"|"source_recipe")&&label==MAIN{
+ if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status"|"docker_profiles_now"|"source_recipe"|"source_load")&&label==MAIN{
   let result:Result<Value>=async{
    use mcp_tunnel_deck::source_setup::{self,Draft};
    use std::collections::BTreeSet;
@@ -182,6 +182,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
    let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision,"Configuration changed; review again");
    anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm exact source or Docker operation");
    let cfg=d.config(&s);let vault=DpapiVault::new(d.root.join("secrets"));
+   if op=="source_load"{let id:String=field(&payload,"id")?;let profile=cfg.profiles.iter().find(|p|p.id==id).context("Source profile no longer exists")?;return val(Draft::from_profile(profile,&d.root)?);}
    if op=="source_recipe"{
     let recipe:source_setup::Recipe=field(&payload,"recipe")?;
     let directory:PathBuf=field(&payload,"directory")?;
@@ -200,32 +201,40 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
     return Ok(json!({"completed":true,"profiles":inventory.profiles}));
    }
    let draft:Draft=field(&payload,"draft")?;draft.validate_links(&cfg)?;
+   let old=cfg.profiles.iter().find(|p|p.id==draft.id).cloned();
+   if let Some(p)=&old{let _=Draft::from_profile(p,&d.root)?;}
    let raw=serde_json::to_vec(&draft)?;use sha2::{Digest,Sha256};let draft_hash=format!("{:x}",Sha256::digest(&raw));
    if op=="source_preview"{
     *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=None;
     let settings=draft.settings(&d.root,cfg.ip.clone(),BTreeSet::from(["preview-only".into()])).await?;
-    let tools=mcp_tunnel_deck::bridge::preview_with_vault(&settings,Some(&vault)).await?.into_iter().filter(|name|!source_setup::management_tool(name)).collect::<Vec<_>>();
-    let reviewed=tools.iter().cloned().collect::<BTreeSet<_>>();
+    let tools=mcp_tunnel_deck::bridge::preview_catalog(&settings,Some(&vault)).await?.into_iter().filter(|tool|!source_setup::management_tool(&tool.name)).collect::<Vec<_>>();
+    let reviewed=tools.iter().map(|tool|(tool.name.clone(),tool.digest.clone())).collect::<std::collections::BTreeMap<_,_>>();
     anyhow::ensure!(!reviewed.is_empty()&&reviewed.len()==tools.len()&&reviewed.len()<=1000,"Invalid or duplicate upstream tool inventory");
-    let review=draft.digest(revision,&settings,&reviewed)?;
+    let names=reviewed.keys().cloned().collect::<BTreeSet<_>>();
+    let mut digest_settings=settings.clone();digest_settings.allowed_tools=names.clone();digest_settings.tool_digests=reviewed.clone();
+    let review=draft.digest(revision,&digest_settings,&names)?;
     let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during source preview");
     *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=Some(SourceReview{revision,draft_hash,review:review.clone(),settings,tools:reviewed});
-    return Ok(json!({"review":review,"tools":tools,"revision":revision}));
+    return Ok(json!({"review":review,"tools":names,"metadata":tools,"revision":revision}));
    }
    let review:String=field(&payload,"review")?;let selected:BTreeSet<String>=field(&payload,"tools")?;
    let settings={
     let guard=d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?;
     let stored=guard.as_ref().context("Inspect the source before saving")?;
-    anyhow::ensure!(stored.revision==revision&&stored.draft_hash==draft_hash&&stored.review==review&&!selected.is_empty()&&selected.is_subset(&stored.tools),"Source or selected tools changed; review again");
-    let mut settings=stored.settings.clone();settings.allowed_tools=selected;settings
+    anyhow::ensure!(stored.revision==revision&&stored.draft_hash==draft_hash&&stored.review==review&&!selected.is_empty()&&selected.iter().all(|name|stored.tools.contains_key(name)),"Source or selected tools changed; review again");
+    let mut settings=stored.settings.clone();settings.tool_digests=selected.iter().map(|name|(name.clone(),stored.tools[name].clone())).collect();settings.allowed_tools=selected;settings
    };
-   let root=d.root.clone();let profile=tauri::async_runtime::spawn_blocking(move||{
+   // A selected aggregate tool must still be granted by the replacement bridge.
+   for r in cfg.profiles.iter().filter_map(|p|p.router.as_ref()){for source in &r.sources{if source.selection.profile_id==draft.id{anyhow::ensure!(source.selection.tools.is_subset(&settings.allowed_tools),"Remove affected router grants before narrowing the source allowlist");}}}
+   let same_port=old.as_ref().and_then(|p|p.endpoint_url().ok()).and_then(|u|u.port_or_known_default())==Some(draft.port);
+   let root=d.root.clone();let mut profile=tauri::async_runtime::spawn_blocking(move||{
     let vault=DpapiVault::new(root.join("secrets"));
-    let _listener=std::net::TcpListener::bind(("127.0.0.1",draft.port)).context("Source port already occupied")?;
+    let _listener=if same_port{None}else{Some(std::net::TcpListener::bind(("127.0.0.1",draft.port)).context("Source port already occupied")?)};
     draft.stage(&settings,&root,&vault)
    }).await??;
+   if let Some(old)=old{profile.restart=old.restart;profile.stop_with_tunnel=old.stop_with_tunnel;profile.depends_on=old.depends_on;profile.startup_grace_seconds=old.startup_grace_seconds;}
    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during source staging");
-   let mut next=cfg.clone();next.profiles.push(profile.clone());next.validate()?;
+   let mut next=cfg.clone();if let Some(p)=next.profiles.iter_mut().find(|p|p.id==profile.id){*p=profile.clone();}else{next.profiles.push(profile.clone());}next.validate()?;
    *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=None;
    val(profile)
   }.await;return result.map_err(|e|e.to_string());

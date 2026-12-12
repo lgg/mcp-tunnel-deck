@@ -52,7 +52,7 @@ async fn pinned_proxy_routes_real_stdio_and_http_with_exact_permissions(){
  ];
  let plan=Plan::build(&config,"router-fixture",binary,port(),"fixture-ingress".into(),vec![selection("native-fixture","native"),selection("http-a","docker"),selection("http-b","remote")]).unwrap();
  let url=plan.endpoint();let profile=plan.profile("router-fixture".into(),"Router fixture".into()).unwrap();config.profiles.push(profile.clone());config.save(&path.join("config.json")).unwrap();
- let settings=bridge::Settings{executable:PathBuf::from(env!("CARGO_BIN_EXE_tunneldeck-fixture")),args:vec!["mcp-stdio".into(),"native".into()],cwd:path.to_owned(),port:bridge_port,env:BTreeMap::new(),allowed_tools:BTreeSet::from(["echo".into()]),token_secret_ref:"fixture-bridge".into(),allow_unauthenticated_local:false,ip:Default::default(),managed_config:true,secret_env:BTreeMap::new(),owner_profile:None,executable_sha256:None,network:None,docker:None};
+ let settings=bridge::Settings{executable:PathBuf::from(env!("CARGO_BIN_EXE_tunneldeck-fixture")),args:vec!["mcp-stdio".into(),"native".into()],cwd:path.to_owned(),port:bridge_port,env:BTreeMap::new(),allowed_tools:BTreeSet::from(["echo".into()]),token_secret_ref:"fixture-bridge".into(),allow_unauthenticated_local:false,ip:Default::default(),managed_config:true,secret_env:BTreeMap::new(),owner_profile:None,executable_sha256:None,network:None,docker:None,tool_digests:BTreeMap::new()};
  let secrets=path.join("secrets");let bridge_task=Task(tokio::spawn(async move{bridge::run(settings,&secrets).await.unwrap()}));
  let direct=wait_connect(&bridge_url,UPSTREAM).await;
  assert_echo(call(&direct,"echo","direct").await.unwrap(),"native:direct");
