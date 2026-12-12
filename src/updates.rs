@@ -261,10 +261,10 @@ pub async fn install_router(selected:&Path,data:&Path)->Result<crate::router::Bi
  tokio::task::spawn_blocking(move||{
   let scratch=tempfile::tempdir_in(&root_copy)?;let extracted=scratch.path().join("verified");extract_verified(&archive,&extracted)?;
   let executable=crate::tunnel::find_binary(&extracted,"mcp-proxy.exe")?;let relative=executable.strip_prefix(&extracted)?.to_owned();let digest=digest_file(&executable)?;
-  let target=root_copy.join(router::TAG);
-  if target.exists(){anyhow::ensure!(installed_tree(&target)?==installed_tree(&extracted)?,"Existing router directory differs from the verified release; choose another folder or explicitly repair it");}
-  else{fs::rename(&extracted,&target)?;}
-  let receipt=BinaryReceipt{path:target.join(relative),sha256:digest,tag:router::TAG.into()};receipt.register(&data)?;Ok(receipt)
+  let tree=installed_tree(&extracted)?;let target=place_verified(&root_copy,router::TAG,&extracted,&tree)?;
+  let receipt=BinaryReceipt{path:target.join(&relative),sha256:digest,tag:router::TAG.into()};
+  register_component(&data,"router",router::TAG,&target,&relative,tree)?;
+  receipt.register(&data)?;Ok(receipt)
  }).await?
 }
 
@@ -273,12 +273,85 @@ pub async fn install_screenshot(selected:&Path,data:&Path)->Result<PathBuf>{
  let root=selected.join("TunnelDeck-screenshot");crate::platform::secure_private_directory(&root)?;
  let downloads=data.join("source-downloads");crate::platform::secure_private_directory(&downloads)?;
  let release=Release{tag_name:SCREENSHOT_TAG.into(),name:None,body:None,draft:false,prerelease:false,assets:vec![Asset{id:SCREENSHOT_ID,name:SCREENSHOT_ASSET.into(),size:SCREENSHOT_SIZE,digest:Some(format!("sha256:{SCREENSHOT_SHA}"))}]};
- let archive=download(SCREENSHOT_REPO,&release,None,&downloads).await?;
+ let archive=download(SCREENSHOT_REPO,&release,None,&downloads).await?;let data=data.to_owned();
  tokio::task::spawn_blocking(move||{
   let scratch=tempfile::tempdir_in(&root)?;let extracted=scratch.path().join("verified");extract_verified(&archive,&extracted)?;
   let executable=crate::tunnel::find_binary(&extracted,"screenshot-mcp.exe")?;let relative=executable.strip_prefix(&extracted)?.to_owned();
-  let target=root.join(SCREENSHOT_TAG);
-  if target.exists(){anyhow::ensure!(installed_tree(&target)?==installed_tree(&extracted)?,"Existing screenshot installation differs; select another directory");}else{fs::rename(&extracted,&target)?;}
+  let tree=installed_tree(&extracted)?;let target=place_verified(&root,SCREENSHOT_TAG,&extracted,&tree)?;
+  register_component(&data,"screenshot",SCREENSHOT_TAG,&target,&relative,tree)?;
   Ok(target.join(relative))
  }).await?
+}
+
+type ComponentTree=std::collections::BTreeMap<PathBuf,Option<String>>;
+#[derive(Clone,Debug,serde::Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledComponent{pub kind:String,pub tag:String,pub directory:PathBuf,pub executable:PathBuf,tree:ComponentTree}
+impl InstalledComponent{
+ fn key(&self)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(self)?)))}
+ fn validate(&self)->Result<()>{
+  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"mcp-proxy.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),_=>bail!("Unknown managed component")};
+  anyhow::ensure!(self.tag==tag&&self.directory.is_absolute()&&self.directory.parent().and_then(Path::file_name).and_then(|s|s.to_str())==Some(prefix),"Invalid managed installation location");
+  let name=self.directory.file_name().and_then(|s|s.to_str()).context("Invalid installation directory")?;
+  anyhow::ensure!(name==tag||name.strip_prefix(format!("{tag}-repair-").as_str()).is_some_and(|s|s.len()==32&&s.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid version directory");
+  anyhow::ensure!(self.executable.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case(exe))&&self.executable.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&self.tree.get(&self.executable).is_some_and(Option::is_some),"Invalid executable entry");
+  anyhow::ensure!(!self.tree.is_empty()&&self.tree.len()<=1024&&self.tree.iter().all(|(p,d)|!p.as_os_str().is_empty()&&p.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&d.as_ref().is_none_or(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid installation manifest");
+  Ok(())
+ }
+ pub fn binary(&self)->PathBuf{self.directory.join(&self.executable)}
+ pub fn intact(&self)->bool{self.validate().is_ok()&&self.tree.get(&self.executable).and_then(|v|v.as_ref()).is_some_and(|expected|crate::sessions::plain_file(&self.binary())&&std::fs::metadata(self.binary()).is_ok_and(|m|m.len()<=100*1024*1024)&&digest_file(&self.binary()).is_ok_and(|actual|&actual==expected))}
+}
+fn place_verified(root:&Path,tag:&str,extracted:&Path,tree:&ComponentTree)->Result<PathBuf>{
+ let initial=root.join(tag);
+ let target=match fs::symlink_metadata(&initial){
+  Err(e) if e.kind()==std::io::ErrorKind::NotFound=>initial,
+  Err(e)=>return Err(e.into()),
+  Ok(_)=>{if installed_tree(&initial).is_ok_and(|existing|&existing==tree){return Ok(initial);}
+   // Preserve the damaged version. Select the new copy through profile review.
+   root.join(format!("{tag}-repair-{}",uuid::Uuid::new_v4().simple()))}
+ };
+ fs::rename(extracted,&target)?;Ok(target)
+}
+fn register_component(data:&Path,kind:&str,tag:&str,directory:&Path,relative:&Path,tree:ComponentTree)->Result<()>{
+ let component=InstalledComponent{kind:kind.into(),tag:tag.into(),directory:directory.to_owned(),executable:relative.to_owned(),tree};component.validate()?;
+ let root=data.join("hybrid-installations");crate::platform::secure_private_directory(&root)?;
+ let key=component.key()?;let bytes=serde_json::to_vec(&component)?;
+ anyhow::ensure!(bytes.len()<=512*1024,"Installation manifest exceeds limit");
+ if !root.join(format!("{key}.json")).exists(){anyhow::ensure!(fs::read_dir(&root)?.take(257).count()<256,"Too many managed installation records; remove unused versions first");}
+ crate::config::atomic_write(&root.join(format!("{key}.json")),&bytes)
+}
+pub fn components(data:&Path)->Result<Vec<(String,InstalledComponent)>>{
+ let root=data.join("hybrid-installations");
+ match fs::symlink_metadata(&root){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(vec![]),Err(e)=>return Err(e.into()),Ok(_)=>{}}
+ anyhow::ensure!(crate::sessions::plain_directory(&root),"Unsafe installation registry");
+ let mut rows=Vec::new();
+ for entry in fs::read_dir(root)?.take(257){let path=entry?.path();anyhow::ensure!(rows.len()<256&&crate::sessions::plain_file(&path)&&fs::metadata(&path)?.len()<=512*1024,"Invalid installation registry entry");
+  let row:InstalledComponent=serde_json::from_slice(&fs::read(&path)?)?;row.validate()?;let key=row.key()?;anyhow::ensure!(path.file_name().and_then(|s|s.to_str())==Some(format!("{key}.json").as_str()),"Installation manifest integrity mismatch");rows.push((key,row));
+ }
+ rows.sort_by(|a,b|a.1.directory.cmp(&b.1.directory));Ok(rows)
+}
+pub fn remove_component(data:&Path,key:&str,config:&crate::config::Config)->Result<()>{
+ anyhow::ensure!(key.len()==64&&key.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid installation identity");
+ let (_,component)=components(data)?.into_iter().find(|(id,_)|id==key).context("Installation no longer registered")?;
+ let mut profiles=config.profiles.clone();profiles.extend(crate::hybrid_history::retained_profiles(data,config)?);
+ let binary=component.binary();let root=component.directory.canonicalize()?;
+ let referenced=|path:&Path|!path.as_os_str().is_empty()&&(path==binary.as_path()||path.starts_with(&component.directory)||path.canonicalize().is_ok_and(|p|p.starts_with(&root)));
+ for profile in profiles{
+  if profile.router.as_ref().is_some_and(|r|referenced(&r.binary.path))||referenced(Path::new(&profile.executable))||profile.cwd.as_ref().is_some_and(|p|referenced(p)){bail!("Installation is referenced by a current or previous profile");}
+  if profile.id.starts_with("source-")&&profile.args.first().is_some_and(|s|s=="--bridge"){
+   if let crate::source_setup::SourceKind::Native{executable,cwd,args,..}=crate::source_setup::Draft::from_profile(&profile,data)?.source{
+    if referenced(&executable)||referenced(&cwd)||args.iter().any(|a|referenced(Path::new(a))){bail!("Installation is referenced by a current or previous source");}
+   }
+  }
+ }
+ anyhow::ensure!(installed_tree(&component.directory)?==component.tree,"Installation contents changed; do not delete user or unknown files automatically");
+ let parent=component.directory.parent().context("Installation parent missing")?;
+ let trash=parent.join(format!(".removed-{}",uuid::Uuid::new_v4().simple()));
+ fs::rename(&component.directory,&trash)?;
+ if let Err(e)=fs::remove_dir_all(&trash){bail!("Installation moved aside but cleanup failed: {} ({e})",trash.display());}
+ fs::remove_file(data.join("hybrid-installations").join(format!("{key}.json")))?;Ok(())
+}
+#[cfg(test)]#[test]fn repair_never_overwrites_current_installation(){
+ let d=tempfile::tempdir().unwrap();let target=d.path().join("v0.1");fs::create_dir(&target).unwrap();fs::write(target.join("user.txt"),b"keep").unwrap();let stage=d.path().join("stage");fs::create_dir(&stage).unwrap();fs::write(stage.join("screenshot-mcp.exe"),b"verified").unwrap();let tree=installed_tree(&stage).unwrap();
+ let repaired=place_verified(d.path(),"v0.1",&stage,&tree).unwrap();assert_ne!(target,repaired);assert_eq!(fs::read(target.join("user.txt")).unwrap(),b"keep");assert_eq!(installed_tree(&repaired).unwrap(),tree);
 }

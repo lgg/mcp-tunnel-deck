@@ -58,3 +58,7 @@ pub(crate) fn record(previous:&Config,next:&Config,root:&Path)->Result<()>{
   let rows=list(d.path(),&next.profiles[0]).unwrap();assert_eq!(rows.len(),5);assert_eq!(rows[0].profile.args[1],"6.json");assert!(rows.iter().all(|r|r.profile.id=="source-fixture"));
  }
 }
+
+pub(crate) fn retained_profiles(root:&Path,config:&Config)->Result<Vec<Profile>>{
+ Ok(read(root)?.into_iter().filter(|(id,_)|config.profiles.iter().any(|p|&p.id==id&&hybrid(p))).flat_map(|(_,rows)|rows.into_iter().map(|r|r.profile)).collect())
+}

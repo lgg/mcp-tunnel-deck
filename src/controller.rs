@@ -2,6 +2,7 @@
 use crate::{config::{Config,LaunchMode},discovery,gate::{Gate,HttpsIpProvider,ObservedAt,Authorization},supervisor::{State,Supervisor},vault::{DpapiVault,SecretProvider},relay::{Job,Queue},relay_service::RelayRuntime,tunnel,updates,platform,event_log::{Event,EventLog}};
 use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 use tokio::sync::mpsc;
+use anyhow::Context;
 use crate::mcp_health::{self,Key as ProbeKey,Record as ProbeRecord};
 use crate::web_confirmation::{self,Consumer,StaleReason,Store as WebStore};
 #[derive(Clone,Debug)]
