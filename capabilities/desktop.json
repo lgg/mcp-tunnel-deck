@@ -1,0 +1,12 @@
+{
+  "identifier": "desktop",
+  "description": "Local bundled UI only; privileged operations are routed through label-checked Rust commands.",
+  "windows": [
+    "main",
+    "mini",
+    "tray-panel"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

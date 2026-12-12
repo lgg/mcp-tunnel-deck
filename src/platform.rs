@@ -140,10 +140,11 @@ fn apply_private_acl(path:&Path,mode:&str)->Result<()>{
     let ps=std::path::PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let mut child=Command::new(ps).args(["-NoLogo","-NoProfile","-NonInteractive","-Command",ACL_SCRIPT])
         .env_remove("PSModulePath").env("TUNNELDECK_ACL_PATH",path).env("TUNNELDECK_ACL_MODE",mode)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(if cfg!(test){Stdio::inherit()}else{Stdio::null()}).creation_flags(0x08000000).spawn()?;
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).creation_flags(0x08000000).spawn()?;
+    let stderr=child.stderr.take().map(|stream|std::thread::spawn(move||{use std::io::Read;let mut data=Vec::new();let _=stream.take(8192).read_to_end(&mut data);String::from_utf8_lossy(&data).into_owned()}));
     let deadline=Instant::now()+Duration::from_secs(60);
     loop{
-        if let Some(status)=child.try_wait()?{if status.success(){return Ok(());}bail!("Cannot secure app data: use a private local NTFS directory owned by your Windows user");}
+        if let Some(status)=child.try_wait()?{let detail=stderr.and_then(|t|t.join().ok()).unwrap_or_default();if status.success(){return Ok(());}bail!("Cannot secure app data (private local NTFS directory required): {}",detail.trim().chars().take(1500).collect::<String>());}
         if Instant::now()>=deadline{let _=child.kill();let _=child.wait();bail!("App data ACL operation timed out");}
         std::thread::sleep(Duration::from_millis(25));
     }
