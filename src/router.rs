@@ -161,7 +161,7 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
  let private=std::net::TcpListener::bind(("127.0.0.1",0))?;let internal_port=private.local_addr()?.port();
  let internal=zeroize::Zeroizing::new(crate::lan_forwarder::new_capability());
  let ingress_guard=crate::lan_forwarder::Forwarder::start_router_ingress(reqwest::Url::parse(&format!("http://127.0.0.1:{internal_port}/"))?,plan.port,ingress.as_str(),internal.as_str()).await?;
- ingress_guard.set_enabled(true);drop(private);
+ // Keep the private port reserved while building every upstream guard.
  let mut guards=Vec::new();let mut routes=BTreeMap::new();let mut caps=BTreeMap::new();
  for source in &plan.sources{
   let target=endpoint(&source.endpoint,plan.port,source.origin,source.authorized)?;
@@ -174,8 +174,8 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
  let scratch=tempfile::tempdir_in(root)?;let file=scratch.path().join("proxy.toml");crate::config::atomic_write(&file,plan.render_routes(Some(&routes),internal_port)?.as_bytes())?;
  let mut cmd=command(&plan,&file);cmd.env(INGRESS_ENV,internal.as_str()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
  for(key,token)in &caps{cmd.env(key,token.as_str());}
- let mut wrapped=crate::owned_process::command(cmd,true);let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Unable to launch pinned MCP router")?;
- let status=child.wait_root().await?;ingress_guard.close().await;for guard in guards{guard.close().await;}anyhow::ensure!(status.success(),"Pinned MCP router exited: {status}");Ok(())
+ let mut wrapped=crate::owned_process::command(cmd,true);drop(private);let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Unable to launch pinned MCP router")?;
+ ingress_guard.set_enabled(true);let status=child.wait_root().await?;ingress_guard.close().await;for guard in guards{guard.close().await;}anyhow::ensure!(status.success(),"Pinned MCP router exited: {status}");Ok(())
 }
 #[cfg(test)]mod tests{
  use super::*;
@@ -183,6 +183,11 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
  fn selection()->Selection{Selection{profile_id:"browser-neo".into(),namespace:"browser".into(),tools:BTreeSet::from(["read_page".into()]),allow_write:false}}
  fn plan()->Plan{Plan::build(&Config::default(),"router-one",binary(),9045,"router-ingress".into(),vec![selection()]).unwrap()}
  #[test]fn render_is_exact_and_fail_closed(){let p=plan();let text=p.render().unwrap();let parsed:toml::Value=toml::from_str(&text).unwrap();assert_eq!(parsed["proxy"]["listen"]["host"].as_str(),Some("127.0.0.1"));assert_eq!(parsed["proxy"]["separator"].as_str(),Some("__"));assert_eq!(parsed["auth"]["scoped_tokens"][0]["allow_tools"][0].as_str(),Some("browser__read_page"));assert_eq!(parsed["auth"]["scoped_tokens"][0]["token"].as_str(),Some("${TUNNELDECK_ROUTER_INGRESS_TOKEN}"));assert!(parsed["security"].get("admin_token").is_none());assert_eq!(parsed["backends"][0]["read_only_only"].as_bool(),Some(true));assert!(!text.contains("router-ingress"));assert!(parsed["backends"][0].get("retry").is_none());}
+ #[test]fn thirty_sources_have_stable_exact_names_and_bounded_inventory(){
+ let mut p=plan();let template=p.sources[0].clone();p.sources=(0..30).map(|i|{let mut s=template.clone();s.selection.profile_id=format!("source-{i}");s.selection.namespace=format!("s{i:02}");s.endpoint=format!("http://127.0.0.1:{}/mcp",10000+i);s.selection.tools=(0..30).map(|j|format!("tool_{j:02}")).collect();s}).collect();
+ let first=p.render().unwrap();p.sources.reverse();assert_eq!(p.render().unwrap(),first);let doc:toml::Value=toml::from_str(&first).unwrap();let grants=doc["auth"]["scoped_tokens"][0]["allow_tools"].as_array().unwrap();assert_eq!(grants.len(),900);assert_eq!(grants.iter().map(|g|g.as_str().unwrap()).collect::<BTreeSet<_>>().len(),900);
+ for s in &mut p.sources{s.selection.tools=(0..34).map(|j|format!("tool_{j:02}")).collect();}assert!(p.validate().is_err());p.sources[0].selection.tools=BTreeSet::from(["echo".into()]);p.sources.truncate(29);let mut extra=template;extra.selection.profile_id="extra".into();extra.selection.namespace="extra".into();extra.endpoint="http://127.0.0.1:19000/mcp".into();p.sources.push(extra.clone());extra.selection.profile_id="extra2".into();extra.selection.namespace="extra2".into();extra.endpoint="http://127.0.0.1:19001/mcp".into();p.sources.push(extra);assert!(p.validate().is_err());
+ }
  #[test]fn ingress_environment_cannot_be_shadowed(){let mut p=plan();p.sources[0].selection.namespace="ingress".into();assert!(p.validate().is_err());}
  #[test]fn reject_wildcard_empty_and_admin(){for name in ["*","read*","re:.*","admin_add","call_tool","install_server","mcp-add","mcp_config_set","mcp-exec"]{let mut p=plan();p.sources[0].selection.tools=BTreeSet::from([name.into()]);assert!(p.render().is_err(),"{name}");}let mut p=plan();p.sources[0].selection.tools.clear();assert!(p.render().is_err());}
  #[test]fn reject_cycles_stale_profiles_and_ports(){let mut c=Config::default();let p=plan().profile("router-one".into(),"Router".into()).unwrap();c.profiles.push(p);c.validate().unwrap();c.profiles[0].endpoint="http://127.0.0.1:9999/mcp".into();assert!(c.validate().is_err());c.profiles[0].endpoint="http://127.0.0.1:9010/mcp".into();let mut bad=plan();bad.sources[0].endpoint="http://127.0.0.1:9045/other".into();assert!(bad.validate().is_err());let mut bad=plan();bad.sources[0].secret_ref=bad.ingress_secret.clone();assert!(bad.validate().is_err());c.profiles.push(Profile{id:"other".into(),name:"Other".into(),endpoint:"http://127.0.0.1:9045/other".into(),..Default::default()});assert!(c.validate().is_err());}

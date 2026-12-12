@@ -2,7 +2,7 @@
 // Mandatory real-binary integration test in the existing single release Cargo gate.
 // No cloud account, Docker daemon or hardware is touched by these fixtures.
 #[path="fixtures/mcp_rpc.rs"]mod mcp_rpc;
-use std::{collections::{BTreeMap,BTreeSet},path::PathBuf,time::Duration};
+use std::{collections::{BTreeMap,BTreeSet},path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering}},time::Duration};
 use axum::{Router,Json,http::{HeaderMap,StatusCode},response::{IntoResponse,Response},routing::post};
 use mcp_tunnel_deck::{bridge,config::{Config,Profile},discovery,router::{self,Plan,Selection},updates,vault::{DpapiVault,SecretProvider}};
 use rmcp::{ServiceExt,RoleClient,model::{ClientInfo,CallToolRequestParam,CallToolResult},transport::{StreamableHttpClientTransport,streamable_http_client::StreamableHttpClientTransportConfig},service::RunningService};
@@ -11,16 +11,19 @@ use tokio::{net::TcpListener,task::JoinHandle};
 const AUTH:&str="fixture-ingress-token-123456789012345678901234567890";
 const UPSTREAM:&str="fixture-upstream-token-123456789012345678901234567890";
 struct Task<T>(JoinHandle<T>);
+impl<T> Task<T>{async fn stop(mut self){self.0.abort();let _=(&mut self.0).await;}}
 impl<T> Drop for Task<T>{fn drop(&mut self){self.0.abort();}}
 fn port()->u16{std::net::TcpListener::bind(("127.0.0.1",0)).unwrap().local_addr().unwrap().port()}
-async fn peer(label:&'static str)->(String,Task<()>){
+async fn peer(label:&'static str)->(String,Task<()>,Arc<AtomicBool>){
  let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();
- let router=Router::new().route("/mcp",post(move|headers:HeaderMap,Json(request):Json<Value>|async move{
+ let available=Arc::new(AtomicBool::new(true));let online=available.clone();
+ let router=Router::new().route("/mcp",post(move|headers:HeaderMap,Json(request):Json<Value>|{let online=online.clone();async move{
+   if !online.load(Ordering::Acquire){return StatusCode::SERVICE_UNAVAILABLE.into_response();}
    if headers.get("authorization").and_then(|v|v.to_str().ok())!=Some(concat!("Bearer ","fixture-upstream-token-123456789012345678901234567890")){return StatusCode::UNAUTHORIZED.into_response();}
    let result:Response=match mcp_rpc::reply(label,&request){Some(value)=>Json(value).into_response(),None=>StatusCode::ACCEPTED.into_response()};result
- }));
+ }}));
  let task=Task(tokio::spawn(async move{axum::serve(listener,router).await.unwrap()}));
- (format!("http://{addr}/mcp"),task)
+ (format!("http://{addr}/mcp"),task,available)
 }
 async fn connect(endpoint:&str,token:&str)->anyhow::Result<RunningService<RoleClient,ClientInfo>>{
  let http=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
@@ -43,7 +46,7 @@ async fn pinned_proxy_routes_real_stdio_and_http_with_exact_permissions(){
  vault.put("fixture-ingress",AUTH.as_bytes()).unwrap();vault.put("fixture-http",UPSTREAM.as_bytes()).unwrap();vault.put("fixture-bridge",UPSTREAM.as_bytes()).unwrap();
  let install=path.join("router install");std::fs::create_dir(&install).unwrap();
  let binary=updates::install_router(&install,path).await.expect("Mandatory pinned release download and checksum verification");binary.verify_registered(path).unwrap();
- let (http_a,a)=peer("docker-fixture").await;let (http_b,b)=peer("remote-fixture").await;
+ let (http_a,a,_)=peer("docker-fixture").await;let (http_b,b,online)=peer("remote-fixture").await;
  let bridge_port=port();let bridge_url=format!("http://127.0.0.1:{bridge_port}/mcp");
  let mut config=Config::default();config.profiles=vec![
   Profile{id:"http-a".into(),name:"Gateway fixture".into(),endpoint:http_a.clone(),probe_auth_secret:"fixture-http".into(),..Default::default()},
@@ -72,9 +75,9 @@ async fn pinned_proxy_routes_real_stdio_and_http_with_exact_permissions(){
  let blocked=call(&client,"docker__hidden","blocked").await;assert!(blocked.is_err()||blocked.unwrap().is_error==Some(true));
  // Two independent downstream sessions must coexist and direct route survives router stop.
  let second=connect(&url,AUTH).await.unwrap();assert_echo(call(&second,"docker__echo","second").await.unwrap(),"docker-fixture:second");
- drop(b);let offline=call(&client,"remote__echo","offline").await;assert!(offline.is_err()||offline.unwrap().is_error==Some(true));
+ online.store(false,Ordering::Release);let offline=call(&client,"remote__echo","offline").await;assert!(offline.is_err()||offline.unwrap().is_error==Some(true));
  assert_echo(call(&client,"native__echo","after-failure").await.unwrap(),"native:after-failure");
  second.cancel().await.unwrap();client.cancel().await.unwrap();
- drop(router_task);assert_echo(call(&direct,"echo","after-router-stop").await.unwrap(),"native:after-router-stop");direct.cancel().await.unwrap();
- assert!(!a.0.is_finished());assert!(!bridge_task.0.is_finished());drop(a);drop(bridge_task);
+ router_task.stop().await;assert_echo(call(&direct,"echo","after-router-stop").await.unwrap(),"native:after-router-stop");direct.cancel().await.unwrap();
+ assert!(!a.0.is_finished());assert!(!bridge_task.0.is_finished());a.stop().await;b.stop().await;bridge_task.stop().await;
 }
