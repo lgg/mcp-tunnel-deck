@@ -1,7 +1,10 @@
 # Changelog
 
-## v0.4.1 — Windows mini-window and connection reliability
+## v0.5.0 — Responsive native shell and public Windows release
 
+- Isolate Explorer tray operations and geometry persistence from native input; bound command queues and coalesce drag movement.
+- Keep the mini available until a new root frame acknowledges restoration; recover the root when the shell heartbeat stops, and provide explicit mini Exit with controller shutdown fallback.
+- Exercise three hidden-root cycles with delayed root rendering, canceled input and native tray exit using the same portable executable.
 - Replace modal mini-window dragging and cross-thread foreground/repaint interactions with captured native input and asynchronous root-window signaling.
 - Revoke LAN exposure on detected route changes; invalidate case-insensitive secret references and superseded draft checks.
 - Refresh expired launch prerequisites with bounded retry intervals; distinguish authenticated non-MCP responses from authorization failures and age mini status.

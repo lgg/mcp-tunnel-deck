@@ -51,6 +51,6 @@ The scheduler defaults to every 12 hours, with selectable Events only, 15 minute
 
 After personally verifying a web connection, tick the corresponding client in the saved profile or Overview. The manual record is stored separately in data/web-confirmations.json with a configuration fingerprint and timestamp. Relevant process, route, credentials, network or app restart changes keep the historic mark and show Needs recheck; only the user can renew or revoke it. An MCP handshake or provider readiness never renews it automatically. All real accounts and hardware require acceptance under [#26](https://github.com/lgg/mcp-tunnel-deck/issues/26). This guide describes the intended implementation; an actual provider/account combination is not claimed tested by these instructions.
 
-### Network and credential changes (v0.4.1)
+### Network and credential changes (v0.5.0)
 
 A detected source-route change revokes managed LAN forwarding and stops the local tunnel agent until an explicit new Start. A route hint is not a full network identity check: moving between networks with identical source addresses may not be detected. Only use explicitly trusted LANs and authenticated provider routes. Related LAN credential changes also revoke active forwarding. Pending managed starts refresh expired protocol evidence when automatic start checks are enabled; failed checks back off for at least 15 minutes. Manual Test remains available.

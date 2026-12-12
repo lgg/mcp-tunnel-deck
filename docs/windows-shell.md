@@ -28,6 +28,12 @@ Root restoration is now acknowledged only after the actual root is visible for a
 
 The release candidate uses charcoal (not pure black) desktop surfaces. Application replacement is disabled while session/runner drafts or profile configuration edits remain unsaved. Changes to checkpoint content invalidate prior runner confirmation and summary preview. Client installation is blocked until configuration edits are saved or discarded.
 
-## v0.4.1 regression follow-up
+## v0.5.0 regression follow-up
 
 A real v0.4.0 freeze was reported despite passing the synthetic native smoke. Replace non-client modal drag with captured client mouse input; no synchronous foreground activation or repaint calls on the shell thread. A separate bounded wake worker signals the root renderer without blocking native input. The smoke exercises actual captured drag messages, canceled presses, restore and tray quit. Physical Windows input, GPU and display behavior still require #26. If the main renderer fails on a particular GPU, use `--renderer glow` and report the renderer and Windows build.
+
+## v0.5.0 reliability architecture
+
+The mini/panel message pump owns its own native windows. The Explorer tray runs on a separate message thread without a native modal menu; either tray mouse button opens the custom panel. Geometry writes are coalesced on background writers. Drag movement is coalesced outside the window callback. Native input, the renderer and controller do not wait on each other's locks; the root consumes the last available snapshot. A shell heartbeat watchdog restores the root and disables shell hiding if its pump stalls; a stale tray heartbeat prevents tray-only hiding. Root restore is acknowledged by a new completed egui update and a visible root, not visibility alone. This is a frame/update acknowledgement, not proof of GPU presentation. The mini power button requests normal exit; if the renderer does not handle it, explicit Exit can request controller shutdown and exit only after the runtime has finished. No automatic force termination or restart of the application. During update transactions, exit fallback is blocked. Physical desktop acceptance remains necessary.
+
+The release smoke runs three complete hide/drag/restore/panel cycles, including an artificial 1.8 s root update delay and evidence that the mini stayed visible before acknowledgement. It checks persisted geometry, canceled input, and native exit, not physical mouse hardware or every GPU driver.

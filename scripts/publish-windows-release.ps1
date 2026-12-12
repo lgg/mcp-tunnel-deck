@@ -122,7 +122,18 @@ do {
 foreach ($candidate in $allBranches) {
     $name=[string]$candidate.name
     $head=[string]$candidate.commit.sha
-    if ($candidate.protected -or $name -notmatch '^(roadmap|fix|release)/[A-Za-z0-9._/-]+$' -or $name -eq $branch) { continue }
+    if ($candidate.protected -or $name -notmatch '^(roadmap|fix|release)/[A-Za-z0-9._/-]+ -or $name -eq $branch) { continue }
+    if ($head -notmatch '^[0-9a-f]{40}$') { continue }
+    $headQuery=[Uri]::EscapeDataString("lgg:$name")
+    $baseQuery=[Uri]::EscapeDataString($name)
+    if (@(Api GET "$api/pulls?state=open&head=$headQuery").Count -or @(Api GET "$api/pulls?state=open&base=$baseQuery").Count) { continue }
+    RunGit @('fetch','origin',"+refs/heads/${name}:refs/remotes/origin/$name")
+    if ((RefSha "refs/heads/$name") -ne $head) { continue }
+    & git merge-base --is-ancestor $head origin/master
+    if ($LASTEXITCODE -eq 0) { RunGit @('push',("--force-with-lease=refs/heads/"+$name+":"+$head),'origin',":refs/heads/$name") }
+    elseif ($LASTEXITCODE -ne 1) { throw 'Unable to verify staging branch ancestry' }
+}
+ -or $name -eq $branch) { continue }
     if ($head -notmatch '^[0-9a-f]{40}$') { continue }
     $headQuery=[Uri]::EscapeDataString("lgg:$name")
     $baseQuery=[Uri]::EscapeDataString($name)

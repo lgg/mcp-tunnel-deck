@@ -70,7 +70,7 @@ fn model(s:&Snapshot,c:&Config,cat:&Catalog)->Model{
  let status=match &s.gate{Gate::Disabled=>cat.get("disabled"),Gate::Allowed(_)=>cat.get("ip_allowed"),Gate::Mismatch(_)=>cat.get("ip_mismatch"),Gate::Unavailable=>cat.get("ip_unavailable")};
  Model{dark:c.dark,counts:[count.local,count.tunnels,count.waiting,count.offline],metrics:["widget_local","widget_tunnels","widget_waiting","widget_offline"].map(|k|cat.get(k).to_owned()),status:format!("{}: {status}",cat.get("ip_guard")),rows,actions:labels(cat)}
 }
-thread_local!{static MODEL:RefCell<Model>=RefCell::new(Model::default());static EVENTS:RefCell<Vec<Request>>=const{RefCell::new(Vec::new())};static DOWN:Cell<Option<(isize,Request)>>=const{Cell::new(None)};static DRAG:Cell<Option<(i32,i32,i32,i32)>>=const{Cell::new(None)};static MOVE:Cell<Option<[i32;2]>>=const{Cell::new(None)};static SCROLL:Cell<usize>=const{Cell::new(0)};static KEY_FOCUS:Cell<Option<(isize,usize)>>=const{Cell::new(None)};}
+thread_local!{static MODEL:RefCell<Model>=RefCell::new(Model::default());static EVENTS:RefCell<Vec<Request>>=const{RefCell::new(Vec::new())};static DOWN:Cell<Option<(isize,Request)>>=const{Cell::new(None)};static DRAG:Cell<Option<(i32,i32,i32,i32)>>=const{Cell::new(None)};static MOVE:Cell<Option<[i32;2]>>=const{Cell::new(None)};static HOVER:Cell<Option<(isize,Request)>>=const{Cell::new(None)};static SCROLL:Cell<usize>=const{Cell::new(0)};static KEY_FOCUS:Cell<Option<(isize,usize)>>=const{Cell::new(None)};}
 fn event(r:Request){EVENTS.with(|q|{if let Ok(mut q)=q.try_borrow_mut(){if q.len()<64&&!q.contains(&r){q.push(r);}}})}
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().filter(|n|*n!=0).chain(Some(0)).collect()}
 fn xy(l:LPARAM)->(i32,i32){((l as u16 as i16) as i32,((l>>16) as u16 as i16) as i32)}
@@ -100,7 +100,7 @@ unsafe extern "system" fn wndproc(hwnd:HWND,msg:u32,w:WPARAM,l:LPARAM)->LRESULT{
   WM_CANCELMODE=>{cancel_press(hwnd);DefWindowProcW(hwnd,msg,w,l)},
   WM_CAPTURECHANGED=>{clear_press(kind);DRAG.with(|v|v.set(None));DefWindowProcW(hwnd,msg,w,l)},
   WM_SHOWWINDOW if w==0=>{cancel_press(hwnd);clear_focus(kind);DefWindowProcW(hwnd,msg,w,l)},
-  WM_MOUSEMOVE=>{let(x,y)=xy(l);let d=dpi(hwnd);if w&1==0{cancel_press(hwnd);}else if kind==MINI&&DRAG.with(|v|v.get().is_some()){if let Some((sx,sy,ox,oy))=DRAG.with(|v|v.get()){let r=rect(hwnd);MOVE.with(|v|v.set(Some([ox+r.left+x-sx,oy+r.top+y-sy])));}}else if DOWN.with(|a|a.get().is_some_and(|(k,r)|k==kind&&hit(kind,logical(x,d),logical(y,d))!=Some(r))){clear_press(kind);}InvalidateRect(hwnd,null(),0);0},
+  WM_MOUSEMOVE=>{let(x,y)=xy(l);let d=dpi(hwnd);if w&1==0{cancel_press(hwnd);}else if kind==MINI&&DRAG.with(|v|v.get().is_some()){if let Some((sx,sy,ox,oy))=DRAG.with(|v|v.get()){let r=rect(hwnd);MOVE.with(|v|v.set(Some([ox+r.left+x-sx,oy+r.top+y-sy])));}}else if DOWN.with(|a|a.get().is_some_and(|(k,r)|k==kind&&hit(kind,logical(x,d),logical(y,d))!=Some(r))){clear_press(kind);}let hover=hit(kind,logical(x,d),logical(y,d)).map(|r|(kind,r));if HOVER.with(|v|v.replace(hover)!=hover){InvalidateRect(hwnd,null(),0);}0},
   WM_MOUSEWHEEL if kind==PANEL=>{let delta=((w>>16) as u16 as i16) as i32;let max=MODEL.with(|m|m.try_borrow().map(|m|m.rows.len().saturating_sub(4)).unwrap_or(0));SCROLL.with(|s|s.set(if delta>0{s.get().saturating_sub(1)}else{(s.get()+1).min(max)}));InvalidateRect(hwnd,null(),0);0},
   WM_ACTIVATE=>{if w as u16==WA_INACTIVE as u16{cancel_press(hwnd);clear_focus(kind);InvalidateRect(hwnd,null(),0);if kind==PANEL{event(Request::PanelBlur);}}DefWindowProcW(hwnd,msg,w,l)},
   WM_KILLFOCUS=>{clear_focus(kind);InvalidateRect(hwnd,null(),0);DefWindowProcW(hwnd,msg,w,l)},
@@ -125,7 +125,7 @@ unsafe fn text(dc:HDC,r:[i32;4],d:u32,s:&str,size:i32,bold:bool,color:u32,center
  SetTextColor(dc,color);SetBkMode(dc,TRANSPARENT as i32);
  let mut r=RECT{left:px(r[0],d),top:px(r[1],d),right:px(r[2],d),bottom:px(r[3],d)};
  let w=wide(s);DrawTextW(dc,w.as_ptr(),(w.len()-1) as i32,&mut r,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX|if center{DT_CENTER}else{DT_LEFT});
- if !font.is_null(){if !previous.is_null(){SelectObject(dc,previous);}DeleteObject(font);}
+ if !font.is_null(){if !previous.is_null()&&previous as isize != -1{SelectObject(dc,previous);}DeleteObject(font);}
 }
 unsafe fn paint(hwnd:HWND,kind:isize){
  let mut ps:PAINTSTRUCT=std::mem::zeroed();let paint_dc=BeginPaint(hwnd,&mut ps);if paint_dc.is_null(){EndPaint(hwnd,&ps);return;}
@@ -217,13 +217,13 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
  let mini_owner=OwnedAux(create(&class,instance,MINI)?);let mini=mini_owner.0;
  let panel_owner=OwnedAux(create(&class,instance,PANEL)?);let panel=panel_owner.0;
  let requested_locale=locale(&config);let(mut current_locale,mut cat)=match Catalog::load_portable(&requested_locale,&portable,&root){Ok(c)=>(requested_locale,c),Err(_)=>(String::new(),Catalog::builtin("en")?)};
- let(tray_tx,tray_alive)=start_tray()?;
+ let(tray_tx,tray_alive,tray_heartbeat)=start_tray()?;let mut tray_seen=tray_heartbeat.load(Ordering::Acquire);let mut tray_changed=Instant::now();
  let mut saved=load_position(&root);let mut refresh=Instant::now()-Duration::from_secs(2);let mut last_state=255;let mut last_count=None;
  let mut smoke_phase=0u8;let mut reported_phase=0u8;let mut smoke_at=Instant::now();let mut blur_at=None;let mut latest_config=config.clone();let mut moved:Option<[i32;2]>=None;
  alive.store(true,Ordering::Release);if ready.send(Ok(())).is_err(){return Ok(());}
- let mut running=true;let mut restore_visible_since:Option<Instant>=None;let mut restore_baseline:Option<u64>=None;let mut restore_retry=Instant::now();let mut restoring_since:Option<Instant>=None;let mut quit_at:Option<Instant>=None;let mut quit_sent=false;let mut drag_started:Option<Instant>=None;let mut smoke_cycles=0u8;
+ let mut running=true;let mut restore_visible_since:Option<Instant>=None;let mut restore_baseline:Option<u64>=None;let mut restore_retry=Instant::now();let mut restoring_since:Option<Instant>=None;let mut quit_at:Option<Instant>=None;let mut quit_sent=false;let mut drag_started:Option<Instant>=None;let mut smoke_cycles=0u8;let mut smoke_saw_unacknowledged=false;
  while running&&alive.load(Ordering::Acquire)&&tray_alive.load(Ordering::Acquire)&&IsWindow(main)!=0{
-  heartbeat.fetch_add(1,Ordering::Release);
+  heartbeat.fetch_add(1,Ordering::Release);let current_tray=tray_heartbeat.load(Ordering::Acquire);if current_tray!=tray_seen{tray_seen=current_tray;tray_changed=Instant::now();}else if tray_changed.elapsed()>=Duration::from_secs(8)&&view.load(Ordering::Acquire)==View::Hidden as u8{show_main(main,mini,panel,&wake,&view);}
   // Bound each batch so sustained mouse/paint messages cannot starve lifecycle requests.
   let mut msg:MSG=std::mem::zeroed();for _ in 0..128{if PeekMessageW(&mut msg,null_mut(),0,0,PM_REMOVE)==0{break;}if msg.message==WM_QUIT{running=false;break;}TranslateMessage(&msg);DispatchMessageW(&msg);}
   if !running{break;}
@@ -240,7 +240,7 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
    Request::Main=>{if IsWindowVisible(mini)!=0{saved=save_position(&position_writer,mini);}show_main(main,mini,panel,&wake,&view);},
    Request::ToggleMini=>{if IsWindowVisible(mini)!=0{saved=save_position(&position_writer,mini);}toggle_mini(main,mini,panel,&wake,&view,saved,config.widget_always_on_top);},
    Request::MiniClose=>{saved=save_position(&position_writer,mini);show_main(main,mini,panel,&wake,&view);},
-   Request::Hide=>{if ShowWindowAsync(main,SW_HIDE)!=0{if IsWindowVisible(mini)!=0{saved=save_position(&position_writer,mini);}show_aux(panel,false);show_aux(mini,false);view.store(View::Hidden as u8,Ordering::Release);}else{show_main(main,mini,panel,&wake,&view);}},
+   Request::Hide=>{if tray_changed.elapsed()>=Duration::from_secs(8){show_main(main,mini,panel,&wake,&view);continue;}if ShowWindowAsync(main,SW_HIDE)!=0{if IsWindowVisible(mini)!=0{saved=save_position(&position_writer,mini);}show_aux(panel,false);show_aux(mini,false);view.store(View::Hidden as u8,Ordering::Release);}else{show_main(main,mini,panel,&wake,&view);}},
    Request::PanelClose=>{if IsWindowVisible(panel)!=0{show_aux(panel,false);blur_at=Some(Instant::now());}},
    Request::PanelBlur=>{if IsWindowVisible(panel)!=0&&GetForegroundWindow()!=panel{show_aux(panel,false);blur_at=Some(Instant::now());}},
    Request::Start=>{let _=controller.send(Action::StartAll);},Request::Stop=>{let _=controller.send(Action::StopAll);},
@@ -255,9 +255,10 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
   if let Some(at)=quit_at{if at.elapsed()>=Duration::from_secs(5)&&!quit_sent&&smoke_phase==0{
    // Explicit Quit remains usable if the renderer has stopped processing WM_CLOSE.
    quit_sent=controller.send(Action::Shutdown).is_ok();
-  }if quit_sent&&controller_stopped.load(Ordering::Acquire){std::process::exit(0);}}
+  }if quit_sent&&controller_stopped.load(Ordering::Acquire){show_aux(mini,false);show_aux(panel,false);std::process::exit(0);}}
   let current=frames.load(Ordering::Acquire);
   if view.load(Ordering::Acquire)==View::Restoring as u8{restore_baseline.get_or_insert(current);restoring_since.get_or_insert_with(Instant::now);}else{restore_baseline=None;restoring_since=None;}
+  if smoke_phase==3&&restore_baseline.is_some_and(|base|base==current)&&main_visible(main)&&IsWindowVisible(mini)!=0{smoke_saw_unacknowledged=true;}
   if restore_baseline.is_some_and(|base|restored_frame(base,current,main_visible(main))){
    // Two or more observations spanning 100ms avoid dismissing the mini while an earlier Hide is queued.
    let since=restore_visible_since.get_or_insert_with(Instant::now);
@@ -293,11 +294,11 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
     5 if IsWindowVisible(mini)!=0&&IsWindowVisible(main)==0=>{let r=rect(mini);toggle_panel(panel,r.left+100,r.bottom,r.bottom);smoke_phase=6;},
     6 if IsWindowVisible(panel)!=0=>{KEY_FOCUS.with(|a|a.set(None));for _ in 0..3{SendMessageW(panel,WM_KEYDOWN,VK_RIGHT as WPARAM,0);}SendMessageW(panel,WM_KEYDOWN,VK_RETURN as WPARAM,0);smoke_phase=7;},
     7 if IsWindowVisible(main)==0&&IsWindowVisible(mini)==0&&IsWindowVisible(panel)==0=>{event(Request::Main);smoke_phase=8;},
-    8 if main_visible(main)&&view.load(Ordering::Acquire)==View::Main as u8&&IsWindowVisible(mini)==0=>{smoke_cycles+=1;if smoke_cycles<3{drag_started=None;smoke_phase=1;toggle_mini(main,mini,panel,&wake,&view,saved,config.widget_always_on_top);}else{smoke.store(1,Ordering::Release);smoke_phase=9;PostMessageW(main,WM_NULL,0,0);let _=wake.try_send(());}},
+    8 if main_visible(main)&&view.load(Ordering::Acquire)==View::Main as u8&&IsWindowVisible(mini)==0=>{smoke_cycles+=1;if smoke_cycles<3{drag_started=None;smoke_phase=1;toggle_mini(main,mini,panel,&wake,&view,saved,config.widget_always_on_top);}else{smoke.store(if smoke_saw_unacknowledged{1}else{2},Ordering::Release);smoke_phase=9;PostMessageW(main,WM_NULL,0,0);let _=wake.try_send(());}},
     _=>{}
    }}
   }
-  if smoke_phase!=reported_phase{reported_phase=smoke_phase;let _=mcp_tunnel_deck::config::atomic_write(&root.join("native-shell-smoke-phase.txt"),smoke_phase.to_string().as_bytes());}
+  if smoke_phase>0&&smoke_phase!=reported_phase{reported_phase=smoke_phase;let _=mcp_tunnel_deck::config::atomic_write(&root.join("native-shell-smoke-phase.txt"),smoke_phase.to_string().as_bytes());}
   // Wake immediately for native messages, and poll controller commands at a bounded interval.
   if MsgWaitForMultipleObjectsEx(0,null(),50,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==u32::MAX{std::thread::sleep(Duration::from_millis(50));}
  }
@@ -305,24 +306,24 @@ fn run(main:HWND,root:PathBuf,portable:PathBuf,mut config:Config,snapshot:Arc<Mu
  }
 }
 // Explorer's synchronous notification API is isolated from mini input and root rendering.
-fn start_tray()->Result<(mpsc::SyncSender<(u8,String)>,Arc<AtomicBool>)>{
+fn start_tray()->Result<(mpsc::SyncSender<(u8,String)>,Arc<AtomicBool>,Arc<AtomicU64>)>{
  let(tx,rx)=mpsc::sync_channel::<(u8,String)>(1);let(ready_tx,ready_rx)=mpsc::sync_channel(1);
- let alive=Arc::new(AtomicBool::new(false));let flag=alive.clone();
+ let alive=Arc::new(AtomicBool::new(false));let flag=alive.clone();let heartbeat=Arc::new(AtomicU64::new(0));let pulse=heartbeat.clone();
  std::thread::Builder::new().name("tunneldeck-tray-host".into()).spawn(move||{
   let result=(||->Result<()>{
    let tray=TrayIconBuilder::new().with_menu_on_left_click(false).with_tooltip("TunnelDeck").with_icon(Icon::from_rgba(crate::ui_design::icon_rgba(0),32,32)?).build()?;
    flag.store(true,Ordering::Release);if ready_tx.send(Ok(())).is_err(){return Ok(());}
-   unsafe{loop{let mut msg:MSG=std::mem::zeroed();for _ in 0..64{if PeekMessageW(&mut msg,null_mut(),0,0,PM_REMOVE)==0{break;}if msg.message==WM_QUIT{return Ok(());}TranslateMessage(&msg);DispatchMessageW(&msg);}
+   unsafe{loop{pulse.fetch_add(1,Ordering::Release);let mut msg:MSG=std::mem::zeroed();for _ in 0..64{if PeekMessageW(&mut msg,null_mut(),0,0,PM_REMOVE)==0{break;}if msg.message==WM_QUIT{return Ok(());}TranslateMessage(&msg);DispatchMessageW(&msg);}
     match rx.try_recv(){Ok((state,label))=>{if let Ok(icon)=Icon::from_rgba(crate::ui_design::icon_rgba(state),32,32){let _=tray.set_icon(Some(icon));}let _=tray.set_tooltip(Some(label));},Err(mpsc::TryRecvError::Disconnected)=>break,Err(mpsc::TryRecvError::Empty)=>{}}
     if MsgWaitForMultipleObjectsEx(0,null(),50,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==u32::MAX{std::thread::sleep(Duration::from_millis(50));}
    }}Ok(())
   })();flag.store(false,Ordering::Release);if let Err(e)=result{let _=ready_tx.try_send(Err(e));}
  })?;
- ready_rx.recv_timeout(Duration::from_secs(3)).context("Tray host did not initialize")??;Ok((tx,alive))
+ ready_rx.recv_timeout(Duration::from_secs(3)).context("Tray host did not initialize")??;Ok((tx,alive,heartbeat))
 }
 #[cfg(test)]mod tests{use super::*;
  #[test]fn restore_requires_new_root_frame_and_visibility(){assert!(!restored_frame(8,8,true));assert!(!restored_frame(8,9,false));assert!(restored_frame(8,9,true));assert!(restored_frame(u64::MAX,0,true));}
 
  #[test]fn negative_monitor_coordinates_and_hit_regions(){assert_eq!(clamp_axis(-1500,350,-1920,0,12),-1500);assert_eq!(clamp_axis(-2100,350,-1920,0,12),-1908);assert_eq!(hit(MINI,50,20),None);assert_eq!(hit(MINI,284,24),Some(Request::Main));assert_eq!(hit(PANEL,100,244),Some(Request::ToggleMini));assert_eq!(hit(PANEL,100,276),Some(Request::Hide));assert_eq!(hit(PANEL,100,340),Some(Request::Quit));}
- #[test]fn keyboard_focus_wraps_without_leaking_between_surfaces(){assert_eq!(next_focus(MINI,None,false),0);assert_eq!(next_focus(MINI,None,true),2);assert_eq!(next_focus(MINI,Some((MINI,1)),false),0);assert_eq!(next_focus(PANEL,Some((PANEL,0)),true),5);assert_eq!(next_focus(PANEL,Some((MINI,1)),false),0);}
+ #[test]fn keyboard_focus_wraps_without_leaking_between_surfaces(){assert_eq!(next_focus(MINI,None,false),0);assert_eq!(next_focus(MINI,None,true),2);assert_eq!(next_focus(MINI,Some((MINI,1)),false),2);assert_eq!(next_focus(MINI,Some((MINI,2)),false),0);assert_eq!(next_focus(PANEL,Some((PANEL,0)),true),5);assert_eq!(next_focus(PANEL,Some((MINI,1)),false),0);}
 }

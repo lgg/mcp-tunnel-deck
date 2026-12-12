@@ -140,6 +140,7 @@ impl eframe::App for Deck {
                 if self.shell.as_ref().is_some_and(|s|s.send(native_shell::Request::Hide)){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
             }
         }
+        #[cfg(windows)]if self.post_update.is_none()&&self.smoke_frames.is_none()&&!self.exit.load(Ordering::Acquire)&&self.shell.as_ref().is_some_and(|s|s.alive()&&matches!(s.view(),native_shell::View::Mini|native_shell::View::Hidden)){ctx.request_repaint_after(Duration::from_secs(1));return;}
         let effective_locale=if self.config.locale=="system"{system_locale()}else{self.config.locale.clone()};
         if effective_locale!=self.applied_locale{match Catalog::load_portable(&effective_locale,&self.portable,&self.root){Ok(cat)=>{self.catalog=cat;self.applied_locale=effective_locale;},Err(e)=>self.message=e.to_string()}}
         if self.applied_dark!=Some(self.config.dark){ui_design::style(ctx,self.config.dark);self.applied_dark=Some(self.config.dark);}

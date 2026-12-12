@@ -132,7 +132,7 @@ switch ($Phase) {
         $env:WGPU_BACKEND='dx12'
         $app=Start-Process -FilePath $exe -ArgumentList '--smoke-gui' -PassThru
         try {
-            if (!$app.WaitForExit(60000)) { throw 'GUI smoke timed out before clean exit' }
+            if (!$app.WaitForExit(90000)) { throw 'GUI smoke timed out before clean exit' }
             $app.Refresh()
             if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
             if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-ok'))) { throw 'Native hidden-root interaction marker missing' }
