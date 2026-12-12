@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Verify v0.6.4: five-adapter clean Windows setup, refreshed dependencies, ADB path, resumed tunnel setup and exact Portable release.
+# Verify v0.6.5: full-card gestures, native click-through recovery, onboarding transactions and cancellation, safe skip and DPAPI credential isolation.
 
 on:
   workflow_dispatch:

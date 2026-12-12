@@ -21,3 +21,7 @@ The private portable layout is unchanged. For a shared writable or untrusted par
 ## v0.6.2 UI pass
 
 See [UX implementation and acceptance roadmap](UX_REDESIGN_0.6.2.md). Native mini/tray transparency follows HomeRun; preserve the existing window lifecycle and position handling. Real packaged layout smoke covers both narrow RU/dark and standard EN/light surfaces, navigation, subtabs and welcome screens. Native desktop blur and physical input remain manual acceptance.
+
+## Mini interaction and recovery (v0.6.5)
+
+Drag from any noninteractive part of the glass card, including the metric labels and values. The native drag begins after a small pointer movement; buttons keep normal clicks. Triple-click the card or use its shield button to enable native click-through. Restore interaction from the tray panel (or reopen the dashboard and mini); no global mouse hooks or tracking. Click-through is session-only and cannot be enabled before tray recovery is available. The card uses the same translucent/20px blur CSS principle as HomeRun. Real desktop compositing and mouse input still require physical acceptance. The packaged smoke checks event routing and native click-through/tray recovery separately from programmatic geometry persistence.

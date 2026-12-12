@@ -15,9 +15,15 @@ fn main(){
   let report=ERROR_LOCATION.get().filter(|path|mcp_tunnel_deck::config::atomic_write(path,format!("TunnelDeck {}\n{detail}\n",env!("CARGO_PKG_VERSION")).as_bytes()).is_ok());
   #[cfg(windows)]if !headless{
    let summary=format!("TunnelDeck could not start.\n\n{detail}\n\n{}",report.map(|p|format!("Details: {}. Review before sharing.",p.display())).unwrap_or_else(||"No safe error-log location was available.".into()));
+   let webview=detail.contains("Tauri/WebView2 desktop");
+   let summary=if webview{format!("{summary}\n\nIf Microsoft Edge WebView2 Runtime is missing, choose Yes to open the official Microsoft download page, install the Evergreen Runtime and launch TunnelDeck again.\n\nЕсли WebView2 отсутствует, нажмите «Да», установите Evergreen Runtime и запустите TunnelDeck повторно.")}else{summary};
    let message:Vec<u16>=summary.encode_utf16().filter(|v|*v!=0).chain(Some(0)).collect();
    let title:Vec<u16>="TunnelDeck".encode_utf16().chain(Some(0)).collect();
-   unsafe{windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),message.as_ptr(),title.as_ptr(),windows_sys::Win32::UI::WindowsAndMessaging::MB_OK|windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR);}
+   unsafe{
+    use windows_sys::Win32::UI::{WindowsAndMessaging::{MessageBoxW,MB_OK,MB_YESNO,MB_ICONERROR,IDYES,SW_SHOWNORMAL},Shell::ShellExecuteW};
+    let answer=MessageBoxW(std::ptr::null_mut(),message.as_ptr(),title.as_ptr(),(if webview{MB_YESNO}else{MB_OK})|MB_ICONERROR);
+    if webview&&answer==IDYES{let verb:Vec<u16>="open".encode_utf16().chain(Some(0)).collect();let url:Vec<u16>="https://developer.microsoft.com/microsoft-edge/webview2/#download-section".encode_utf16().chain(Some(0)).collect();let _=ShellExecuteW(std::ptr::null_mut(),verb.as_ptr(),url.as_ptr(),std::ptr::null(),std::ptr::null(),SW_SHOWNORMAL);}
+   }
   }
   std::process::exit(1);
  }

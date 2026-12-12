@@ -655,5 +655,9 @@
   "running_processes_ui": "Запущенные отслеживаемые процессы:",
   "tunnels_running_ui": "туннелей",
   "setup_skipped_count_ui": "Пропущено MCP:",
-  "use_detected_client_ui": "Использовать найденный tunnel-client"
+  "use_detected_client_ui": "Использовать найденный tunnel-client",
+  "mini_passthrough_ui": "Пропуск кликов",
+  "mini_interactive_ui": "Вернуть управление виджетом",
+  "mini_gesture_hint_ui": "Перетаскивайте за любую часть кроме кнопок. Тройной клик включает пропуск кликов; вернуть управление можно из трея.",
+  "wizard_transaction_ui": "Сохранение изменений мастера. Дождитесь завершения."
 }

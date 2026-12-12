@@ -1,4 +1,4 @@
-# Первый запуск / clean-install acceptance — v0.6.4+
+# Первый запуск / clean-install acceptance — v0.6.5+
 
 The filename is retained for existing documentation links.
 
@@ -26,3 +26,9 @@ The BrowserOS download action resolves the newest unambiguous architecture-speci
 Android users may paste the absolute path to an extracted `adb.exe` directly in Welcome, without changing system PATH. The same validated path is used by device checks and managed launches. Overview additionally distinguishes running tracked processes from verified local/tunnel readiness.
 
 After reopening the wizard at tunnel setup, use the local process start/restart controls to bring the selected MCP online again. If tunnel-client was already installed, Welcome offers direct verification and reuse. Overview shows process counts separately from successful protocol/provider checks; an external observed service has no owned PID claim.
+
+## v0.6.5 workflow corrections
+
+Explicitly skipping a newly created, inactive, unreferenced observe-only wizard placeholder removes that placeholder without stopping other running MCPs. Existing and managed profiles are never deleted merely by skipping setup. The non-secret runtime/ADB paths, endpoint, port and supervision toggles resume with the saved step; allowed STDIO tools must be previewed again. Tunnel ID/API key drafts survive redraws within the same tunnel only, not navigation or restart. New credentials use fresh DPAPI references rather than overwriting a previous binding before configuration commit. If saving configuration fails, unreferenced encrypted entries may remain; existing referenced credentials are unchanged.
+
+Confirmed configuration mutations are serialized through a short asynchronous UI transaction. A redraw cannot unlock another write or switch its profile ID. The long startup readiness watcher is separate, cancels on leaving the step or explicit stop, and cannot report stale readiness on another adapter. Skipping the entire wizard discards its unconfigured observation placeholders in one save while preserving managed/existing profiles. BrowserOS can be reconfigured once supervision is stopped, even if its independent browser process remains open.

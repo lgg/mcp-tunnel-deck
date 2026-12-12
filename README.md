@@ -119,3 +119,5 @@ The supported distribution is Windows x64 Portable. Physical multi-monitor, live
 On first launch, follow Getting started to select/add a local MCP, verify the protocol, optionally configure an authorized tunnel and manually confirm each web client. You may skip or reopen it from the sidebar. The dashboard adapts to a compact window; Settings → Window & startup includes a compact-size action. Settings, Sessions, Relay and Diagnostics use separate tabs. Storage paths are collapsed, with copy/open actions. The mini and tray use separate translucent Tauri surfaces.
 
 [Screen-by-screen UI/UX implementation and acceptance roadmap](docs/UX_REDESIGN_0.6.2.md).
+
+On a fresh Windows installation without WebView2, install the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download-section); the native startup error dialog can open this page. In Mini View, drag anywhere except controls; triple-click or the shield button enables click-through. Use the tray panel to restore interaction. Click-through resets when leaving Mini View.
