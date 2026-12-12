@@ -653,5 +653,7 @@
   "setup_adapter_progress_ui": "Встроенные MCP настроены или пропущены:",
   "adb_path_ui": "Путь к adb.exe (если не найден автоматически)",
   "running_processes_ui": "Запущенные отслеживаемые процессы:",
-  "tunnels_running_ui": "туннелей"
+  "tunnels_running_ui": "туннелей",
+  "setup_skipped_count_ui": "Пропущено MCP:",
+  "use_detected_client_ui": "Использовать найденный tunnel-client"
 }
