@@ -381,10 +381,12 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
     // Native compositor blur samples the desktop; HTML backdrop-filter cannot cross HWNDs.
     // Avoid acrylic on Windows 10 because of documented drag/resize regressions.
     let dark=payload.get("dark").and_then(Value::as_bool).unwrap_or(true);let tint=if dark{Color(12,12,15,100)}else{Color(245,245,248,100)};
+    let system_transparency=winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").and_then(|k|k.get_value::<u32,_>("EnableTransparency")).unwrap_or(1)!=0;
+    let enabled=enabled&&system_transparency;
     let result=if enabled{window.set_effects(EffectsBuilder::new().effect(Effect::Blur).color(tint).build())}else{window.set_effects(None)};
-    return result.map(|_|Value::Null).map_err(|e|e.to_string());
+    return result.map(|_|json!(enabled)).map_err(|e|e.to_string());
   }
-  #[cfg(not(windows))] {let _=enabled;return Ok(Value::Null);}
+  #[cfg(not(windows))] {let _=enabled;return Ok(json!(false));}
  }
  if op=="resize_aux"&&matches!(label.as_str(),MINI|PANEL){let height=field::<u32>(&payload,"height").map_err(|e|e.to_string())?;let (min,max)=if label==MINI{(55,140)}else{(130,390)};if !(min..=max).contains(&height){return Err("Invalid auxiliary height".into());}let _serial=d.transition.lock().await;let current=window.inner_size().map_err(|e|e.to_string())?;let scale=window.scale_factor().map_err(|e|e.to_string())?;if (current.height as f64/scale-height as f64).abs()>1.{window.set_size(tauri::LogicalSize::new(current.width as f64/scale,height as f64)).map_err(|e|e.to_string())?;let anchor=if label==PANEL{*d.tray_anchor.lock().map_err(|_|"Tray anchor unavailable".to_string())?}else{None};if let Some(anchor)=anchor{place_tray_panel(&window,anchor).map_err(|e|e.to_string())?;}else{keep_on_screen(&window,None).map_err(|e|e.to_string())?;}}return Ok(Value::Null);}
  if op=="window"{
