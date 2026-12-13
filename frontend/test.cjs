@@ -145,3 +145,7 @@ for(const event of ["pointerdown","scroll","resize","blur"]){
  for(const {listener} of entries)listener({target:{}});
 }
 console.log("Glass listbox dismissal listeners registered and safe with no active popup");
+
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(choicePopupPosition({left:600,top:40,bottom:76,width:250},660,520))',env)),{width:250,maxHeight:300,left:402,top:81,bottom:null});
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(choicePopupPosition({left:12,top:440,bottom:476,width:120},640,520))',env)),{width:160,maxHeight:300,left:12,top:null,bottom:85});
+assert.equal(vm.runInContext('choicePopupPosition({left:12,top:530,bottom:560,width:120},640,520)',env),null);

@@ -49,9 +49,9 @@ function makeLens(g){const key=[g.w,g.h,g.r,g.bevel].join(":");let entry=cache.g
 }
 function clearLens(){if(modal){modal.classList.remove("td-refractive");modal.style.removeProperty("--td-lens")}currentKey=""}
 function closeDialog(dialog){if(dialog&&dialog!==modal)return;clearTimeout(timer);timer=0;observer?.disconnect();observer=null;clearLens();modal=null}
-function applyLens(){timer=0;if(!supported||!modal?.isConnected||!modal.open||transparency.matches||document.hidden)return;const r=parseFloat(getComputedStyle(modal).borderTopLeftRadius)||22;const g=lensGeometry(modal.clientWidth,modal.clientHeight,r);if(!g){clearLens();return}const key=[g.w,g.h,g.r,g.bevel].join(":");if(key===currentKey)return;try{const result=makeLens(g);if(result){modal.style.setProperty("--td-lens",'url("#'+result.entry.id+'")');modal.classList.add("td-refractive");currentKey=result.key}}catch{clearLens()}}
+function applyLens(){timer=0;if(!supported||!modal?.isConnected||!modal.open||transparency.matches||motion.matches||document.hidden)return;const r=parseFloat(getComputedStyle(modal).borderTopLeftRadius)||22;const g=lensGeometry(modal.clientWidth,modal.clientHeight,r);if(!g){clearLens();return}const key=[g.w,g.h,g.r,g.bevel].join(":");if(key===currentKey)return;try{const result=makeLens(g);if(result){modal.style.setProperty("--td-lens",'url("#'+result.entry.id+'")');modal.classList.add("td-refractive");currentKey=result.key}}catch{clearLens()}}
 function scheduleLens(delay){clearTimeout(timer);timer=setTimeout(applyLens,delay)}
-function openDialog(dialog){closeSurface();setHoverSurface(null);closeDialog();modal=dialog;if(!supported||transparency.matches)return;observer=new ResizeObserver(()=>{clearLens();scheduleLens(180)});observer.observe(dialog);scheduleLens(220)}
+function openDialog(dialog){closeSurface();setHoverSurface(null);closeDialog();modal=dialog;if(!supported||transparency.matches||motion.matches)return;observer=new ResizeObserver(()=>{clearLens();scheduleLens(180)});observer.observe(dialog);scheduleLens(220)}
 
 let hoveredSurface=null,popupSurface=null,surfaceTarget=null,surfaceTimer=0,surfaceObserver=null;
 function resetSurface(){clearTimeout(surfaceTimer);surfaceTimer=0;surfaceObserver?.disconnect();surfaceObserver=null;if(surfaceTarget){surfaceTarget.classList.remove("td-surface-lens");surfaceTarget.style.removeProperty("--td-surface-lens")}surfaceTarget=null}
@@ -69,7 +69,7 @@ function openSurface(target){popupSurface=target;refreshSurface()}
 function closeSurface(target){if(target&&target!==popupSurface)return;popupSurface=null;refreshSurface()}
 window.addEventListener("blur",()=>{hoveredSurface=null;popupSurface=null;resetSurface()});
 document.addEventListener("visibilitychange",()=>{if(document.hidden){hoveredSurface=null;popupSurface=null;resetSurface()}});
-transparency.addEventListener("change",()=>{if(modal?.open)openDialog(modal);else refreshSurface()});motion.addEventListener("change",refreshSurface);
+transparency.addEventListener("change",()=>{if(modal?.open)openDialog(modal);else refreshSurface()});motion.addEventListener("change",()=>{if(modal?.open)openDialog(modal);else refreshSurface()});
 document.addEventListener("visibilitychange",()=>{if(document.hidden){clearTimeout(timer);clearLens()}else if(supported&&!transparency.matches&&modal?.open)scheduleLens(180)});
-window.TunnelGlass={openDialog,closeDialog,openSurface,closeSurface,stop,capabilities:()=>({pointer:fine.matches&&!motion.matches&&!document.hidden,refraction:supported&&!transparency.matches})};
+window.TunnelGlass={openDialog,closeDialog,openSurface,closeSurface,stop,capabilities:()=>({pointer:fine.matches&&!motion.matches&&!document.hidden,refraction:supported&&!transparency.matches&&!motion.matches})};
 })();

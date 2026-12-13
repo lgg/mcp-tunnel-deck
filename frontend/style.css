@@ -324,3 +324,21 @@ body:not(.light) .workspace button[data-feedback="error"]{border-color:var(--dan
 .mini:has(#mini-passthrough[aria-pressed=true]) .mini-controls{opacity:1}
 .mini .mini-help{white-space:normal;line-height:1.15;max-height:30px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .mini .mini-help.visible{opacity:1}
+
+/* Keep long option labels and nested card content inside their actual track. */
+label.field{position:relative;grid-template-columns:minmax(0,1fr);max-width:100%}
+label.field>span,.choice-value{min-width:0;max-width:100%;overflow-wrap:anywhere}
+label.field>.native-choice{inset:0 auto auto 0!important;margin:0!important}
+.glass-choice{max-width:100%;height:var(--control-height,36px)}
+.glass-choice .choice-value{flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.catalog-card-heading>.stack{flex:1 1 0;max-width:100%}
+.catalog-grid,.catalog-card,.catalog-actions,.connection-card,.connection-info,.connection-board,.event-list,.list,.release-copy{max-width:100%}
+.connection-card,.connection-info,.connection-board,.event-list,.list,.release-copy{grid-template-columns:minmax(0,1fr)}
+.page-wrap,.stack,.panel,details,.row,.grid2{max-width:100%}
+.workspace :where(p,small,a,summary,.badge,.button-label){overflow-wrap:anywhere}
+details>summary{min-width:0;max-width:100%}
+details::details-content{min-width:0;max-width:100%}
+@media(max-width:760px){.catalog-grid{grid-template-columns:minmax(0,1fr)}}
+.mini .head.no-brand .mini-brand{display:none}
+.mini .head .mini-help{flex:1 1 0}
+.tray .rows{min-width:0}

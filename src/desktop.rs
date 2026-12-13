@@ -505,9 +505,10 @@ fn place_tray_panel(p:&WebviewWindow,anchor:[i32;4])->Result<()>{
   let a=m.work_area();let origin=m.position();let extent=m.size();let margin=(8.*m.scale_factor()).round() as i32;
   let size=p.outer_size()?;let current_scale=p.scale_factor()?;let target_scale=m.scale_factor();let size=if (current_scale-target_scale).abs()>0.01{tauri::PhysicalSize::new((size.width as f64/current_scale*target_scale).round() as u32,(size.height as f64/current_scale*target_scale).round() as u32)}else{size};
   let available_width=a.size.width.saturating_sub((margin.max(0) as u32).saturating_mul(2)).max(1);let available_height=a.size.height.saturating_sub((margin.max(0) as u32).saturating_mul(2)).max(1);
-  let fit=[size.width.min(available_width),size.height.min(available_height)];if fit!=[size.width,size.height]{p.set_size(tauri::LogicalSize::new(fit[0] as f64/target_scale,fit[1] as f64/target_scale))?;}
+  let fit=[size.width.min(available_width),size.height.min(available_height)];
   let pos=tray_popup_position(anchor,[origin.x,origin.y,extent.width as i32,extent.height as i32],[a.position.x,a.position.y,a.size.width as i32,a.size.height as i32],fit,margin);
   p.set_position(PhysicalPosition::new(pos[0],pos[1]))?;
+  if fit!=[size.width,size.height]{p.set_size(tauri::PhysicalSize::new(fit[0],fit[1]))?;p.set_position(PhysicalPosition::new(pos[0],pos[1]))?;}
  }else{keep_on_screen(p,None)?;}Ok(())
 }
 fn show_tray_panel(app:&AppHandle,anchor:[i32;4])->Result<()>{
