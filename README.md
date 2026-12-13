@@ -20,6 +20,10 @@
 
 ---
 
+### Desktop interface
+
+TunnelDeck uses a frameless Tauri/WebView2 window with integrated window controls, a responsive sidebar, a compact transparent mini widget and a tray popup. The glass material uses Windows compositor blur where supported and in-document optical highlights; reduced transparency or an unavailable compositor keeps a clean solid surface. Click-through lets mouse clicks reach windows underneath the mini widget; restore interaction from the tray. See [desktop behavior and acceptance](docs/windows-shell.md).
+
 ## First launch on a clean Windows PC
 
 Open **Welcome**, choose or skip each of the five MCP adapters, follow its official download links, refresh detection after installing prerequisites and check its actual endpoint. Only then configure the selected MCPs' linked tunnels using the OpenAI tunnel ID and runtime API key. The wizard keeps non-secret progress on disk; credentials stay in the local DPAPI vault. The dashboard groups local MCPs and linked tunnels; stopping a tunnel preserves the MCP, and the optional stop-pair policy is unchecked by default. BrowserOS can be monitored without closing its windows. See [the complete first-run procedure](docs/FIRST_RUN_0.6.3.md).
@@ -100,7 +104,7 @@ cargo test --locked --target x86_64-pc-windows-msvc --release --all-targets --fe
 cargo build --locked --release --bin mcp-tunnel-deck # standalone development build only
 ```
 
-Release automation runs on GitHub-hosted Windows x64 (`windows-2022`). One release-profile Cargo test invocation builds the integration-test executable and application; the exact resulting application is packaged once and subjected to native GUI and updater smoke tests. The publication job consumes the verified ZIP and checksum without recompiling or retesting. No ordinary push, merge, or tag triggers another build. Linux/macOS jobs are deferred.
+Release automation runs on GitHub-hosted Windows x64 (`windows-2022`). One release-profile Cargo test invocation builds the integration-test executable and application; the exact resulting application is packaged once and subjected to native GUI and updater smoke tests. The verified ZIP is retained before GUI/updater tests. Independent jobs reuse compatible content and prior successful gates; the publication job consumes the same ZIP and checksum. No ordinary push, merge, documentation-only change, or tag requires another build. See [CI release policy](docs/ci-release-policy.md). Linux/macOS jobs are deferred.
 
 ## Support & contributions
 

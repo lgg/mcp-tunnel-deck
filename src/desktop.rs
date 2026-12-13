@@ -15,7 +15,7 @@ struct RouterReview{revision:u64,at:std::time::Instant,digest:String}
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
  ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
- transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,String,handoff_backend::Settings,String)>>,
+ transition:tokio::sync::Mutex<()>,tray_anchor:Mutex<Option<[i32;4]>>,preview:Mutex<Option<(String,String,handoff_backend::Settings,String)>>,
  save_inflight:Mutex<Option<(u64,String)>>,router_installing:AtomicBool,source_operation:AtomicBool,source_review:Mutex<Option<SourceReview>>,router_review:Mutex<Option<RouterReview>>,router_inventory:Mutex<std::collections::BTreeMap<String,RouterInventoryReview>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
@@ -94,7 +94,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  let session=||field::<String>(&p,"session");
  let store=sessions::SessionStore::new(&d.root);
  match op{
- "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});v["setupSuggested"]=json!(!d.onboarding_done.load(Ordering::Acquire)&&!d.autostart&&d.post_update.is_none());v["smoke"]=json!(d.smoke);}Ok(v)},
+ "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});v["setupSuggested"]=json!(!d.onboarding_done.load(Ordering::Acquire)&&!d.autostart&&d.post_update.is_none());}v["smoke"]=json!(d.smoke);Ok(v)},
  "catalog"=>{let locale=if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale};let catalog=Catalog::load_portable(&locale,&d.portable,&d.root).or_else(|_|Catalog::builtin("en"))?;Ok(json!({"strings":catalog.dictionary(),"locales":mcp_tunnel_deck::i18n::available_portable(&d.portable,&d.root),"system":mcp_tunnel_deck::platform::system_locale()}))},
  "start_all"=>d.send(Action::StartAll),"stop_all"=>d.send(Action::StopAll),"restart_all"=>d.send(Action::RestartAll),
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"stop_pair"=>{if !field::<bool>(&p,"confirmed")?{bail!("Confirm pair stop");}d.send(Action::StopPair(id()?))},"restart"=>{let id=id()?;if c.profiles.iter().any(|v|v.id==id&&v.browser_watch)&&p.get("confirmed").and_then(Value::as_bool)!=Some(true){bail!("Confirm BrowserOS restart (may close browser windows)");}d.send(Action::Restart(id))},
@@ -371,35 +371,79 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm npm package execution");}let kind:String=field(&payload,"kind")?;anyhow::ensure!(matches!(kind.as_str(),"android-us-all"|"mobile-mcp"),"Unsupported Node adapter");let android=kind=="android-us-all";let adb_path=payload.get("adbPath").and_then(Value::as_str).filter(|v|!v.is_empty()).map(PathBuf::from);let profile=mcp_tunnel_deck::adapter::node_profile_with_adb(field(&payload,"profile")?,&field::<PathBuf>(&payload,"node")?,field(&payload,"port")?,field(&payload,"restart")?,field(&payload,"autoStart")?,android,adb_path.as_deref()).await?;if android{let reference=&profile.probe_auth_secret;let vault=DpapiVault::new(d.root.join("secrets"));if vault.get(reference).is_err(){vault.put(reference,format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple()).as_bytes())?;}}val(profile)}.await;
   return result.map_err(|e|e.to_string());
  }
+ if op=="smoke_rail_report"&&d.smoke&&label==MAIN{
+  let expected:u32=field(&payload,"expected").map_err(|e|e.to_string())?;let width:u32=field(&payload,"width").map_err(|e|e.to_string())?;let error:String=field(&payload,"error").map_err(|e|e.to_string())?;
+  if ![640,660,760,900,1000].contains(&expected)||width.abs_diff(expected)>3||!error.is_empty(){let message=format!("Rail at {expected}, viewport {width}: {error}");mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),message.as_bytes()).map_err(|e|e.to_string())?;return Err(message);}
+  mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("rail-smoke-{expected}.txt")),format!("Rail geometry and repeated toggles, viewport {width}px").as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);
+ }
+ if op=="smoke_capture"&&d.smoke{
+  let name:String=field(&payload,"name").map_err(|e|e.to_string())?;let valid=match label.as_str(){MAIN=>matches!(name.as_str(),"compact"|"standard"),MINI=>name=="mini",PANEL=>name=="tray-panel",_=>false};if !valid{return Err("Invalid visual smoke capture".into());}
+  #[cfg(windows)]if matches!(std::env::var("GITHUB_ACTIONS").as_deref(),Ok("true"))&&matches!(std::env::var("TUNNELDECK_CAPTURE_SMOKE").as_deref(),Ok("1")){capture_smoke_webview(&window,&d.root.join(format!("visual-{name}.png"))).await.map_err(|e|e.to_string())?;}
+  return Ok(Value::Null);
+ }
  if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
- if op=="aux_material"&&matches!(label.as_str(),MINI|PANEL){
+ if op=="aux_material"&&matches!(label.as_str(),MAIN|MINI|PANEL){
   let enabled=field::<bool>(&payload,"enabled").map_err(|e|e.to_string())?;
   #[cfg(windows)] {
     use tauri::window::{Color,Effect,EffectsBuilder};
     // Native compositor blur samples the desktop; HTML backdrop-filter cannot cross HWNDs.
     // Avoid acrylic on Windows 10 because of documented drag/resize regressions.
-    let result=if enabled{window.set_effects(EffectsBuilder::new().effect(Effect::Blur).color(Color(12,12,15,100)).build())}else{window.set_effects(None)};
-    return result.map(|_|Value::Null).map_err(|e|e.to_string());
+    let dark=payload.get("dark").and_then(Value::as_bool).unwrap_or(true);let tint=if dark{Color(12,12,15,100)}else{Color(245,245,248,100)};
+    let system_transparency=winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").and_then(|k|k.get_value::<u32,_>("EnableTransparency")).unwrap_or(1)!=0;
+    let enabled=enabled&&system_transparency;
+    let result=if enabled{window.set_effects(EffectsBuilder::new().effect(Effect::Blur).color(tint).build())}else{window.set_effects(None)};
+    return result.map(|_|json!(enabled)).map_err(|e|e.to_string());
   }
-  #[cfg(not(windows))] {let _=enabled;return Ok(Value::Null);}
+  #[cfg(not(windows))] {let _=enabled;return Ok(json!(false));}
  }
- if op=="resize_aux"&&matches!(label.as_str(),MINI|PANEL){let height=field::<u32>(&payload,"height").map_err(|e|e.to_string())?;let (min,max)=if label==MINI{(55,140)}else{(130,390)};if !(min..=max).contains(&height){return Err("Invalid auxiliary height".into());}let _serial=d.transition.lock().await;let current=window.inner_size().map_err(|e|e.to_string())?;let scale=window.scale_factor().map_err(|e|e.to_string())?;if (current.height as f64/scale-height as f64).abs()>1.{window.set_size(tauri::LogicalSize::new(current.width as f64/scale,height as f64)).map_err(|e|e.to_string())?;keep_on_screen(&window,None).map_err(|e|e.to_string())?;}return Ok(Value::Null);}
+ if op=="resize_aux"&&matches!(label.as_str(),MINI|PANEL){let height=field::<u32>(&payload,"height").map_err(|e|e.to_string())?;let (min,max)=if label==MINI{(55,180)}else{(130,390)};if !(min..=max).contains(&height){return Err("Invalid auxiliary height".into());}let _serial=d.transition.lock().await;let current=window.inner_size().map_err(|e|e.to_string())?;let scale=window.scale_factor().map_err(|e|e.to_string())?;if (current.height as f64/scale-height as f64).abs()>1.{window.set_size(tauri::LogicalSize::new(current.width as f64/scale,height as f64)).map_err(|e|e.to_string())?;let anchor=if label==PANEL{*d.tray_anchor.lock().map_err(|_|"Tray anchor unavailable".to_string())?}else{None};if let Some(anchor)=anchor{place_tray_panel(&window,anchor).map_err(|e|e.to_string())?;}else{keep_on_screen(&window,None).map_err(|e|e.to_string())?;}}return Ok(Value::Null);}
  if op=="window"{
   let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
-  if action=="drag"&&label==MINI{if d.mini_passthrough.load(Ordering::Acquire){return Err("Widget interaction is disabled".into());}return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
+  if action=="drag"&&matches!(label.as_str(),MAIN|MINI){if label==MINI&&d.mini_passthrough.load(Ordering::Acquire){return Err("Widget interaction is disabled".into());}return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
   let _serial=d.transition.lock().await;
   let app=window.app_handle();
   let result:Result<()>=match action.as_str(){
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
     "mini_passthrough" if matches!(label.as_str(),MINI|PANEL)=>match field::<bool>(&payload,"enabled"){Ok(enabled)=>set_mini_passthrough(app,&d,enabled),Err(e)=>Err(e)},
+    "minimize" if label==MAIN=>window.minimize().map_err(Into::into),
+    "maximize" if label==MAIN=>(||{if window.is_maximized()?{window.unmaximize()?;}else{window.maximize()?;}Ok(())})(),
+    "close_main" if label==MAIN=>window.close().map_err(Into::into),
     "compact" if label==MAIN=>(||{window.unmaximize()?;window.set_size(tauri::LogicalSize::new(860.,600.))?;keep_on_screen(&window,None)})(),
     "quit"=>{if d.source_operation.load(Ordering::Acquire)||d.router_installing.load(Ordering::Acquire){Err(anyhow!("Finish the current source or router operation before exiting"))}else if d.snapshot().map(|s|d.applying(&s)).unwrap_or(true){Err(anyhow!("Wait for configuration application to finish"))}else if !(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){show_main(app).and_then(|_|get(app,MAIN)?.eval("document.getElementById('main-quit')?.click()").map_err(anyhow::Error::from))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
+ let maximized=op=="snapshot"&&label==MAIN&&window.is_maximized().unwrap_or(false);
  let mini_visible=op=="snapshot"&&label!=MAIN&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
- tauri::async_runtime::spawn_blocking(move||{let mut result=data(&d,&label,&op,payload).map_err(|e|e.to_string())?;if op=="snapshot"{result["miniVisible"]=json!(mini_visible);result["miniPassthrough"]=json!(d.mini_passthrough.load(Ordering::Acquire));result["trayReady"]=json!(d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0);}Ok(result)}).await.map_err(|e|e.to_string())?
+ tauri::async_runtime::spawn_blocking(move||{let mut result=data(&d,&label,&op,payload).map_err(|e|e.to_string())?;if op=="snapshot"{result["maximized"]=json!(maximized);result["miniVisible"]=json!(mini_visible);result["miniPassthrough"]=json!(d.mini_passthrough.load(Ordering::Acquire));result["trayReady"]=json!(d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0);}Ok(result)}).await.map_err(|e|e.to_string())?
+}
+// Capture only the explicitly enabled disposable WebView2 fixture, not the
+// user's desktop or any other window. PNGs are evidence of HTML layout,
+// not evidence of physical desktop refraction.
+#[cfg(windows)]
+fn decode_smoke_png(encoded:&str)->Result<Vec<u8>>{
+ let mut out=Vec::with_capacity(encoded.len()*3/4);let mut acc=0u32;let mut bits=0u32;
+ for b in encoded.bytes(){let v=match b{b'A'..=b'Z'=>b-b'A',b'a'..=b'z'=>b-b'a'+26,b'0'..=b'9'=>b-b'0'+52,b'+'=>62,b'/'=>63,b'='=>break,_=>bail!("Invalid screenshot encoding")};acc=(acc<<6)|v as u32;bits+=6;if bits>=8{bits-=8;out.push((acc>>bits) as u8);}}
+ anyhow::ensure!(out.len()>512&&out.starts_with(b"\x89PNG\r\n\x1a\n"),"WebView2 screenshot is not a PNG");Ok(out)
+}
+#[cfg(windows)]
+async fn capture_smoke_webview(window:&WebviewWindow,path:&Path)->Result<()>{
+ use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+ use windows::core::w;
+ let (tx,rx)=tokio::sync::oneshot::channel::<std::result::Result<String,String>>();
+ let pending=Arc::new(Mutex::new(Some(tx)));
+ window.with_webview(move|webview|{
+  let completed=pending.clone();
+  let handler=CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move|result,json|{
+   if let Ok(mut guard)=completed.lock(){if let Some(tx)=guard.take(){let _=tx.send(result.map(|_|json).map_err(|e|e.to_string()));}}Ok(())
+  }));
+  let result=unsafe{webview.controller().CoreWebView2().and_then(|view|view.CallDevToolsProtocolMethod(w!("Page.captureScreenshot"),w!("{\"format\":\"png\",\"fromSurface\":true}"),&handler))};
+  if let Err(e)=result{if let Ok(mut guard)=pending.lock(){if let Some(tx)=guard.take(){let _=tx.send(Err(e.to_string()));}}}
+ })?;
+ let json=tokio::time::timeout(Duration::from_secs(8),rx).await.context("Visual smoke capture timed out")??.map_err(anyhow::Error::msg)?;
+ let value:Value=serde_json::from_str(&json)?;let encoded=value.get("data").and_then(Value::as_str).context("Screenshot missing PNG data")?;
+ let bytes=decode_smoke_png(encoded)?;mcp_tunnel_deck::config::atomic_write(path,&bytes)?;Ok(())
 }
 fn get(app:&AppHandle,label:&str)->Result<WebviewWindow>{app.get_webview_window(label).with_context(||format!("Window {label} unavailable"))}
 fn set_mini_passthrough(app:&AppHandle,d:&Desktop,enabled:bool)->Result<()>{
@@ -440,16 +484,38 @@ fn hide_all(app:&AppHandle,d:&Desktop)->Result<()>{
  if !d.tray.load(Ordering::Acquire)||d.ready.load(Ordering::Acquire)&4==0{bail!("Tray controls are not ready; leave a window visible");}
  reset_mini_passthrough(app,d)?;get(app,PANEL)?.hide()?;get(app,MINI)?.hide()?;get(app,MAIN)?.hide()?;Ok(())
 }
-fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{
- let p=get(app,PANEL)?;if p.is_visible()?{p.hide()?;return Ok(());}
- let size=p.outer_size()?;let center_y=top.saturating_add(bottom.saturating_sub(top)/2);
- if let Some(m)=p.monitor_from_point(x as f64,center_y as f64)?.or(p.primary_monitor()?){
-  let a=m.work_area();let margin=(8.*m.scale_factor()).round() as i32;let right=a.position.x.saturating_add(a.size.width as i32);let lower=a.position.y.saturating_add(a.size.height as i32);
-  let desired_x=if x>=right{right.saturating_sub(size.width as i32).saturating_sub(margin)}else if x<a.position.x{a.position.x.saturating_add(margin)}else{x.saturating_sub(size.width as i32/2)};
-  let desired_y=if top>=lower||center_y>=a.position.y.saturating_add(a.size.height as i32/2){top.saturating_sub(size.height as i32).saturating_sub(margin)}else{bottom.saturating_add(margin)};
-  p.set_position(PhysicalPosition::new(clamp_axis(desired_x,size.width,a.position.x,a.size.width,margin),clamp_axis(desired_y,size.height,a.position.y,a.size.height,margin)))?;
- }else{keep_on_screen(&p,None)?;}p.show()?;p.set_focus()?;Ok(())
+// Physical monitor/work rectangles and anchor coordinates use the same coordinate space.
+fn tray_popup_position(anchor:[i32;4],monitor:[i32;4],work:[i32;4],size:[u32;2],margin:i32)->[i32;2]{
+ let [x,y,w,h]=anchor;let [mx,my,mw,mh]=monitor;let [ax,ay,aw,ah]=work;
+ let cx=x.saturating_add(w/2);let cy=y.saturating_add(h/2);
+ let gaps=[(ax-mx).max(0),(ay-my).max(0),(mx+mw-ax-aw).max(0),(my+mh-ay-ah).max(0)];
+ let distances=[(cx-mx).abs(),(cy-my).abs(),(mx+mw-cx).abs(),(my+mh-cy).abs()];
+ let edge=(0..4).min_by_key(|&i|(if gaps[i]>0{0}else{1},distances[i])).unwrap_or(3);
+ let (px,py)=match edge{
+  0=>(x.saturating_add(w).saturating_add(margin),cy-size[1] as i32/2),
+  1=>(cx-size[0] as i32/2,y.saturating_add(h).saturating_add(margin)),
+  2=>(x-size[0] as i32-margin,cy-size[1] as i32/2),
+  _=>(cx-size[0] as i32/2,y-size[1] as i32-margin)
+ };
+ [clamp_axis(px,size[0],ax,aw.max(0) as u32,margin),clamp_axis(py,size[1],ay,ah.max(0) as u32,margin)]
 }
+fn place_tray_panel(p:&WebviewWindow,anchor:[i32;4])->Result<()>{
+ let [x,y,w,h]=anchor;let cx=x+w/2;let cy=y+h/2;
+ if let Some(m)=p.monitor_from_point(cx as f64,cy as f64)?.or(p.primary_monitor()?){
+  let a=m.work_area();let origin=m.position();let extent=m.size();let margin=(8.*m.scale_factor()).round() as i32;
+  let size=p.outer_size()?;let current_scale=p.scale_factor()?;let target_scale=m.scale_factor();let size=if (current_scale-target_scale).abs()>0.01{tauri::PhysicalSize::new((size.width as f64/current_scale*target_scale).round() as u32,(size.height as f64/current_scale*target_scale).round() as u32)}else{size};
+  let available_width=a.size.width.saturating_sub((margin.max(0) as u32).saturating_mul(2)).max(1);let available_height=a.size.height.saturating_sub((margin.max(0) as u32).saturating_mul(2)).max(1);
+  let fit=[size.width.min(available_width),size.height.min(available_height)];
+  let pos=tray_popup_position(anchor,[origin.x,origin.y,extent.width as i32,extent.height as i32],[a.position.x,a.position.y,a.size.width as i32,a.size.height as i32],fit,margin);
+  p.set_position(PhysicalPosition::new(pos[0],pos[1]))?;
+  if fit!=[size.width,size.height]{p.set_size(tauri::PhysicalSize::new(fit[0],fit[1]))?;p.set_position(PhysicalPosition::new(pos[0],pos[1]))?;}
+ }else{keep_on_screen(p,None)?;}Ok(())
+}
+fn show_tray_panel(app:&AppHandle,anchor:[i32;4])->Result<()>{
+ let p=get(app,PANEL)?;if p.is_visible()?{p.hide()?;return Ok(());}
+ place_tray_panel(&p,anchor)?;*app.state::<Shared>().tray_anchor.lock().map_err(|_|anyhow!("Tray anchor unavailable"))?=Some(anchor);p.show()?;p.set_focus()?;Ok(())
+}
+fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{show_tray_panel(app,[x,top,0,bottom-top])}
 fn begin_exit(app:&AppHandle,d:&Shared,for_update:bool){
  if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update||d.applying(&s)).unwrap_or(true)){return;}
  if d.quitting.swap(true,Ordering::AcqRel){return;}
@@ -469,17 +535,17 @@ fn install_events(w:&WebviewWindow,d:&Shared){
   },
   WindowEvent::Focused(false) if label==PANEL=>{let _=win.hide();},
   WindowEvent::Moved(pos) if label==MINI=>{if let Some(w)=&writer{if let Ok(bytes)=serde_json::to_vec(&[pos.x,pos.y]){w.submit(bytes);}}},
-  WindowEvent::Moved(_)|WindowEvent::Resized(_) if label==MAIN=>{if let Some(w)=&writer{if let(Ok(pos),Ok(size),Ok(scale))=(win.outer_position(),win.inner_size(),win.scale_factor()){if size.width>=320&&size.height>=230&&scale>0.{let b=[pos.x as f64/scale,pos.y as f64/scale,size.width as f64/scale,size.height as f64/scale];if let Ok(bytes)=serde_json::to_vec(&b){w.submit(bytes);}}}}},
+  WindowEvent::Moved(_)|WindowEvent::Resized(_) if label==MAIN=>{if let Some(w)=&writer{if let(Ok(pos),Ok(size),Ok(scale))=(win.outer_position(),win.inner_size(),win.scale_factor()){if !win.is_maximized().unwrap_or(true)&&!win.is_minimized().unwrap_or(true)&&size.width>=320&&size.height>=230&&scale>0.{let b=[pos.x as f64/scale,pos.y as f64/scale,size.width as f64/scale,size.height as f64/scale];if let Ok(bytes)=serde_json::to_vec(&b){w.submit(bytes);}}}}},
   _=>{}
  });
 }
 fn window(app:&tauri::App,label:&str,cache:&Path,main:bool,w:f64,h:f64)->Result<WebviewWindow>{
  let builder=WebviewWindowBuilder::new(app,label,WebviewUrl::App(format!("index.html?view={label}").into())).title(if main{"TunnelDeck"}else if label==MINI{"TunnelDeck Mini"}else{"TunnelDeck Tray"})
-  .inner_size(w,h).visible(main).decorations(main).resizable(main).skip_taskbar(!main).always_on_top(!main).focused(main)
+  .inner_size(w,h).visible(main).decorations(false).resizable(main).skip_taskbar(!main).always_on_top(!main).focused(main)
   .data_directory(cache.to_path_buf()).devtools(false).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_navigation(|url|{
     matches!(url.scheme(),"http"|"https")&&url.host_str()==Some("tauri.localhost")||url.scheme()=="tauri"&&url.host_str()==Some("localhost")
   }).on_page_load(|w,payload|{if matches!(payload.event(),tauri::webview::PageLoadEvent::Started){let mask=match w.label(){MAIN=>1,MINI=>2,_=>4};w.state::<Shared>().ready.fetch_and(!mask,Ordering::AcqRel);}});
- let builder=if main{builder.min_inner_size(640.,460.)}else{builder.transparent(true).shadow(false)};
+ let builder=builder.transparent(true).shadow(false);let builder=if main{builder.min_inner_size(640.,460.)}else{builder};
  Ok(builder.build()?)
 }
 fn monitor(app:AppHandle,d:Shared){
@@ -526,7 +592,17 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
   let start=Instant::now();
   loop{if error.is_file(){bail!("Layout smoke {pass}: {}",fs::read_to_string(error)?);}if marker.is_file(){break;}if start.elapsed()>Duration::from_secs(22){bail!("Layout smoke {pass} did not complete");}tokio::time::sleep(Duration::from_millis(100)).await;}
  }
+ for (width,height) in [(640u32,460.),(660,520.),(760,520.),(900,600.),(1000,680.)]{
+  let marker=d.root.join(format!("rail-smoke-{width}.txt"));if marker.exists(){fs::remove_file(&marker)?;}
+  main.set_size(tauri::LogicalSize::new(width as f64,height))?;keep_on_screen(&main,None)?;tokio::time::sleep(Duration::from_millis(300)).await;
+  main.eval(format!("runRailSmoke({width})"))?;wait_for(||{let error=d.root.join("layout-smoke-error.txt");if error.is_file(){bail!("Rail layout: {}",fs::read_to_string(error)?);}Ok(marker.is_file())}).await?;
+ }
+ main.set_size(tauri::LogicalSize::new(1000.,680.))?;keep_on_screen(&main,None)?;
  anyhow::ensure!(d.onboarding_done.load(Ordering::Acquire)&&setup_completed(&d.root),"Onboarding completion was not persisted");
+ click(&main,"window-maximize")?;wait_for(||Ok(main.is_maximized()?)).await?;
+ main.eval("(async()=>{for(let i=0;i<30;i++){const b=document.getElementById('window-maximize');if(b&&!b.disabled){b.click();return}await new Promise(r=>setTimeout(r,80))}})()")?;wait_for(||Ok(!main.is_maximized()?)).await?;
+ click(&main,"window-minimize")?;wait_for(||Ok(main.is_minimized()?)).await?;show_main(app)?;wait_for(||Ok(main.is_visible()?&&!main.is_minimized()?)).await?;
+ if d.config(&d.snapshot()?).close_to_tray{click(&main,"window-close")?;wait_for(||Ok(!main.is_visible()?)).await?;show_main(app)?;wait_for(||Ok(main.is_visible()?)).await?;}
 
  for cycle in 0..3{
   click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
@@ -542,7 +618,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
   fs::write(d.root.join("native-shell-smoke-phase.txt"),format!("{}",cycle+1))?;
  }
  anyhow::ensure!(load_position(&d.root.join("widget-position.json")).is_some(),"Mini position not persisted");
- fs::write(d.root.join("gui-smoke-ok"),"compact RU/dark and standard EN/light layout passes; onboarding persisted; three Tauri frontend button cycles; moved mini; native click-through and tray recovery; tray panel; restore")?;
+ fs::write(d.root.join("gui-smoke-ok"),"compact RU/dark and standard EN/light layout passes; native maximize/minimize/restore; onboarding persisted; three Tauri frontend button cycles; moved mini; native click-through and tray recovery; tray panel; restore")?;
  click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
  click(&mini,"mini-quit")?;Ok(())
 }
@@ -551,13 +627,13 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
  let onboarding_done=setup_completed(&root);
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),source_operation:AtomicBool::new(false),source_review:Mutex::new(None),router_review:Mutex::new(None),router_inventory:Mutex::new(std::collections::BTreeMap::new()),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),tray_anchor:Mutex::new(None),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),source_operation:AtomicBool::new(false),source_review:Mutex::new(None),router_review:Mutex::new(None),router_inventory:Mutex::new(std::collections::BTreeMap::new()),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1000.,680.)?;
   if let Ok(bytes)=fs::read(setup.root.join("window.json")){if bytes.len()<1024{if let Ok(b)=serde_json::from_slice::<[f64;4]>(&bytes){if b.iter().all(|v|v.is_finite())&&(640.0..5000.0).contains(&b[2])&&(460.0..5000.0).contains(&b[3]){let _=main.set_size(tauri::LogicalSize::new(b[2],b[3]));let _=main.set_position(tauri::LogicalPosition::new(b[0],b[1]));let _=keep_on_screen(&main,None);}}}}
   install_events(&main,&setup);
-  let mini=window(app,MINI,&cache,false,300.,126.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
+  let mini=window(app,MINI,&cache,false,390.,140.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
   let panel=window(app,PANEL,&cache,false,340.,390.)?;install_events(&panel,&setup);
   let icon=app.default_window_icon().cloned().unwrap_or_else(||tauri::image::Image::new_owned(icon_rgba(),32,32));
   let locale=if setup.initial.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{setup.initial.locale.clone()};
@@ -583,9 +659,11 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
     }
    });
   }).on_tray_icon_event(|tray,event|{
-   if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=event{
-    let app=tray.app_handle().clone();let pos=rect.position.to_physical::<i32>(1.);let size=rect.size.to_physical::<u32>(1.);
-    tauri::async_runtime::spawn(async move{let d=app.state::<Shared>().inner().clone();let _serial=d.transition.lock().await;if d.ready.load(Ordering::Acquire)&4!=0{let _=panel_near(&app,pos.x+size.width as i32/2,pos.y,pos.y+size.height as i32);}else{let _=show_main(&app);}});
+   if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,position,..}=event{
+    let app=tray.app_handle().clone();// TrayIconEvent reports physical coordinates on Windows. Do not apply a second DPI multiplier.
+    let size=rect.size.to_physical::<u32>(1.);let pos=rect.position.to_physical::<i32>(1.);let cursor=PhysicalPosition::new(position.x.round() as i32,position.y.round() as i32);
+    let anchor=if size.width==0||size.height==0||(cursor.x-pos.x-size.width as i32/2).abs()>200||(cursor.y-pos.y-size.height as i32/2).abs()>200{[cursor.x,cursor.y,0,0]}else{[pos.x,pos.y,size.width as i32,size.height as i32]};
+    tauri::async_runtime::spawn(async move{let d=app.state::<Shared>().inner().clone();let _serial=d.transition.lock().await;if d.ready.load(Ordering::Acquire)&4!=0{if let Err(e)=show_tray_panel(&app,anchor){let _=fs::write(d.root.join("native-shell-error.txt"),format!("Tray placement: {e:#}"));}}else{let _=show_main(&app);}});
    }
   }).build(app){Ok(_)=>{setup.tray.store(true,Ordering::Release);},Err(e)=>{let _=fs::write(setup.root.join("native-shell-error.txt"),format!("Tray initialization: {e}"));}}
   monitor(app.handle().clone(),setup.clone());Ok(())
@@ -605,6 +683,17 @@ fn icon_rgba()->Vec<u8>{let mut out=Vec::with_capacity(4096);for y in 0..32{for 
    assert!(matches!(premature,Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
    assert_eq!(result.recv_timeout(Duration::from_secs(2)).unwrap(),7);
   });
+ }
+ #[test]fn tray_popup_fits_each_edge_and_negative_monitor(){
+  let m=[-1920,0,1920,1080];let size=[360,390];
+  for (anchor,work) in [([-50,1040,24,24],[-1920,0,1920,1040]),([-50,5,24,24],[-1920,40,1920,1040]),([-1915,500,24,24],[-1880,0,1880,1080]),([-35,500,24,24],[-1920,0,1880,1080]),([-50,1070,24,10],m)]{
+   let [x,y]=tray_popup_position(anchor,m,work,size,12);assert!(x>=work[0]+12&&y>=work[1]+12);assert!(x+360<=work[0]+work[2]-12&&y+390<=work[1]+work[3]-12);
+  }
+  assert_eq!(tray_popup_position([-50,1040,24,24],m,[-1920,0,1920,1040],size,8)[1],642);
+  assert_eq!(tray_popup_position([-50,5,24,24],m,[-1920,40,1920,1040],size,12)[1],52);
+  assert_eq!(tray_popup_position([-1915,500,24,24],m,[-1880,0,1880,1080],size,12)[0],-1868);
+  assert_eq!(tray_popup_position([-35,500,24,24],m,[-1920,0,1880,1080],size,12)[0],-412);
+  assert_eq!(tray_popup_position([-50,1070,24,10],m,m,size,16)[1],664);
  }
  #[test]fn negative_monitor_coordinates(){assert_eq!(clamp_axis(-1500,350,-1920,1920,12),-1500);assert_eq!(clamp_axis(-2500,350,-1920,1920,12),-1908);}
  #[test]fn mini_snapshot_does_not_expose_config(){let v=view(&Snapshot::default(),&Config::default(),false);assert!(v.get("config").is_none());assert!(v.get("records").is_none());}

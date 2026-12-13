@@ -66,14 +66,34 @@ details[open]>summary{border-bottom:1px solid var(--line);margin-bottom:10px}
 .brand-text{flex:1;min-width:0}
 .sidebar #sidebar-collapse{width:28px;min-height:28px;height:28px;padding:4px;flex:none;justify-content:center}
 .sidebar .bottom button{justify-content:center;font-size:11px;padding:4px;min-height:28px}
-.shell.sidebar-collapsed{grid-template-columns:58px minmax(0,1fr)}
-.sidebar-collapsed .sidebar{padding:10px 5px}
-.sidebar-collapsed .brand{flex-direction:column;justify-content:center}
+.shell{--rail:208px;grid-template-columns:var(--rail) minmax(0,1fr);transition:grid-template-columns 240ms cubic-bezier(.2,.8,.2,1)}
+.shell.sidebar-collapsed{--rail:64px}
+.sidebar{overflow:hidden;padding:12px 8px;min-width:0}
+.sidebar .brand{position:relative;min-height:64px;display:grid;grid-template-columns:30px minmax(0,1fr) 28px;align-items:center;gap:7px;justify-content:initial;padding:0 3px 8px}
+.sidebar .brand-text{overflow:hidden;white-space:nowrap;transition:opacity 160ms ease}
+.sidebar .nav-items,.sidebar .nav-footer{min-width:0;overflow-x:hidden}
+.sidebar .nav-items{overflow-y:auto;scrollbar-gutter:auto}
+.sidebar .nav-footer{overflow-y:hidden}
+.sidebar button{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sidebar button>.button-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:opacity 140ms ease}
+.sidebar button>.icon{flex:0 0 20px;width:20px;height:20px}
+.sidebar #sidebar-collapse{grid-column:3;grid-row:1}
+.sidebar-collapsed .brand{grid-template-columns:1fr;grid-template-rows:30px 28px;justify-items:center;gap:3px}
+.sidebar-collapsed #sidebar-collapse{grid-column:1;grid-row:2}
 .sidebar-collapsed .brand-text,.sidebar-collapsed .button-label:not(.sr-only){display:none}
 .sidebar-collapsed .sidebar button{justify-content:center;padding:8px 0}
-.sidebar-collapsed .bottom .button-label{display:block;font-size:10px}
-@media(min-width:761px){.shell.sidebar-collapsed.sidebar-hover:hover:has(.sidebar:hover),.shell.sidebar-collapsed.sidebar-hover:has(.sidebar:focus-within){grid-template-columns:208px minmax(0,1fr)}.sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:focus-within) .brand{flex-direction:row}.sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:focus-within) .brand-text,.sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:focus-within) .button-label:not(.sr-only){display:block}.sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:focus-within) button{justify-content:flex-start;padding:8px}}
-@media(max-width:760px){.brand{flex-direction:column}.sidebar #sidebar-collapse{display:none}}
+.sidebar-collapsed .sidebar .bottom .button-label{display:block;font-size:10px}
+@media(min-width:761px){
+ .shell.sidebar-collapsed.sidebar-hover:not(.rail-suppress):has(.sidebar:hover),.shell.sidebar-collapsed.sidebar-hover:not(.rail-suppress):has(.sidebar:focus-visible),.shell.sidebar-collapsed.sidebar-hover:not(.rail-suppress):has(.sidebar :focus-visible){--rail:208px}
+ .sidebar-collapsed.sidebar-hover:not(.rail-suppress):is(:hover,:focus-within) .sidebar:is(:hover,:has(:focus-visible)) .brand{grid-template-columns:30px minmax(0,1fr) 28px;grid-template-rows:1fr;justify-items:initial;gap:7px}
+ .sidebar-collapsed.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) #sidebar-collapse{grid-column:3;grid-row:1}
+ .sidebar-collapsed.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .brand-text,.sidebar-collapsed.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .button-label:not(.sr-only){display:block;animation:rail-label-in 200ms ease both}
+ .sidebar-collapsed.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) button{justify-content:flex-start;padding:8px}
+}
+@keyframes rail-label-in{0%,30%{opacity:0}100%{opacity:1}}
+@media(max-width:900px){.shell:not(.sidebar-collapsed){--rail:184px}}
+@media(max-width:760px){.shell:not(.sidebar-collapsed),.shell.sidebar-collapsed{--rail:64px}.sidebar .brand{grid-template-columns:1fr;grid-template-rows:30px 28px;justify-items:center;gap:3px}.sidebar #sidebar-collapse{display:none}.sidebar .brand-text,.sidebar .button-label:not(.sr-only){display:none}.sidebar .bottom .button-label{display:block;font-size:10px}.sidebar button{justify-content:center;padding:8px 0}}
+@media(prefers-reduced-motion:reduce){.shell,.sidebar .button-label,.sidebar .brand-text{transition:none!important;animation:none!important}}
 .welcome-hero .wizard-head{flex-direction:column;text-align:center;gap:10px}
 .welcome-hero .wizard-symbol{background:none;border:0;width:74px;height:74px;flex:0 0 74px}
 .welcome-logo{width:74px;height:74px;animation:welcome-breathe 5s ease-in-out infinite}
@@ -168,3 +188,157 @@ body.light .app-dialog{background:rgba(249,249,250,.84)}
 #scan-lan,#scan-local{min-width:110px}.field>textarea{min-height:84px;resize:vertical}
 
 button[data-feedback="success"]{border-color:var(--good,#4acb9a);box-shadow:inset 0 0 0 1px #4acb9a66;}button[data-feedback="success"]:not(.pending) .button-label{color:inherit}button[data-feedback="error"]{border-color:var(--bad,#ed7474)}
+
+/* Shared surface and control refinements — #50. */
+:root{--surface-edge:rgba(255,255,255,.09);--scroll-thumb:#777b8480;--control-height:36px}
+body.light{--surface-edge:rgba(24,28,34,.10);--scroll-thumb:#777b8466}
+*{scrollbar-width:thin;scrollbar-color:var(--scroll-thumb) transparent}
+*::-webkit-scrollbar{width:7px;height:7px}
+*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent}
+*::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border:1px solid transparent;border-radius:20px;background-clip:padding-box}
+.content{overflow-x:hidden}
+.sidebar{border-right:1px solid var(--surface-edge)}
+.sidebar button .metal-depth,.mini button .metal-depth,.tray-heading button .metal-depth{display:none}
+.sidebar button .metal-edge,.mini button .metal-edge,.tray-heading button .metal-edge{stroke:currentColor;stroke-width:1.75}
+body:not(.light) .sidebar button:not(.active),body.light .sidebar button:not(.active){border-color:transparent;box-shadow:none;background:transparent}
+body:not(.light) .sidebar button:not(.active):hover,body.light .sidebar button:not(.active):hover{background:var(--hover);color:var(--text);border-color:transparent}
+.mini,.tray{border:0;box-shadow:inset 0 1px 0 var(--surface-edge);border-radius:16px}
+body:not(.light) .mini,body:not(.light) .tray{background:linear-gradient(145deg,#ffffff13,#ffffff02 65%),rgba(13,13,16,.50);border:0;box-shadow:inset 0 1px 0 #ffffff20}
+body.light .mini,body.light .tray{background:linear-gradient(145deg,#ffffff80,#ffffff14),rgba(245,245,248,.58)}
+.mini{padding:7px 10px;gap:4px}
+.mini .head{height:32px;min-height:32px;flex:0 0 32px;gap:5px}
+.mini .mini-brand{flex:none}
+.mini .head .mini-controls{flex:none;gap:1px}
+.mini .head button,.tray-heading button{width:31px;height:31px;min-height:31px;padding:4px;box-shadow:none!important;border:0!important;background:transparent!important;color:var(--muted)}
+.mini .head button .icon,.tray-heading button .icon{width:22px;height:22px}
+.mini .head button:hover:not(:disabled),.tray-heading button:hover:not(:disabled){color:var(--text)}
+.mini .head button[aria-pressed=true],.tray #tray-passthrough[aria-pressed=true]{color:var(--ok);background:transparent;border-color:transparent}
+.mini .head button .td-glass-highlight,.tray-heading button .td-glass-highlight{display:none}
+.mini .mini-help{position:static;flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;font-size:11px;padding:0 4px;color:var(--muted);background:none;border:0;opacity:0;transition:opacity 150ms ease;pointer-events:none}
+.mini .mini-help.visible{opacity:1}
+.mini .metric+.metric,body:not(.light) .mini .metric+.metric{border:0}
+.tray-heading{display:grid;grid-template-columns:31px minmax(0,1fr) 31px;align-items:center;min-height:33px;gap:4px}
+.tray-brand{grid-column:2;display:flex;align-items:center;justify-content:center;gap:7px}
+.tray-logo{width:23px;height:23px;border-radius:6px;flex:none}
+.tray-heading>button{grid-column:3}
+.tray-pass-control{display:flex;flex-direction:column;align-items:stretch;gap:3px}
+.tray-pass-state{text-align:center;font-size:10px}
+button,input:not([type=checkbox]),select{min-height:var(--control-height)}
+input:not([type=checkbox]),select{height:var(--control-height);border-radius:10px;padding-block:6px}
+.row:has(>.field){align-items:flex-end}
+.row:has(>.field)>.field{margin-bottom:0}
+.row:has(>.field)>button{min-height:var(--control-height)}
+.panel,.connection-card,.metric,.setup-feature{border-color:var(--surface-edge)}
+details{border-color:var(--surface-edge);background:transparent;border-radius:12px;padding:0 12px}
+details>summary{min-height:36px;gap:10px;color:var(--text);transition:color 160ms ease}
+details>summary:hover{color:var(--accent)}
+details>summary::before{width:7px;height:7px;border-width:1.6px;transition:transform 200ms cubic-bezier(.2,.8,.2,1)}
+details[open]>summary{border-bottom-color:var(--surface-edge)}
+@media(prefers-reduced-motion:reduce){.mini-help,details>summary::before{transition:none!important}}
+@media(prefers-reduced-transparency:reduce){body.light .mini,body.light .tray,body:not(.light) .mini,body:not(.light) .tray{background:var(--panel)!important}}
+
+/* Native window chrome and in-document glass controls. The desktop compositor
+   is independent of CSS optics; use opaque surfaces until it is available. */
+body:not(.aux) #app{display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
+body:not(.aux) #app>.shell{height:auto;min-height:0;flex:1}
+body:not(.aux).native-glass,body:not(.aux).native-glass #app{background:transparent}
+body:not(.aux).native-glass .shell{background:linear-gradient(145deg,#ffffff0e,#ffffff02 65%),rgba(18,18,21,.58)}
+body.light:not(.aux).native-glass .shell{background:linear-gradient(145deg,#ffffff80,#ffffff13 65%),rgba(243,243,246,.62)}
+body:not(.aux).native-glass .workspace,body:not(.aux).native-glass .top,body:not(.aux).native-glass .toolbar{background:transparent}
+body:not(.aux).native-glass .sidebar{background:rgba(22,22,25,.22)}
+body.light:not(.aux).native-glass .sidebar{background:rgba(255,255,255,.25)}
+.window-chrome{display:flex;align-items:center;flex:0 0 38px;min-height:38px;gap:8px;padding:2px 6px 2px 12px;border-bottom:1px solid var(--surface-edge);user-select:none;background:var(--bg)}
+.native-glass .window-chrome{background:rgba(20,20,23,.60)}
+body.light.native-glass .window-chrome{background:rgba(247,247,249,.63)}
+.window-drag{flex:1;align-self:stretch;display:flex;align-items:center;min-width:0;cursor:default}
+.window-brand{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;pointer-events:none}
+.window-logo{width:21px;height:21px;flex:none}
+.window-controls{display:flex;align-items:center;gap:2px;flex:none}
+.window-controls button{width:34px;height:30px;min-height:30px;padding:5px;border:0!important;box-shadow:none!important;background:transparent!important;color:var(--muted)}
+.window-controls button .icon{width:17px;height:17px}
+.window-controls .metal-depth{display:none}
+.window-controls .metal-edge{stroke:currentColor}
+.window-controls button:hover:not(:disabled){color:var(--text);background:var(--hover)!important}
+.window-controls #window-close:hover:not(:disabled){color:#fff;background:#b93643!important}
+.window-controls .td-glass-highlight{display:none}
+.native-choice{position:absolute!important;width:1px!important;height:1px!important;min-height:0!important;max-width:1px!important;padding:0!important;border:0!important;clip-path:inset(50%);overflow:hidden;pointer-events:none}
+.glass-choice{display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative;min-width:0;min-height:36px;width:100%;padding:7px 10px 7px 12px;border-radius:10px;background:linear-gradient(150deg,#ffffff0b,#ffffff02),var(--field);border:1px solid var(--surface-edge);cursor:pointer;font-size:13px;transition:background .16s ease,color .16s ease}
+.glass-choice:hover,.glass-choice[aria-expanded=true]{background:var(--hover)}
+.glass-choice:focus-visible{outline:2px solid var(--muted);outline-offset:2px}
+.glass-choice[aria-disabled=true]{opacity:.42;cursor:not-allowed}
+.glass-choice.invalid{border-color:var(--danger)}
+.glass-choice .choice-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.glass-choice>.icon{width:14px;height:14px;transform:rotate(90deg);flex:none;color:var(--muted);transition:transform .18s ease}
+.glass-choice[aria-expanded=true]>.icon{transform:rotate(-90deg)}
+.glass-choice-popup{position:fixed;z-index:10000;overflow-y:auto;overflow-x:hidden;padding:5px;border-radius:14px;border:1px solid var(--surface-edge);background:linear-gradient(145deg,#ffffff0e,#ffffff02 62%),rgba(28,28,31,.96);box-shadow:0 12px 32px #0006,inset 0 1px 0 #ffffff18;backdrop-filter:blur(16px) saturate(135%);animation:choice-in .14s cubic-bezier(.2,.8,.2,1) both}
+body.light .glass-choice-popup{background:linear-gradient(145deg,#ffffffcf,#ffffff45),rgba(240,240,244,.96);box-shadow:0 10px 30px #0002,inset 0 1px 0 #fff}
+@keyframes choice-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
+.glass-choice-option{display:flex;justify-content:space-between;align-items:center;gap:9px;padding:8px 10px;border-radius:9px;font-size:13px;cursor:pointer;min-height:34px;overflow-wrap:anywhere}
+.glass-choice-option span{min-width:0}
+.glass-choice-option .icon{width:16px;height:16px;flex:none}
+.glass-choice-option.highlight{background:var(--hover);color:var(--text)}
+.glass-choice-option[aria-selected=true]{font-weight:650}
+.glass-choice-option[aria-disabled=true]{opacity:.38;cursor:not-allowed}
+@media(prefers-reduced-motion:reduce){.glass-choice,.glass-choice>.icon,.glass-choice-popup{transition:none!important;animation:none!important}}
+@media(prefers-reduced-transparency:reduce){.glass-choice-popup{background:var(--panel)!important;backdrop-filter:none}}
+
+/* Keep the compact viewport usable: temporary rail expansion overlays rather
+   than squeezing the workspace below its supported layout width. */
+@media(max-width:760px){
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar{position:relative;z-index:5;width:64px;transition:width 220ms cubic-bezier(.2,.8,.2,1)}
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)){width:208px;background:var(--side);box-shadow:8px 0 25px #0003}
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .brand{display:flex;justify-content:flex-start;gap:8px}
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .brand-text,.shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .button-label:not(.sr-only){display:block;animation:rail-label-in 200ms ease both}
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) button{justify-content:flex-start;padding:8px}
+}
+@media(prefers-reduced-motion:reduce){.shell .sidebar{transition:none!important}}
+/* Chromium/WebView2 versions supporting disclosure content interpolation also
+   animate closing; older engines keep the native disclosure semantics. */
+@supports selector(details::details-content){
+ details{interpolate-size:allow-keywords}
+ details::details-content{block-size:0;overflow:clip;transition:block-size 220ms cubic-bezier(.2,.8,.2,1),content-visibility 220ms allow-discrete}
+ details[open]::details-content{block-size:auto}
+ @media(prefers-reduced-motion:reduce){details::details-content{transition:none}}
+}
+body.aux:not(.native-glass):not(.smoke-render) .mini,body.aux:not(.native-glass):not(.smoke-render) .tray{background:var(--panel)!important;backdrop-filter:none}
+.tray .rows{max-height:80px}
+.tray .tray-pass-control button{min-height:32px;padding:5px 8px}
+.tray>.row button{min-height:30px}
+
+/* Unified optical surfaces inspired by the website's layered glass material. */
+body:not(.light) .workspace button:not(.primary):not(.subtle){background:linear-gradient(150deg,#ffffff10,#ffffff03 70%),rgba(19,19,22,.58);border-color:#ffffff1a;box-shadow:inset 0 1px 0 #ffffff12}
+body:not(.light) .workspace button:not(.primary):not(.subtle):hover:not(:disabled){background:linear-gradient(150deg,#ffffff18,#ffffff06),rgba(22,22,25,.75)}
+body:not(.light) .workspace .panel,body:not(.light) .workspace .connection-card,body:not(.light) .workspace .metric,body:not(.light) .workspace .setup-feature{border-color:#ffffff15;background:linear-gradient(145deg,#ffffff08,#ffffff01 65%),rgba(22,22,25,.60);box-shadow:inset 0 1px 0 #ffffff12,0 6px 16px #0002}
+body.light .workspace .panel,body.light .workspace .connection-card,body.light .workspace .metric,body.light .workspace .setup-feature{background:linear-gradient(145deg,#fff9,#fff3),rgba(252,252,253,.64);border-color:#18191b12;box-shadow:inset 0 1px 0 #fff8,0 5px 16px #0000000a}
+.workspace input:not([type=checkbox]),.workspace textarea,.workspace .glass-choice{border-color:var(--surface-edge);background:linear-gradient(150deg,#ffffff06,transparent),var(--field)}
+.glass-choice,.glass-choice-option{position:relative;isolation:isolate}
+.glass-choice-popup.td-surface-lens,.workspace .td-surface-lens{backdrop-filter:var(--td-surface-lens) saturate(125%);-webkit-backdrop-filter:var(--td-surface-lens) saturate(125%)}
+@media(prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce){.glass-choice-popup.td-surface-lens,.workspace .td-surface-lens{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}}
+
+.tray{max-height:100vh;overflow-y:auto;overflow-x:hidden}
+.workspace input.invalid,.workspace textarea.invalid,.workspace .glass-choice.invalid{border-color:var(--danger)}
+body:not(.light) .workspace button[data-feedback="success"]{border-color:var(--ok)}
+body:not(.light) .workspace button[data-feedback="error"]{border-color:var(--danger)}
+.glass-choice-popup{overscroll-behavior:contain}
+
+.mini:has(#mini-passthrough[aria-pressed=true]) .mini-controls{opacity:1}
+.mini .mini-help{white-space:normal;line-height:1.15;max-height:30px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.mini .mini-help.visible{opacity:1}
+
+/* Keep long option labels and nested card content inside their actual track. */
+label.field{position:relative;grid-template-columns:minmax(0,1fr);max-width:100%}
+label.field>span,.choice-value{min-width:0;max-width:100%;overflow-wrap:anywhere}
+label.field>.native-choice{inset:0 auto auto 0!important;margin:0!important}
+.glass-choice{max-width:100%;height:var(--control-height,36px)}
+.glass-choice .choice-value{flex:1 1 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.catalog-card-heading>.stack{flex:1 1 0;max-width:100%}
+.catalog-grid,.catalog-card,.catalog-actions,.connection-card,.connection-info,.connection-board,.event-list,.list,.release-copy{max-width:100%}
+.connection-card,.connection-info,.connection-board,.event-list,.list,.release-copy{grid-template-columns:minmax(0,1fr)}
+.page-wrap,.stack,.panel,details,.row,.grid2{max-width:100%}
+.workspace :where(p,small,a,summary,.badge,.button-label){overflow-wrap:anywhere}
+details>summary{min-width:0;max-width:100%}
+details::details-content{min-width:0;max-width:100%}
+@media(max-width:760px){.catalog-grid{grid-template-columns:minmax(0,1fr)}}
+.mini .head.no-brand .mini-brand{display:none}
+.mini .head .mini-help{flex:1 1 0}
+.tray .rows{min-width:0}

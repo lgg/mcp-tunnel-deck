@@ -1,7 +1,9 @@
 // No external test dependencies: exercise pure frontend helpers and IPC shape.
 const assert=require("node:assert/strict"),fs=require("node:fs"),vm=require("node:vm");
 const src=fs.readFileSync(require("node:path").join(__dirname,"app.js"),"utf8");
-const env={document:{getElementById:()=>({})},location:{search:"?view=main"},URLSearchParams,URL,window:{addEventListener:()=>{}},console};
+const documentListeners=new Map(),windowListeners=new Map();
+const register=map=>(type,listener,capture=false)=>{const entries=map.get(type)||[];entries.push({listener,capture});map.set(type,entries)};
+const env={document:{getElementById:()=>({}),addEventListener:register(documentListeners)},location:{search:"?view=main"},URLSearchParams,URL,window:{addEventListener:register(windowListeners)},console};
 vm.createContext(env);
 vm.runInContext(src.replace(/\nboot\(\);\s*$/,"\n"),env);
 assert.equal(vm.runInContext('versionCompare("v0.6.0","0.5.0")',env),1);
@@ -131,3 +133,19 @@ assert.equal(vm.runInContext(`pendingTunnelIds(["a"],[],[{id:"a",endpoint:"http:
 assert.equal(vm.runInContext(`routerSourceGroup({origin:"local",env:{TUNNELDECK_DOCKER_PROFILE:"tools"}})`,env),"docker");
 assert.equal(vm.runInContext(`routerSourceGroup({origin:"remote"})`,env),"remote");
 assert.equal(vm.runInContext(`routerSourceGroup({origin:"local"})`,env),"native");
+
+assert.equal(documentListeners.get("pointerdown")?.length,1);
+assert.equal(documentListeners.get("pointerdown")[0].capture,true);
+assert.equal(documentListeners.get("scroll")?.length,1);
+assert.equal(documentListeners.get("scroll")[0].capture,true);
+assert.ok(windowListeners.get("resize")?.length);
+assert.ok(windowListeners.get("blur")?.length);
+for(const event of ["pointerdown","scroll","resize","blur"]){
+ const entries=(event==="pointerdown"||event==="scroll"?documentListeners:windowListeners).get(event);
+ for(const {listener} of entries)listener({target:{}});
+}
+console.log("Glass listbox dismissal listeners registered and safe with no active popup");
+
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(choicePopupPosition({left:600,top:40,bottom:76,width:250},660,520))',env)),{width:250,maxHeight:300,left:402,top:81,bottom:null});
+assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(choicePopupPosition({left:12,top:440,bottom:476,width:120},640,520))',env)),{width:160,maxHeight:300,left:12,top:null,bottom:85});
+assert.equal(vm.runInContext('choicePopupPosition({left:12,top:530,bottom:560,width:120},640,520)',env),null);

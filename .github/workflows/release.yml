@@ -1,30 +1,61 @@
 name: Windows x64 Portable release
-# Final v0.8.0 verification: exact PR #49, real pinned router protocol, Windows GUI and portable release.
-# Verify runtime snapshot contention fix after release gate 49040975755.
 
 on:
   workflow_dispatch:
   push:
     branches:
       - 'release/v*'
-      - 'feature/hybrid-router-48'
+      - 'feature/visual-polish-50'
     paths:
       - .github/workflows/release.yml
 
 concurrency:
   group: tunneldeck-portable-release
-  cancel-in-progress: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[supersede]') }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  windows:
-    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/hybrid-router-48')
-    runs-on: windows-2022
+  plan:
+    if: github.repository == 'lgg/mcp-tunnel-deck'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      key: ${{ steps.plan.outputs.key }}
+      done: ${{ steps.plan.outputs.done }}
+      run: ${{ steps.plan.outputs.run }}
+      gui: ${{ steps.plan.outputs.gui }}
+      updater: ${{ steps.plan.outputs.updater }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: node scripts/release-reuse.test.cjs
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-reuse.cjs plan
+      - name: Parse release scripts before any Windows job
+        shell: pwsh
+        run: |
+          Get-ChildItem scripts/*.ps1 | ForEach-Object {
+            $tokens=$null; $errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { $errors | ForEach-Object { Write-Host $_.Message }; throw 'Invalid PowerShell release script' }
+          }
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.done == 'false'
+    runs-on: ${{ needs.plan.outputs.run != '' && 'ubuntu-latest' || 'windows-2022' }}
     timeout-minutes: 90
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     permissions:
       contents: read
+      actions: read
       pull-requests: read
     defaults:
       run:
@@ -33,35 +64,123 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          persist-credentials: false
-      - name: Validate release, PowerShell syntax and toolchain
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.run != ''
+        with:
+          name: windows-portable-verified
+          run-id: ${{ needs.plan.outputs.run }}
+          github-token: ${{ github.token }}
+          path: dist/out
+      - name: Validate reusable ZIP without compiling
+        if: needs.plan.outputs.run != ''
+        shell: bash
+        run: node scripts/release-reuse.cjs verify dist/out HEAD '${{ needs.plan.outputs.tag }}'
+      - name: Validate release and toolchain
+        if: needs.plan.outputs.run == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/windows-release-gate.ps1 -Phase Preflight
       - name: Isolated fixtures and Cargo target
+        if: needs.plan.outputs.run == ''
         run: ./scripts/windows-release-gate.ps1 -Phase Prepare
       - name: Single Cargo release-profile build and automated tests
+        if: needs.plan.outputs.run == ''
         run: ./scripts/windows-release-gate.ps1 -Phase Build
       - name: Assemble portable ZIP and source manifest
+        if: needs.plan.outputs.run == ''
         run: ./scripts/windows-release-gate.ps1 -Phase Package
-      - name: Verify the exact portable Tauri frontend and tray
-        run: ./scripts/windows-release-gate.ps1 -Phase Smoke
-      - name: Verify updater transactions and rollback
-        timeout-minutes: 15
-        run: ./scripts/windows-update-smoke.ps1 -Portable dist/portable
       - uses: actions/upload-artifact@v4
         with:
           name: windows-portable-verified
           path: dist/out/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
+          overwrite: true
       - name: Remove disposable fixtures
-        if: always()
+        if: always() && needs.plan.outputs.run == ''
         run: ./scripts/windows-release-gate.ps1 -Phase Cleanup
 
+  gui:
+    needs: [plan, build]
+    runs-on: ${{ needs.plan.outputs.gui == 'true' && 'ubuntu-latest' || 'windows-2022' }}
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.plan.outputs.gui != 'true'
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.gui != 'true'
+        with:
+          name: windows-portable-verified
+          path: dist/out
+      - name: Verify the packaged Tauri frontend and tray
+        if: needs.plan.outputs.gui != 'true'
+        shell: powershell
+        run: |
+          node scripts/release-reuse.cjs verify dist/out HEAD $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw 'Archive verification failed' }
+          ./scripts/windows-release-gate.ps1 -Phase Prepare
+      - name: GUI smoke
+        if: needs.plan.outputs.gui != 'true'
+        shell: powershell
+        run: ./scripts/windows-release-gate.ps1 -Phase Smoke
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.gui != 'true'
+        with:
+          name: windows-visual-smoke
+          path: dist/visual-smoke/*.png
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - name: Remove disposable fixtures
+        if: always() && needs.plan.outputs.gui != 'true'
+        shell: powershell
+        run: ./scripts/windows-release-gate.ps1 -Phase Cleanup
+      - name: Reuse passed GUI gate
+        if: needs.plan.outputs.gui == 'true'
+        run: echo "Reused GUI gate from the same verified ZIP"
+
+  updater:
+    needs: [plan, build]
+    runs-on: ${{ needs.plan.outputs.updater == 'true' && 'ubuntu-latest' || 'windows-2022' }}
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.plan.outputs.updater != 'true'
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.updater != 'true'
+        with:
+          name: windows-portable-verified
+          path: dist/out
+      - name: Prepare the verified portable archive
+        if: needs.plan.outputs.updater != 'true'
+        shell: powershell
+        run: |
+          node scripts/release-reuse.cjs verify dist/out HEAD $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw 'Archive verification failed' }
+          Expand-Archive "dist/out/TunnelDeck-$env:RELEASE_TAG-windows-x64.zip" dist/portable
+          ./scripts/windows-release-gate.ps1 -Phase Prepare
+      - name: Verify updater transactions and rollback
+        if: needs.plan.outputs.updater != 'true'
+        shell: powershell
+        run: ./scripts/windows-update-smoke.ps1 -Portable dist/portable
+      - name: Remove disposable fixtures
+        if: always() && needs.plan.outputs.updater != 'true'
+        shell: powershell
+        run: ./scripts/windows-release-gate.ps1 -Phase Cleanup
+      - name: Reuse passed updater gate
+        if: needs.plan.outputs.updater == 'true'
+        run: echo "Reused updater gate from the same verified ZIP"
+
   publish:
-    needs: windows
-    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/hybrid-router-48')
+    needs: [plan, build, gui, updater]
     runs-on: windows-2022
     timeout-minutes: 10
     permissions:
@@ -75,8 +194,9 @@ jobs:
         with:
           name: windows-portable-verified
           path: verified
-      - name: Merge exact verified tree and publish the same ZIP
+      - name: Merge compatible content and publish the existing ZIP
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: ./scripts/publish-windows-release.ps1
