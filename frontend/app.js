@@ -655,7 +655,7 @@ function chromeText(en,ru){return document.documentElement.lang==="ru"?ru:en}
 function mainTitlebar(){
  const label=append(el("div","window-brand"),Object.assign(el("img","window-logo"),{src:"logo.svg",alt:""}),el("span","","TunnelDeck"));
  const drag=append(el("div","window-drag"),label);
- drag.addEventListener("pointerdown",e=>{if(e.button===0&&e.detail<2){e.preventDefault();call("window",{action:"drag"}).catch(()=>{})}});
+ let origin=null;drag.addEventListener("pointerdown",e=>{if(e.button===0)origin={x:e.clientX,y:e.clientY,id:e.pointerId}});drag.addEventListener("pointermove",e=>{if(origin&&e.pointerId===origin.id&&(e.buttons&1)&&Math.hypot(e.clientX-origin.x,e.clientY-origin.y)>=4){origin=null;call("window",{action:"drag"}).catch(()=>{})}});for(const type of ["pointerup","pointercancel","pointerleave"])drag.addEventListener(type,()=>{origin=null});
  drag.addEventListener("dblclick",e=>{if(e.button===0){call("window",{action:"maximize"}).then(()=>poll(true)).catch(()=>{})}});
  const action=(id,name,action,glyph)=>btn(name,()=>call("window",{action}).then(()=>poll(true)),{id,icon:glyph,iconOnly:true});
  return append(el("header","window-chrome"),drag,append(el("div","window-controls"),action("window-minimize",chromeText("Minimize","Свернуть"),"minimize","minimize"),action("window-maximize",chromeText("Maximize","Развернуть"),"maximize","maximize"),action("window-close",chromeText("Close window","Закрыть окно"),"close_main","close")));
@@ -671,7 +671,7 @@ function syncWindowMaterial(){
  const dark=isMain&&C?C.dark:!!S?.dark,enabled=!matchMedia("(prefers-reduced-transparency: reduce)").matches,key=String(dark)+":"+String(enabled);
  if(key===materialKey)return;materialKey=key;const serial=++materialSerial;
  if(!enabled)document.body.classList.remove("native-glass");
- invoke("aux_material",{enabled,dark}).then(()=>{if(serial===materialSerial)document.body.classList.toggle("native-glass",enabled)}).catch(()=>{if(serial===materialSerial)document.body.classList.remove("native-glass")});
+ invoke("aux_material",{enabled,dark}).then(applied=>{if(serial===materialSerial)document.body.classList.toggle("native-glass",enabled&&applied===true)}).catch(()=>{if(serial===materialSerial)document.body.classList.remove("native-glass")});
 }
 // Preserve the native select as the source of values/change events. The popup is a
 // separate accessible listbox and never commits on navigation or dismissal.
@@ -789,7 +789,7 @@ async function runLayoutSmoke(pass,locale,dark){
 async function runAuxLayoutSmoke(){
  if(isMain)return;
  const target=document.querySelector(view==="mini"?".mini":".tray");let error="";
- try{if(view==="mini"){const help=document.getElementById("mini-help"),controls=document.querySelector(".mini-controls");if(!help||!controls||help.parentElement!==controls.parentElement||help.getBoundingClientRect().right>controls.getBoundingClientRect().left+1)throw Error("Mini help is not in reserved header space");for(const b of controls.querySelectorAll("button"))if(b.hasAttribute("title")||b.getBoundingClientRect().width<28)throw Error("Mini control uses native tooltip or undersized target")}if(view==="tray-panel"&&!document.querySelector(".tray-brand img"))throw Error("Tray brand missing");if(!target||target.scrollWidth>target.clientWidth+3||target.scrollHeight>target.clientHeight+3)throw Error("Auxiliary window overflow");
+ try{if(view==="mini"){const help=document.getElementById("mini-help"),controls=document.querySelector(".mini-controls");if(!help||!controls||help.parentElement!==controls.parentElement||help.getBoundingClientRect().right>controls.getBoundingClientRect().left+1)throw Error("Mini help is not in reserved header space");for(const b of controls.querySelectorAll("button"))if(b.hasAttribute("title")||b.getBoundingClientRect().width<28)throw Error("Mini control uses native tooltip or undersized target")}if(view==="tray-panel"){const brand=document.querySelector(".tray-brand"),head=document.querySelector(".tray-heading");if(!brand?.querySelector("img")||!head)throw Error("Tray brand missing");const a=brand.getBoundingClientRect(),b=head.getBoundingClientRect();if(Math.abs((a.left+a.right-b.left-b.right)/2)>2)throw Error("Tray branding not centered");}if(!target||target.scrollWidth>target.clientWidth+3||target.scrollHeight>target.clientHeight+3)throw Error("Auxiliary window overflow");
   const bounds=target.getBoundingClientRect();if(bounds.bottom>document.documentElement.clientHeight+3||bounds.right>document.documentElement.clientWidth+3)throw Error("Auxiliary window exceeds native viewport");for(const n of target.querySelectorAll(".head button,.metric,.gate-line,button#tray-hide,button#tray-quit")){const r=n.getBoundingClientRect();if(r.left<bounds.left-2||r.right>bounds.right+2||r.bottom>bounds.bottom+2)throw Error("Auxiliary control clipped "+(n.id||n.className))}
   if(S.gate==="disabled"&&!document.getElementById("gate")?.hidden)throw Error("Disabled IP guard should be hidden");
   if(getComputedStyle(document.body).backgroundColor!=="rgba(0, 0, 0, 0)")throw Error("Auxiliary body is not transparent");
