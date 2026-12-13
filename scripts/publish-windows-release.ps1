@@ -23,6 +23,10 @@ function RefSha([string]$Ref) {
   if (!$line) { return '' }
   ($line -split '\s+')[0]
 }
+function SameGates([string]$Target) {
+  & node scripts/release-reuse.cjs same-gates $env:GITHUB_SHA $Target
+  if ($LASTEXITCODE -ne 0) { throw 'Verification recipe changed; reuse the ZIP and run only the affected stage' }
+}
 function SameInputs([string]$Source,[string]$Target) {
   & node scripts/release-reuse.cjs same $Source $Target
   if ($LASTEXITCODE -ne 0) { throw 'Functional build inputs changed; a new build is required' }
@@ -39,6 +43,7 @@ RunGit @('fetch','origin','+refs/heads/master:refs/remotes/origin/master')
 if ($branch -eq 'master') {
   $merged=GitValue @('rev-parse','origin/master')
   SameInputs $sha $merged
+  SameGates $merged
 } else {
   $query=[Uri]::EscapeDataString("lgg:$branch")
   $candidates=@(Api GET "$api/pulls?state=all&base=master&head=$query&per_page=100")
@@ -60,6 +65,7 @@ if ($branch -eq 'master') {
     SameInputs $sha $head
     $tree=GitValue @('merge-tree','--write-tree',$base,$head)
     SameInputs $sha $tree
+    SameGates $tree
     if ((RefSha 'refs/heads/master') -ne $base -or (RefSha "refs/heads/$branch") -ne $head) { throw 'Branch moved; retry publication only' }
     $merge=Api PUT "$api/pulls/$prNum/merge" @{sha=$head;merge_method='merge'}
     if (!$merge.merged) { throw 'GitHub refused the merge; retry publication only' }
@@ -70,6 +76,7 @@ if ($branch -eq 'master') {
   RunGit @('fetch','origin','+refs/heads/master:refs/remotes/origin/master')
   RunGit @('merge-base','--is-ancestor',$merged,'origin/master')
   SameInputs $sha $merged
+  SameGates $merged
 }
 # Draft is resumable: publication only after both exact assets are present.
 $release=$null

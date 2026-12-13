@@ -70,8 +70,8 @@ switch ($Phase) {
         if ($prs.Count -ne 1) { throw 'Expected one open release PR' }
         if ($prs[0].draft -or $prs[0].head.repo.full_name -ne $env:GITHUB_REPOSITORY -or ($visual -and $prs[0].number -ne 51)) { throw 'Release requires a ready same-repository PR' }
         if ($prs[0].head.sha -ne $env:GITHUB_SHA) {
-            & git fetch --no-tags origin $prs[0].head.sha; Require-Native 'Fetch current PR head'
-            & node scripts/release-reuse.cjs same $env:GITHUB_SHA $prs[0].head.sha; Require-Native 'Verify unchanged functional inputs'
+            & git fetch --no-tags origin ($prs[0].head.sha); Require-Native 'Fetch current PR head'
+            & node scripts/release-reuse.cjs same $env:GITHUB_SHA ($prs[0].head.sha); Require-Native 'Verify unchanged functional inputs'
         }
         try {
             $existing=Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$api/releases/tags/$tag"

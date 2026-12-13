@@ -5,11 +5,14 @@ const fs=require("node:fs"),path=require("node:path");
 const repo=process.env.GITHUB_REPOSITORY,token=process.env.GH_TOKEN;
 const hash=x=>createHash("sha256").update(x).digest("hex");
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8",maxBuffer:16*1024*1024}).trim();
-const releaseOnly=new Set([".github/workflows/release.yml",".github/workflows/branch-cleanup.yml","scripts/publish-windows-release.ps1","scripts/prune-integrated-branches.ps1","scripts/release-reuse.cjs","scripts/release-reuse.test.cjs"]);
+const releaseOnly=new Set([".github/workflows/release.yml",".github/workflows/branch-cleanup.yml","scripts/publish-windows-release.ps1","scripts/prune-integrated-branches.ps1","scripts/release-reuse.cjs","scripts/release-reuse.test.cjs","scripts/windows-release-gate.ps1","scripts/windows-update-smoke.ps1"]);
 function excluded(p){return releaseOnly.has(p)||/^(README(?:\.ru)?|CHANGELOG)\.md$/.test(p)||/^docs\/.*\.md$/.test(p)}
-function treeKey(lines){return hash(lines.split(lines.includes("\0")?"\0":"\n").filter(Boolean).filter(l=>{const i=l.indexOf("\t");if(i<0)throw Error("Invalid git tree entry");return !excluded(l.slice(i+1))}).join("\n"))}
+function treeKey(lines){return hash(lines.split(lines.includes("\0")?"\0":"\n").filter(Boolean).filter(l=>{const i=l.indexOf("\t");if(i<0)throw Error("Invalid git tree entry");return !excluded(l.slice(i+1))}).join("\0"))}
 function inputKey(ref){return treeKey(git("ls-tree","-r","--full-tree","-z",ref))}
 function jobRecipe(yml,name){const lines=yml.replace(/\r/g,"").split("\n"),start=lines.indexOf("  "+name+":");if(start<0)return null;let end=start+1;while(end<lines.length&&!/^  [A-Za-z0-9_-]+:\s*$/.test(lines[end]))end++;return hash(lines.slice(start,end).join("\n").trimEnd())}
+function gateParts(source){const lines=source.replace(/\r/g,"").split("\n"),marks=[];for(let i=0;i<lines.length;i++){const m=lines[i].match(/^    '(Preflight|Prepare|Build|Package|Smoke|Cleanup)' \{$/);if(m)marks.push([m[1],i])}if(marks.length!==6||new Set(marks.map(m=>m[0])).size!==6)throw Error("Unrecognized release gate phases");const prefix=lines.slice(0,marks[0][1]).join("\n");return Object.fromEntries([["prefix",prefix],...marks.map(([name,start],i)=>[name,lines.slice(start,marks[i+1]?.[1]??lines.length).join("\n").trimEnd()])])}
+function stageRecipe(ref,name){const wf=git("show",ref+":.github/workflows/release.yml"),job=jobRecipe(wf,name);if(!job)return null;const p=gateParts(git("show",ref+":scripts/windows-release-gate.ps1")),keys=name==="build"?["prefix","Prepare","Build","Package"]:name==="gui"?["prefix","Prepare","Smoke"]:["prefix","Prepare"];return hash(JSON.stringify([job,...keys.map(k=>p[k]),name==="updater"?git("show",ref+":scripts/windows-update-smoke.ps1"):null]))}
+function sameGates(a,b){for(const stage of ["build","gui","updater"])if(stageRecipe(a,stage)!==stageRecipe(b,stage))throw Error("Verification recipe changed: "+stage+"; rerun only affected stage")}
 function same(a,b){if(inputKey(a)!==inputKey(b))throw Error("Functional build inputs changed; verified ZIP cannot be reused")}
 function ensureRef(ref){try{git("cat-file","-e",ref+"^{commit}")}catch{git("fetch","--no-tags","origin",ref);git("cat-file","-e",ref+"^{commit}")}}
 function tagAt(ref){const m=git("show",ref+":Cargo.toml").match(/^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$/m);if(!m)throw Error("Invalid package version");return "v"+m[1]}
@@ -30,15 +33,14 @@ async function plan(){
   if(!names.every(name=>assets.some(a=>a.name===name&&a.state==="uploaded"&&a.size>0&&/^sha256:[0-9a-f]{64}$/.test(a.digest||""))))throw Error("Existing published release has missing or invalid assets; recover publication without rebuilding");
   outputs({tag,key,done:true,run:"",gui:false,updater:false});return
  }
- const yml=git("show",ref+":.github/workflows/release.yml"),recipes=Object.fromEntries(["build","gui","updater"].map(n=>[n,jobRecipe(yml,n)]));
+ const recipes=Object.fromEntries(["build","gui","updater"].map(n=>[n,stageRecipe(ref,n)]));
  let best=null;
  for(let page=1;page<=10;page++){
   const data=await api("/actions/workflows/release.yml/runs?status=completed&per_page=100&page="+page);
   for(const run of data.workflow_runs||[]){
    if(!eligible(run)||run.id===Number(process.env.GITHUB_RUN_ID))continue;
    ensureRef(run.head_sha);if(inputKey(run.head_sha)!==key)continue;
-   const old=git("show",run.head_sha+":.github/workflows/release.yml");
-   if(jobRecipe(old,"build")!==recipes.build)continue;
+   if(stageRecipe(run.head_sha,"build")!==recipes.build)continue;
    const jobs=(await api("/actions/runs/"+run.id+"/jobs?filter=latest&per_page=100")).jobs||[];
    const passed=n=>jobs.some(j=>j.name===n&&j.status==="completed"&&j.conclusion==="success");
    const stepsPassed=(name,steps)=>jobs.some(j=>j.name===name&&j.status==="completed"&&steps.every(step=>(j.steps||[]).some(s=>s.name===step&&s.conclusion==="success")));
@@ -46,8 +48,8 @@ async function plan(){
    if(!buildPassed)continue;
    const artifacts=(await api("/actions/runs/"+run.id+"/artifacts?name=windows-portable-verified&per_page=100")).artifacts||[];
    if(artifacts.filter(a=>a.name==="windows-portable-verified"&&!a.expired).length!==1)continue;
-   const gui=(passed("gui")||stepsPassed("gui",["GUI smoke","Run actions/upload-artifact@v4"]))&&jobRecipe(old,"gui")===recipes.gui;
-   const updater=(passed("updater")||stepsPassed("updater",["Verify updater transactions and rollback"]))&&jobRecipe(old,"updater")===recipes.updater;
+   const gui=(passed("gui")||stepsPassed("gui",["GUI smoke","Run actions/upload-artifact@v4"]))&&stageRecipe(run.head_sha,"gui")===recipes.gui;
+   const updater=(passed("updater")||stepsPassed("updater",["Verify updater transactions and rollback"]))&&stageRecipe(run.head_sha,"updater")===recipes.updater;
    const candidate={run:String(run.id),gui,updater,score:Number(gui)+Number(updater)};
    if(!best||candidate.score>best.score)best=candidate;
    if(best.score===2)break;
@@ -57,5 +59,5 @@ async function plan(){
  if(branch==="master"&&!best)throw Error("No reusable verified build on master; build the changed release branch first");
  outputs({tag,key,done:false,run:best?.run||"",gui:best?.gui||false,updater:best?.updater||false});
 }
-module.exports={excluded,treeKey,jobRecipe,eligible,trustedBranch,inputKey,same,tagAt,verify};
-if(require.main===module){Promise.resolve().then(()=>{const [cmd,...args]=process.argv.slice(2);if(cmd==="plan")return plan();if(cmd==="same")return same(...args);if(cmd==="verify")return verify(...args);if(cmd==="key")return console.log(inputKey(args[0]));throw Error("Unknown release reuse command")}).catch(e=>{console.error(e.message);process.exitCode=1})}
+module.exports={excluded,treeKey,jobRecipe,eligible,trustedBranch,inputKey,same,tagAt,verify,gateParts,stageRecipe,sameGates};
+if(require.main===module){Promise.resolve().then(()=>{const [cmd,...args]=process.argv.slice(2);if(cmd==="plan")return plan();if(cmd==="same")return same(...args);if(cmd==="same-gates")return sameGates(...args);if(cmd==="verify")return verify(...args);if(cmd==="key")return console.log(inputKey(args[0]));throw Error("Unknown release reuse command")}).catch(e=>{console.error(e.message);process.exitCode=1})}
