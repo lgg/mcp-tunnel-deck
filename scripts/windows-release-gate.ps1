@@ -44,7 +44,7 @@ switch ($Phase) {
         }
         if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck') { throw 'Invalid release repository' }
         $visual=$env:GITHUB_REF_NAME -eq 'feature/visual-polish-50'
-        if ($visual) { $tag='v0.8.1' }
+        if ($visual) { $tag=$env:RELEASE_TAG; if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid planned release version' } }
         elseif ($env:GITHUB_REF_NAME -match '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { $tag=$Matches[1] }
         else { throw 'Invalid versioned release context' }
         if ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'GUI smoke requires an interactive desktop; the runner is in session 0' }
@@ -102,6 +102,7 @@ switch ($Phase) {
         # The integration targets require Cargo to compile the normal executable as well.
         # The feature only enables the standalone test peer. No second cargo build.
         node --check frontend/app.js; Require-Native 'Frontend syntax'
+        node --check frontend/glass.js; Require-Native 'Optical material syntax'
         node frontend/test.cjs; Require-Native 'Frontend regression tests'
         cargo test --locked --target x86_64-pc-windows-msvc --release --all-targets --features test-fixtures
         Require-Native 'Cargo build and tests'

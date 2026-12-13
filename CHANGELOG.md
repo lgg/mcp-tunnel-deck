@@ -1,12 +1,15 @@
 # Changelog
 
-## v0.8.1 — Liquid Glass and desktop UX polish
+## v0.8.2 — Liquid Glass, desktop UX and build-once release pipeline
 
 - Frameless main window with integrated minimize, maximize/restore and close controls; native dragging, existing close-to-tray semantics and restored geometry persistence.
 - Native Windows blur with a readable solid fallback, shared pointer-responsive highlights and bounded in-document optical bevels for panels and selection popups. Desktop refraction is not simulated by a CSS-only effect.
 - Mini widget larger borderless icons, header-contained help, clear click-through state and centered tray branding. Tray popup uses actual physical tray bounds, taskbar edge, monitor work area and target DPI.
 - Responsive sidebar with animated collapse/hover expansion, controlled scrollbars and restored Hide to tray glyph. Accessible glass listboxes, refined disclosure animations and aligned input/Browse controls across all pages.
 - Expanded native GUI and viewport regression gates, plus isolated WebView2 screenshot artifacts. Physical Windows compositor, mixed-DPI/auto-hide behavior and owner visual acceptance remain separately verifiable (#26, #50).
+
+- Constrained field, catalog, and nested grid tracks for compact windows; long selector labels no longer determine page width. Popup position, keyboard focus, scroll and dynamic disabled states share the same data source.
+- Build-once CI: independent Cargo, GUI, updater and publish jobs, persistent verified ZIP, content-based reuse across documentation-only commits and merges. No duplicate post-merge build.
 
 ## v0.8.0 — Hybrid MCP Router
 

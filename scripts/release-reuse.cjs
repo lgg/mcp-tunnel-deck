@@ -39,8 +39,8 @@ async function plan(){
   const data=await api("/actions/workflows/release.yml/runs?status=completed&per_page=100&page="+page);
   for(const run of data.workflow_runs||[]){
    if(!eligible(run)||run.id===Number(process.env.GITHUB_RUN_ID))continue;
-   ensureRef(run.head_sha);if(inputKey(run.head_sha)!==key)continue;
-   if(stageRecipe(run.head_sha,"build")!==recipes.build)continue;
+   // A deleted or incompatible historical source is not a usable artifact.
+   try{ensureRef(run.head_sha);if(inputKey(run.head_sha)!==key||stageRecipe(run.head_sha,"build")!==recipes.build)continue}catch(e){console.warn("Skipping unavailable prior source "+run.id+": "+e.message);continue}
    const jobs=(await api("/actions/runs/"+run.id+"/jobs?filter=latest&per_page=100")).jobs||[];
    const passed=n=>jobs.some(j=>j.name===n&&j.status==="completed"&&j.conclusion==="success");
    const stepsPassed=(name,steps)=>jobs.some(j=>j.name===name&&j.status==="completed"&&steps.every(step=>(j.steps||[]).some(s=>s.name===step&&s.conclusion==="success")));
@@ -48,8 +48,8 @@ async function plan(){
    if(!buildPassed)continue;
    const artifacts=(await api("/actions/runs/"+run.id+"/artifacts?name=windows-portable-verified&per_page=100")).artifacts||[];
    if(artifacts.filter(a=>a.name==="windows-portable-verified"&&!a.expired).length!==1)continue;
-   const gui=(passed("gui")||stepsPassed("gui",["GUI smoke","Run actions/upload-artifact@v4"]))&&stageRecipe(run.head_sha,"gui")===recipes.gui;
-   const updater=(passed("updater")||stepsPassed("updater",["Verify updater transactions and rollback"]))&&stageRecipe(run.head_sha,"updater")===recipes.updater;
+   let gui=false,updater=false;
+   try{gui=(passed("gui")||stepsPassed("gui",["GUI smoke","Run actions/upload-artifact@v4"]))&&stageRecipe(run.head_sha,"gui")===recipes.gui;updater=(passed("updater")||stepsPassed("updater",["Verify updater transactions and rollback"]))&&stageRecipe(run.head_sha,"updater")===recipes.updater}catch(e){console.warn("Prior verification recipe unavailable: "+e.message)}
    const candidate={run:String(run.id),gui,updater,score:Number(gui)+Number(updater)};
    if(!best||candidate.score>best.score)best=candidate;
    if(best.score===2)break;
