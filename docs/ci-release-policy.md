@@ -11,3 +11,5 @@ Use the release workflow's manual dispatch for the final candidate; master dispa
 The existing v0.8.1 run 49064713581 passed 208 Rust tests and packaging but failed GUI layout and did not upload the ZIP under the old workflow. That historical artifact cannot be recovered through Actions. Fix the real GUI defect before starting the new release gate.
 
 Reusing an artifact and recording already-passed stages use lightweight Linux jobs, not Windows runners. Existing release tags remain immutable; an existing compatible draft is resumed without rebuilding. The policy tests create a disposable Git repository and exercise real docs-only commits/merges and ZIP checksum checks.
+
+A PR head moving to a documentation-only commit while the workflow is queued is also accepted: preflight compares its functional inputs, rather than requiring the same SHA. Checkout SHA and artifact SHA remain provenance, not rebuild keys.

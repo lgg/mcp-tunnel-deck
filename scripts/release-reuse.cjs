@@ -7,8 +7,8 @@ const hash=x=>createHash("sha256").update(x).digest("hex");
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8",maxBuffer:16*1024*1024}).trim();
 const releaseOnly=new Set([".github/workflows/release.yml",".github/workflows/branch-cleanup.yml","scripts/publish-windows-release.ps1","scripts/prune-integrated-branches.ps1","scripts/release-reuse.cjs","scripts/release-reuse.test.cjs"]);
 function excluded(p){return releaseOnly.has(p)||/^(README(?:\.ru)?|CHANGELOG)\.md$/.test(p)||/^docs\/.*\.md$/.test(p)}
-function treeKey(lines){return hash(lines.split("\n").filter(Boolean).filter(l=>{const i=l.indexOf("\t");if(i<0)throw Error("Invalid git tree entry");return !excluded(l.slice(i+1))}).join("\n"))}
-function inputKey(ref){return treeKey(git("ls-tree","-r","--full-tree",ref))}
+function treeKey(lines){return hash(lines.split(lines.includes("\0")?"\0":"\n").filter(Boolean).filter(l=>{const i=l.indexOf("\t");if(i<0)throw Error("Invalid git tree entry");return !excluded(l.slice(i+1))}).join("\n"))}
+function inputKey(ref){return treeKey(git("ls-tree","-r","--full-tree","-z",ref))}
 function jobRecipe(yml,name){const lines=yml.replace(/\r/g,"").split("\n"),start=lines.indexOf("  "+name+":");if(start<0)return null;let end=start+1;while(end<lines.length&&!/^  [A-Za-z0-9_-]+:\s*$/.test(lines[end]))end++;return hash(lines.slice(start,end).join("\n").trimEnd())}
 function same(a,b){if(inputKey(a)!==inputKey(b))throw Error("Functional build inputs changed; verified ZIP cannot be reused")}
 function ensureRef(ref){try{git("cat-file","-e",ref+"^{commit}")}catch{git("fetch","--no-tags","origin",ref);git("cat-file","-e",ref+"^{commit}")}}

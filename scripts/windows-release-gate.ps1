@@ -66,16 +66,20 @@ switch ($Phase) {
         $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
         $query=[Uri]::EscapeDataString("lgg:$env:GITHUB_REF_NAME")
         $response=Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$api/pulls?state=open&base=master&head=$query"
-        $prs=@($response | Where-Object { $_.head.sha -eq $env:GITHUB_SHA })
-        if ($prs.Count -ne 1) { throw 'Expected one open PR with the exact source SHA' }
-        if ($prs[0].draft -or ($visual -and $prs[0].number -ne 51)) { throw 'Release requires ready PR #51 for visual polish or a ready versioned release PR' }
+        $prs=@($response)
+        if ($prs.Count -ne 1) { throw 'Expected one open release PR' }
+        if ($prs[0].draft -or $prs[0].head.repo.full_name -ne $env:GITHUB_REPOSITORY -or ($visual -and $prs[0].number -ne 51)) { throw 'Release requires a ready same-repository PR' }
+        if ($prs[0].head.sha -ne $env:GITHUB_SHA) {
+            & git fetch --no-tags origin $prs[0].head.sha; Require-Native 'Fetch current PR head'
+            & node scripts/release-reuse.cjs same $env:GITHUB_SHA $prs[0].head.sha; Require-Native 'Verify unchanged functional inputs'
+        }
         try {
             $existing=Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$api/releases/tags/$tag"
         } catch {
             if (!$_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 404) { throw }
             $existing=$null
         }
-        if ($existing) { throw 'Release already exists; recover only the publication job, do not rebuild' }
+        if ($existing -and !$existing.draft) { throw 'Release already published; do not rebuild' }
         Export-Env RELEASE_TAG $tag
         Export-Env RELEASE_PR ([string]$prs[0].number)
     }
