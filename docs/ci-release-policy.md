@@ -9,3 +9,5 @@ Publication validates the actual proposed merge and merged contents, not commit 
 Use the release workflow's manual dispatch for the final candidate; master dispatch only reuses existing artifacts (or no-ops for an already-published identical version). Release branch workflow edits may also trigger the final gate. Do not start a build after merge, after a docs-only change, or to recover failed publication. If the artifact expired and no release exists, a rebuild is unavoidable; if functional inputs changed, validate the new content.
 
 The existing v0.8.1 run 49064713581 passed 208 Rust tests and packaging but failed GUI layout and did not upload the ZIP under the old workflow. That historical artifact cannot be recovered through Actions. Fix the real GUI defect before starting the new release gate.
+
+Reusing an artifact and recording already-passed stages use lightweight Linux jobs, not Windows runners. Existing release tags remain immutable; an existing compatible draft is resumed without rebuilding. The policy tests create a disposable Git repository and exercise real docs-only commits/merges and ZIP checksum checks.

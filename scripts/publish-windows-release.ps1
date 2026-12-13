@@ -89,10 +89,55 @@ if (!$release) {
   $release=Api POST "$api/releases" @{tag_name=$tag;target_commitish=$merged;name="TunnelDeck $tag - Windows x64 Portable";body=$body;draft=$true;prerelease=$false}
 }
 if ($release.tag_name -ne $tag -or $release.prerelease) { throw 'Release identity mismatch' }
-if ($release.draft -and $release.target_commitish -ne $merged) { throw 'Existing draft belongs to another commit' }
 $tagSha=GitValue @('ls-remote','origin',"refs/tags/$tag")
-if ($tagSha -and ($tagSha -split '\s+')[0] -ne $merged) { throw 'Existing tag is not the verified merge' }
-if (!$release.draft -and !$tagSha) { throw 'Published release tag missing' }
+if ($tagSha) {
+  # Keep existing tags immutable, including an older docs-only compatible commit.
+  RunGit @('fetch','--no-tags','origin',"refs/tags/$tag")
+  $target=GitValue @('rev-parse','FETCH_HEAD^{commit}')
+  SameInputs $sha $target
+  RunGit @('merge-base','--is-ancestor',$target,'origin/master')
+  $merged=$target
+} elseif (!$release.draft) { throw 'Published release tag missing' }
+elseif ($release.target_commitish -ne $merged) {
+  # No tag yet: reuse the existing draft and verified ZIP at the compatible merged revision.
+  if ($release.target_commitish -match '^[0-9a-f]{40}
+foreach ($file in @($zip,$sum)) {
+  $name=[IO.Path]::GetFileName($file)
+  $digest=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+  $allAssets=Api GET "$api/releases/$($release.id)/assets?per_page=100"
+  $assets=@($allAssets | Where-Object {$_.name -eq $name})
+  if ($assets.Count -eq 0 -and $release.draft) {
+    $upload=$release.upload_url -replace '\{\?name,label\}$',''
+    if (([Uri]$upload).Scheme -ne 'https' -or ([Uri]$upload).Host -ne 'uploads.github.com') { throw 'Unexpected upload origin' }
+    $assetResult=Invoke-RestMethod -UseBasicParsing -Headers $headers -Method Post -Uri ($upload+'?name='+[Uri]::EscapeDataString($name)) -ContentType 'application/octet-stream' -InFile $file
+    # Query the persisted asset metadata; the upload response may precede the digest.
+    for ($i=0;$i -lt 10;$i++) {
+      $allAssets=Api GET "$api/releases/$($release.id)/assets?per_page=100"
+  $assets=@($allAssets | Where-Object {$_.name -eq $name})
+      if ($assets.Count -eq 1 -and $assets[0].digest) { break }
+      Start-Sleep -Seconds 2
+    }
+  }
+  if ($assets.Count -ne 1 -or $assets[0].state -ne 'uploaded' -or $assets[0].size -ne (Get-Item -LiteralPath $file).Length -or $assets[0].digest -ne "sha256:$digest") { throw "Release asset integrity mismatch: $name" }
+}
+if ($release.draft) { $release=Api PATCH "$api/releases/$($release.id)" @{draft=$false;prerelease=$false;make_latest='true'} }
+if ($release.draft -or $release.prerelease) { throw 'Stable release was not published' }
+$tagSha=GitValue @('ls-remote','origin',"refs/tags/$tag")
+if (!$tagSha) { throw 'Published tag missing' }
+RunGit @('fetch','--no-tags','origin',"refs/tags/$tag")
+$publishedCommit=GitValue @('rev-parse','FETCH_HEAD^{commit}')
+SameInputs $sha $publishedCommit
+RunGit @('merge-base','--is-ancestor',$publishedCommit,'origin/master')
+$actual=RefSha "refs/heads/$branch"
+if ($branch -ne 'master' -and $pr -and $pr.merged -and $actual -eq $pr.head.sha) { RunGit @('push',("--force-with-lease=refs/heads/"+$branch+":"+$actual),'origin',":refs/heads/$branch") }
+elseif ($branch -ne 'master' -and $actual) { Write-Warning 'Release branch changed; preserving it' }
+Write-Host "Verified Windows release $tag, PR #$prNum, merge $merged"
+
+# Also run after GITHUB_TOKEN merges, which do not trigger push workflows.
+& (Join-Path $PSScriptRoot 'prune-integrated-branches.ps1')
+) { SameInputs $sha $release.target_commitish }
+  $release=Api PATCH "$api/releases/$($release.id)" @{target_commitish=$merged}
+}
 foreach ($file in @($zip,$sum)) {
   $name=[IO.Path]::GetFileName($file)
   $digest=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()

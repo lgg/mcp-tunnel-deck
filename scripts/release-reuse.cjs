@@ -23,7 +23,13 @@ async function plan(){
  const ref=process.env.GITHUB_SHA,branch=process.env.GITHUB_REF_NAME,tag=tagAt(ref),key=inputKey(ref);
  if(!trustedBranch(branch)||(branch.startsWith("release/")&&branch!=="release/"+tag))throw Error("Invalid release branch/version");
  const published=await api("/releases/tags/"+tag,true);
- if(published&&!published.draft){git("fetch","--no-tags","origin","refs/tags/"+tag);same("FETCH_HEAD",ref);outputs({tag,key,done:true,run:"",gui:false,updater:false});return}
+ if(published&&!published.draft){
+  git("fetch","--no-tags","origin","refs/tags/"+tag);same("FETCH_HEAD",ref);
+  const assets=(await api("/releases/"+published.id+"/assets?per_page=100"));
+  const names=["TunnelDeck-"+tag+"-windows-x64.zip","TunnelDeck-"+tag+"-windows-x64.zip.sha256"];
+  if(!names.every(name=>assets.some(a=>a.name===name&&a.state==="uploaded"&&a.size>0&&/^sha256:[0-9a-f]{64}$/.test(a.digest||""))))throw Error("Existing published release has missing or invalid assets; recover publication without rebuilding");
+  outputs({tag,key,done:true,run:"",gui:false,updater:false});return
+ }
  const yml=git("show",ref+":.github/workflows/release.yml"),recipes=Object.fromEntries(["build","gui","updater"].map(n=>[n,jobRecipe(yml,n)]));
  let best=null;
  for(let page=1;page<=10;page++){
@@ -35,11 +41,13 @@ async function plan(){
    if(jobRecipe(old,"build")!==recipes.build)continue;
    const jobs=(await api("/actions/runs/"+run.id+"/jobs?filter=latest&per_page=100")).jobs||[];
    const passed=n=>jobs.some(j=>j.name===n&&j.status==="completed"&&j.conclusion==="success");
-   if(!passed("build"))continue;
+   const stepsPassed=(name,steps)=>jobs.some(j=>j.name===name&&j.status==="completed"&&steps.every(step=>(j.steps||[]).some(s=>s.name===step&&s.conclusion==="success")));
+   const buildPassed=passed("build")||stepsPassed("build",["Single Cargo release-profile build and automated tests","Assemble portable ZIP and source manifest","Run actions/upload-artifact@v4"])||stepsPassed("build",["Validate reusable ZIP without compiling","Run actions/upload-artifact@v4"]);
+   if(!buildPassed)continue;
    const artifacts=(await api("/actions/runs/"+run.id+"/artifacts?name=windows-portable-verified&per_page=100")).artifacts||[];
    if(artifacts.filter(a=>a.name==="windows-portable-verified"&&!a.expired).length!==1)continue;
-   const gui=passed("gui")&&jobRecipe(old,"gui")===recipes.gui;
-   const updater=passed("updater")&&jobRecipe(old,"updater")===recipes.updater;
+   const gui=(passed("gui")||stepsPassed("gui",["GUI smoke","Run actions/upload-artifact@v4"]))&&jobRecipe(old,"gui")===recipes.gui;
+   const updater=(passed("updater")||stepsPassed("updater",["Verify updater transactions and rollback"]))&&jobRecipe(old,"updater")===recipes.updater;
    const candidate={run:String(run.id),gui,updater,score:Number(gui)+Number(updater)};
    if(!best||candidate.score>best.score)best=candidate;
    if(best.score===2)break;
@@ -49,5 +57,5 @@ async function plan(){
  if(branch==="master"&&!best)throw Error("No reusable verified build on master; build the changed release branch first");
  outputs({tag,key,done:false,run:best?.run||"",gui:best?.gui||false,updater:best?.updater||false});
 }
-module.exports={excluded,treeKey,jobRecipe,eligible,trustedBranch};
+module.exports={excluded,treeKey,jobRecipe,eligible,trustedBranch,inputKey,same,tagAt,verify};
 if(require.main===module){Promise.resolve().then(()=>{const [cmd,...args]=process.argv.slice(2);if(cmd==="plan")return plan();if(cmd==="same")return same(...args);if(cmd==="verify")return verify(...args);if(cmd==="key")return console.log(inputKey(args[0]));throw Error("Unknown release reuse command")}).catch(e=>{console.error(e.message);process.exitCode=1})}

@@ -40,7 +40,7 @@ jobs:
   build:
     needs: plan
     if: needs.plan.outputs.done == 'false'
-    runs-on: windows-2022
+    runs-on: ${{ needs.plan.outputs.run != '' && 'ubuntu-latest' || 'windows-2022' }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -62,6 +62,7 @@ jobs:
           path: dist/out
       - name: Validate reusable ZIP without compiling
         if: needs.plan.outputs.run != ''
+        shell: bash
         run: node scripts/release-reuse.cjs verify dist/out HEAD '${{ needs.plan.outputs.tag }}'
       - name: Validate release, PowerShell syntax and toolchain
         if: needs.plan.outputs.run == ''
@@ -90,7 +91,7 @@ jobs:
 
   gui:
     needs: [plan, build]
-    runs-on: windows-2022
+    runs-on: ${{ needs.plan.outputs.gui == 'true' && 'ubuntu-latest' || 'windows-2022' }}
     timeout-minutes: 20
     env:
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
@@ -133,7 +134,7 @@ jobs:
 
   updater:
     needs: [plan, build]
-    runs-on: windows-2022
+    runs-on: ${{ needs.plan.outputs.updater == 'true' && 'ubuntu-latest' || 'windows-2022' }}
     timeout-minutes: 20
     env:
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
