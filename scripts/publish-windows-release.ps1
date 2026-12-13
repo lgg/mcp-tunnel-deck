@@ -3,11 +3,8 @@ $ErrorActionPreference = 'Stop'
 $env:GIT_TERMINAL_PROMPT='0'
 if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck') { throw 'Invalid release repository' }
 $branch=$env:GITHUB_REF_NAME
-$visual=$branch -eq 'feature/visual-polish-50'
-if ($visual) { $tag='v0.8.1' }
-elseif ($branch -match '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { $tag=$Matches[1] }
-else { throw 'Invalid release context' }
-$sha=$env:GITHUB_SHA
+$tag=$env:RELEASE_TAG
+if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or ($branch -ne 'master' -and $branch -ne 'feature/visual-polish-50' -and $branch -ne "release/$tag")) { throw 'Invalid release context' }
 $api="$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY"
 $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
 function Api([string]$Method,[string]$Uri,$Body=$null) {
@@ -26,43 +23,54 @@ function RefSha([string]$Ref) {
   if (!$line) { return '' }
   ($line -split '\s+')[0]
 }
+function SameInputs([string]$Source,[string]$Target) {
+  & node scripts/release-reuse.cjs same $Source $Target
+  if ($LASTEXITCODE -ne 0) { throw 'Functional build inputs changed; a new build is required' }
+}
+& node scripts/release-reuse.cjs verify verified HEAD $tag
+if ($LASTEXITCODE -ne 0) { throw 'Verified archive validation failed' }
 $manifest=Get-Content verified/verified.json -Raw | ConvertFrom-Json
-$asset="TunnelDeck-$tag-windows-x64.zip"
-if ($manifest.schema -ne 1 -or $manifest.sha -ne $sha -or $manifest.tag -ne $tag -or $manifest.archive -ne $asset -or $manifest.digest -notmatch '^[0-9a-f]{64}$') { throw 'Artifact/source identity mismatch' }
+$asset=$manifest.archive
 $zip=(Resolve-Path "verified/$asset").Path
 $sum=(Resolve-Path "verified/$asset.sha256").Path
-if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.digest) { throw 'Archive hash mismatch' }
-if ((Get-Content $sum -Raw).Trim() -ne "$($manifest.digest)  $asset") { throw 'Checksum file mismatch' }
-if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.lock) { throw 'Lockfile mismatch' }
-if ((GitValue @('rev-parse','HEAD')) -ne $sha) { throw 'Wrong checkout' }
+$sha=$manifest.sha
 $prNum=[int]$manifest.pr
-if ($prNum -le 0 -or ($visual -and $prNum -ne 51)) { throw 'Missing or invalid verified PR number' }
-$pr=Api GET "$api/pulls/$prNum"
-if ($pr.head.sha -ne $sha -or $pr.head.ref -ne $branch -or $pr.base.ref -ne 'master') { throw 'Verified PR identity changed' }
-if (!$pr.merged) {
-  if ($pr.state -ne 'open' -or (RefSha "refs/heads/$branch") -ne $sha) { throw 'Release branch changed or PR closed' }
-  $base=RefSha 'refs/heads/master'
-  RunGit @('fetch','origin','+refs/heads/master:refs/remotes/origin/master')
-  RunGit @('merge-base','--is-ancestor',$base,$sha)
-  for ($i=0;$i -lt 20;$i++) {
-    $pr=Api GET "$api/pulls/$prNum"
-    if ($pr.merged) { break }
-    if ($pr.head.sha -ne $sha -or $pr.base.sha -ne $base -or (RefSha 'refs/heads/master') -ne $base -or (RefSha "refs/heads/$branch") -ne $sha) { throw 'Source or base changed while merging' }
-    if ($pr.mergeable -eq $true) {
-      $merge=Api PUT "$api/pulls/$prNum/merge" @{sha=$sha;merge_method='merge'}
-      if (!$merge.merged) { throw 'GitHub refused the merge' }
-      break
-    }
-    Start-Sleep -Seconds 3
-  }
-  $pr=Api GET "$api/pulls/$prNum"
-}
-if (!$pr.merged -or $pr.head.sha -ne $sha) { throw 'Verified PR not merged' }
-$merged=$pr.merge_commit_sha
 RunGit @('fetch','origin','+refs/heads/master:refs/remotes/origin/master')
-RunGit @('merge-base','--is-ancestor',$sha,$merged)
-RunGit @('merge-base','--is-ancestor',$merged,'origin/master')
-if ((GitValue @('rev-parse',"$sha^{tree}")) -ne (GitValue @('rev-parse',"$merged^{tree}"))) { throw 'Merged tree differs from tested tree' }
+if ($branch -eq 'master') {
+  $merged=GitValue @('rev-parse','origin/master')
+  SameInputs $sha $merged
+} else {
+  $query=[Uri]::EscapeDataString("lgg:$branch")
+  $candidates=@(Api GET "$api/pulls?state=all&base=master&head=$query&per_page=100")
+  $open=@($candidates | Where-Object { $_.state -eq 'open' })
+  if ($open.Count -gt 1) { throw 'Ambiguous release PR' }
+  if ($open.Count -eq 1) { $pr=Api GET "$api/pulls/$($open[0].number)" }
+  else {
+    $previous=@($candidates | Where-Object { $_.merged_at } | Sort-Object merged_at -Descending)
+    if (!$previous.Count) { throw 'No open or merged release PR' }
+    $pr=Api GET "$api/pulls/$($previous[0].number)"
+  }
+  $prNum=[int]$pr.number
+  if (!$pr.merged) {
+    if ($pr.draft -or $pr.head.repo.full_name -ne $env:GITHUB_REPOSITORY) { throw 'Release requires ready same-repository PR' }
+    $head=$pr.head.sha
+    $base=RefSha 'refs/heads/master'
+    RunGit @('fetch','origin',("+refs/heads/"+$branch+":refs/remotes/origin/"+$branch))
+    if ((RefSha "refs/heads/$branch") -ne $head) { throw 'Release head changed during inspection; retry publication only' }
+    SameInputs $sha $head
+    $tree=GitValue @('merge-tree','--write-tree',$base,$head)
+    SameInputs $sha $tree
+    if ((RefSha 'refs/heads/master') -ne $base -or (RefSha "refs/heads/$branch") -ne $head) { throw 'Branch moved; retry publication only' }
+    $merge=Api PUT "$api/pulls/$prNum/merge" @{sha=$head;merge_method='merge'}
+    if (!$merge.merged) { throw 'GitHub refused the merge; retry publication only' }
+    $pr=Api GET "$api/pulls/$prNum"
+  }
+  if (!$pr.merged) { throw 'Release PR not merged' }
+  $merged=$pr.merge_commit_sha
+  RunGit @('fetch','origin','+refs/heads/master:refs/remotes/origin/master')
+  RunGit @('merge-base','--is-ancestor',$merged,'origin/master')
+  SameInputs $sha $merged
+}
 # Draft is resumable: publication only after both exact assets are present.
 $release=$null
 try { $release=Api GET "$api/releases/tags/$tag" } catch {
@@ -109,8 +117,8 @@ if ($release.draft -or $release.prerelease) { throw 'Stable release was not publ
 $tagSha=GitValue @('ls-remote','origin',"refs/tags/$tag")
 if (!$tagSha -or ($tagSha -split '\s+')[0] -ne $merged) { throw 'Published tag does not match tested merge' }
 $actual=RefSha "refs/heads/$branch"
-if ($actual -eq $sha) { RunGit @('push',("--force-with-lease=refs/heads/"+$branch+":"+$sha),'origin',":refs/heads/$branch") }
-elseif ($actual) { Write-Warning 'Release branch changed; preserving it' }
+if ($branch -ne 'master' -and $pr -and $pr.merged -and $actual -eq $pr.head.sha) { RunGit @('push',("--force-with-lease=refs/heads/"+$branch+":"+$actual),'origin',":refs/heads/$branch") }
+elseif ($branch -ne 'master' -and $actual) { Write-Warning 'Release branch changed; preserving it' }
 Write-Host "Verified Windows release $tag, PR #$prNum, merge $merged"
 
 # Also run after GITHUB_TOKEN merges, which do not trigger push workflows.

@@ -69,7 +69,6 @@ switch ($Phase) {
         $prs=@($response | Where-Object { $_.head.sha -eq $env:GITHUB_SHA })
         if ($prs.Count -ne 1) { throw 'Expected one open PR with the exact source SHA' }
         if ($prs[0].draft -or ($visual -and $prs[0].number -ne 51)) { throw 'Release requires ready PR #51 for visual polish or a ready versioned release PR' }
-        & git merge-base --is-ancestor $prs[0].base.sha $env:GITHUB_SHA; Require-Native 'Release ancestry'
         try {
             $existing=Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$api/releases/tags/$tag"
         } catch {

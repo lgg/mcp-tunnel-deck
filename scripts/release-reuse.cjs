@@ -1,0 +1,53 @@
+"use strict";
+const {execFileSync}=require("node:child_process");
+const {createHash}=require("node:crypto");
+const fs=require("node:fs"),path=require("node:path");
+const repo=process.env.GITHUB_REPOSITORY,token=process.env.GH_TOKEN;
+const hash=x=>createHash("sha256").update(x).digest("hex");
+const git=(...args)=>execFileSync("git",args,{encoding:"utf8",maxBuffer:16*1024*1024}).trim();
+const releaseOnly=new Set([".github/workflows/release.yml",".github/workflows/branch-cleanup.yml","scripts/publish-windows-release.ps1","scripts/prune-integrated-branches.ps1","scripts/release-reuse.cjs","scripts/release-reuse.test.cjs"]);
+function excluded(p){return releaseOnly.has(p)||/^(README(?:\.ru)?|CHANGELOG)\.md$/.test(p)||/^docs\/.*\.md$/.test(p)}
+function treeKey(lines){return hash(lines.split("\n").filter(Boolean).filter(l=>{const i=l.indexOf("\t");if(i<0)throw Error("Invalid git tree entry");return !excluded(l.slice(i+1))}).join("\n"))}
+function inputKey(ref){return treeKey(git("ls-tree","-r","--full-tree",ref))}
+function jobRecipe(yml,name){const lines=yml.replace(/\r/g,"").split("\n"),start=lines.indexOf("  "+name+":");if(start<0)return null;let end=start+1;while(end<lines.length&&!/^  [A-Za-z0-9_-]+:\s*$/.test(lines[end]))end++;return hash(lines.slice(start,end).join("\n").trimEnd())}
+function same(a,b){if(inputKey(a)!==inputKey(b))throw Error("Functional build inputs changed; verified ZIP cannot be reused")}
+function ensureRef(ref){try{git("cat-file","-e",ref+"^{commit}")}catch{git("fetch","--no-tags","origin",ref);git("cat-file","-e",ref+"^{commit}")}}
+function tagAt(ref){const m=git("show",ref+":Cargo.toml").match(/^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$/m);if(!m)throw Error("Invalid package version");return "v"+m[1]}
+function trustedBranch(b){return b==="master"||b==="feature/visual-polish-50"||/^release\/v\d+\.\d+\.\d+$/.test(b)}
+function eligible(run){return run.status==="completed"&&run.head_repository?.full_name===repo&&["push","workflow_dispatch"].includes(run.event)&&trustedBranch(run.head_branch)&&/^[0-9a-f]{40}$/.test(run.head_sha)&&run.path===".github/workflows/release.yml"}
+async function api(endpoint,allow404=false){const url=process.env.GITHUB_API_URL+"/repos/"+repo+endpoint;const res=await fetch(url,{headers:{Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"}});if(allow404&&res.status===404)return null;if(!res.ok)throw Error("GitHub API "+res.status+" "+endpoint);return res.json()}
+function outputs(values){fs.appendFileSync(process.env.GITHUB_OUTPUT,Object.entries(values).map(([k,v])=>k+"="+v+"\n").join(""));console.log(values)}
+function verify(dir,target,tag){const m=JSON.parse(fs.readFileSync(path.join(dir,"verified.json"),"utf8"));const asset="TunnelDeck-"+tag+"-windows-x64.zip";if(m.schema!==1||! /^[0-9a-f]{40}$/.test(m.sha)||m.tag!==tag||m.archive!==asset||! /^[0-9a-f]{64}$/.test(m.digest))throw Error("Invalid portable manifest");ensureRef(m.sha);same(m.sha,target);if(tagAt(m.sha)!==tag)throw Error("Manifest version mismatch");if(hash(fs.readFileSync(path.join(dir,asset)))!==m.digest||fs.readFileSync(path.join(dir,asset+".sha256"),"utf8").trim()!==m.digest+"  "+asset)throw Error("Portable archive checksum mismatch");return m}
+async function plan(){
+ if(repo!=="lgg/mcp-tunnel-deck"||!token)throw Error("Invalid release context");
+ const ref=process.env.GITHUB_SHA,branch=process.env.GITHUB_REF_NAME,tag=tagAt(ref),key=inputKey(ref);
+ if(!trustedBranch(branch)||(branch.startsWith("release/")&&branch!=="release/"+tag))throw Error("Invalid release branch/version");
+ const published=await api("/releases/tags/"+tag,true);
+ if(published&&!published.draft){git("fetch","--no-tags","origin","refs/tags/"+tag);same("FETCH_HEAD",ref);outputs({tag,key,done:true,run:"",gui:false,updater:false});return}
+ const yml=git("show",ref+":.github/workflows/release.yml"),recipes=Object.fromEntries(["build","gui","updater"].map(n=>[n,jobRecipe(yml,n)]));
+ let best=null;
+ for(let page=1;page<=10;page++){
+  const data=await api("/actions/workflows/release.yml/runs?status=completed&per_page=100&page="+page);
+  for(const run of data.workflow_runs||[]){
+   if(!eligible(run)||run.id===Number(process.env.GITHUB_RUN_ID))continue;
+   ensureRef(run.head_sha);if(inputKey(run.head_sha)!==key)continue;
+   const old=git("show",run.head_sha+":.github/workflows/release.yml");
+   if(jobRecipe(old,"build")!==recipes.build)continue;
+   const jobs=(await api("/actions/runs/"+run.id+"/jobs?filter=latest&per_page=100")).jobs||[];
+   const passed=n=>jobs.some(j=>j.name===n&&j.status==="completed"&&j.conclusion==="success");
+   if(!passed("build"))continue;
+   const artifacts=(await api("/actions/runs/"+run.id+"/artifacts?name=windows-portable-verified&per_page=100")).artifacts||[];
+   if(artifacts.filter(a=>a.name==="windows-portable-verified"&&!a.expired).length!==1)continue;
+   const gui=passed("gui")&&jobRecipe(old,"gui")===recipes.gui;
+   const updater=passed("updater")&&jobRecipe(old,"updater")===recipes.updater;
+   const candidate={run:String(run.id),gui,updater,score:Number(gui)+Number(updater)};
+   if(!best||candidate.score>best.score)best=candidate;
+   if(best.score===2)break;
+  }
+  if(best?.score===2||(data.workflow_runs||[]).length<100)break;
+ }
+ if(branch==="master"&&!best)throw Error("No reusable verified build on master; build the changed release branch first");
+ outputs({tag,key,done:false,run:best?.run||"",gui:best?.gui||false,updater:best?.updater||false});
+}
+module.exports={excluded,treeKey,jobRecipe,eligible,trustedBranch};
+if(require.main===module){Promise.resolve().then(()=>{const [cmd,...args]=process.argv.slice(2);if(cmd==="plan")return plan();if(cmd==="same")return same(...args);if(cmd==="verify")return verify(...args);if(cmd==="key")return console.log(inputKey(args[0]));throw Error("Unknown release reuse command")}).catch(e=>{console.error(e.message);process.exitCode=1})}

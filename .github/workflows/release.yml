@@ -1,29 +1,50 @@
 name: Windows x64 Portable release
-# Final v0.8.1 verification: retry PR #51 after fixing the DOM-event test fixture and completing the five-width rail matrix.
 
 on:
   workflow_dispatch:
   push:
     branches:
       - 'release/v*'
-      - 'feature/visual-polish-50'
     paths:
       - .github/workflows/release.yml
 
 concurrency:
   group: tunneldeck-portable-release
-  cancel-in-progress: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[supersede]') }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  windows:
-    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/visual-polish-50')
+  plan:
+    if: github.repository == 'lgg/mcp-tunnel-deck'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      key: ${{ steps.plan.outputs.key }}
+      done: ${{ steps.plan.outputs.done }}
+      run: ${{ steps.plan.outputs.run }}
+      gui: ${{ steps.plan.outputs.gui }}
+      updater: ${{ steps.plan.outputs.updater }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: node scripts/release-reuse.test.cjs
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-reuse.cjs plan
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.done == 'false'
     runs-on: windows-2022
     timeout-minutes: 90
     permissions:
       contents: read
+      actions: read
       pull-requests: read
     defaults:
       run:
@@ -32,42 +53,122 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.run != ''
+        with:
+          name: windows-portable-verified
+          run-id: ${{ needs.plan.outputs.run }}
+          github-token: ${{ github.token }}
+          path: dist/out
+      - name: Validate reusable ZIP without compiling
+        if: needs.plan.outputs.run != ''
+        run: node scripts/release-reuse.cjs verify dist/out HEAD '${{ needs.plan.outputs.tag }}'
       - name: Validate release, PowerShell syntax and toolchain
+        if: needs.plan.outputs.run == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/windows-release-gate.ps1 -Phase Preflight
       - name: Isolated fixtures and Cargo target
+        if: needs.plan.outputs.run == ''
         run: ./scripts/windows-release-gate.ps1 -Phase Prepare
       - name: Single Cargo release-profile build and automated tests
+        if: needs.plan.outputs.run == ''
         run: ./scripts/windows-release-gate.ps1 -Phase Build
       - name: Assemble portable ZIP and source manifest
+        if: needs.plan.outputs.run == ''
         run: ./scripts/windows-release-gate.ps1 -Phase Package
-      - name: Verify the exact portable Tauri frontend and tray
-        run: ./scripts/windows-release-gate.ps1 -Phase Smoke
-      - name: Verify updater transactions and rollback
-        timeout-minutes: 15
-        run: ./scripts/windows-update-smoke.ps1 -Portable dist/portable
       - uses: actions/upload-artifact@v4
         with:
           name: windows-portable-verified
           path: dist/out/*
           if-no-files-found: error
-          retention-days: 30
-      - name: Upload WebView2 visual evidence
-        uses: actions/upload-artifact@v4
+          retention-days: 90
+          overwrite: true
+      - name: Remove disposable fixtures
+        if: always() && needs.plan.outputs.run == ''
+        run: ./scripts/windows-release-gate.ps1 -Phase Cleanup
+
+  gui:
+    needs: [plan, build]
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.plan.outputs.gui != 'true'
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.gui != 'true'
+        with:
+          name: windows-portable-verified
+          path: dist/out
+      - name: Verify the packaged Tauri frontend and tray
+        if: needs.plan.outputs.gui != 'true'
+        shell: powershell
+        run: |
+          node scripts/release-reuse.cjs verify dist/out HEAD $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw 'Archive verification failed' }
+          ./scripts/windows-release-gate.ps1 -Phase Prepare
+      - name: GUI smoke
+        if: needs.plan.outputs.gui != 'true'
+        shell: powershell
+        run: ./scripts/windows-release-gate.ps1 -Phase Smoke
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.gui != 'true'
         with:
           name: windows-visual-smoke
           path: dist/visual-smoke/*.png
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
+          overwrite: true
       - name: Remove disposable fixtures
-        if: always()
+        if: always() && needs.plan.outputs.gui != 'true'
+        shell: powershell
         run: ./scripts/windows-release-gate.ps1 -Phase Cleanup
+      - name: Reuse passed GUI gate
+        if: needs.plan.outputs.gui == 'true'
+        run: echo "Reused GUI gate from the same verified ZIP"
+
+  updater:
+    needs: [plan, build]
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.plan.outputs.updater != 'true'
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.updater != 'true'
+        with:
+          name: windows-portable-verified
+          path: dist/out
+      - name: Prepare the verified portable archive
+        if: needs.plan.outputs.updater != 'true'
+        shell: powershell
+        run: |
+          node scripts/release-reuse.cjs verify dist/out HEAD $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw 'Archive verification failed' }
+          Expand-Archive "dist/out/TunnelDeck-$env:RELEASE_TAG-windows-x64.zip" dist/portable
+          ./scripts/windows-release-gate.ps1 -Phase Prepare
+      - name: Verify updater transactions and rollback
+        if: needs.plan.outputs.updater != 'true'
+        shell: powershell
+        run: ./scripts/windows-update-smoke.ps1 -Portable dist/portable
+      - name: Remove disposable fixtures
+        if: always() && needs.plan.outputs.updater != 'true'
+        shell: powershell
+        run: ./scripts/windows-release-gate.ps1 -Phase Cleanup
+      - name: Reuse passed updater gate
+        if: needs.plan.outputs.updater == 'true'
+        run: echo "Reused updater gate from the same verified ZIP"
 
   publish:
-    needs: windows
-    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/visual-polish-50')
+    needs: [plan, build, gui, updater]
     runs-on: windows-2022
     timeout-minutes: 10
     permissions:
@@ -81,8 +182,9 @@ jobs:
         with:
           name: windows-portable-verified
           path: verified
-      - name: Merge exact verified tree and publish the same ZIP
+      - name: Merge compatible content and publish the existing ZIP
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: ./scripts/publish-windows-release.ps1
