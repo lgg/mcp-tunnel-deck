@@ -314,3 +314,9 @@ body.light .workspace .panel,body.light .workspace .connection-card,body.light .
 .glass-choice,.glass-choice-option{position:relative;isolation:isolate}
 .glass-choice-popup.td-surface-lens,.workspace .td-surface-lens{backdrop-filter:var(--td-surface-lens) saturate(125%);-webkit-backdrop-filter:var(--td-surface-lens) saturate(125%)}
 @media(prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce){.glass-choice-popup.td-surface-lens,.workspace .td-surface-lens{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}}
+
+.tray{max-height:100vh;overflow-y:auto;overflow-x:hidden}
+.workspace input.invalid,.workspace textarea.invalid,.workspace .glass-choice.invalid{border-color:var(--danger)}
+body:not(.light) .workspace button[data-feedback="success"]{border-color:var(--ok)}
+body:not(.light) .workspace button[data-feedback="error"]{border-color:var(--danger)}
+.glass-choice-popup{overscroll-behavior:contain}
