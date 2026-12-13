@@ -1,4 +1,5 @@
 name: Windows x64 Portable release
+# Release candidate v0.8.3: Windows MCP setup and upstream metadata gate complete.
 
 on:
   workflow_dispatch:
