@@ -320,3 +320,7 @@ body.light .workspace .panel,body.light .workspace .connection-card,body.light .
 body:not(.light) .workspace button[data-feedback="success"]{border-color:var(--ok)}
 body:not(.light) .workspace button[data-feedback="error"]{border-color:var(--danger)}
 .glass-choice-popup{overscroll-behavior:contain}
+
+.mini:has(#mini-passthrough[aria-pressed=true]) .mini-controls{opacity:1}
+.mini .mini-help{white-space:normal;line-height:1.15;max-height:30px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.mini .mini-help.visible{opacity:1}
