@@ -236,3 +236,48 @@ details>summary::before{width:7px;height:7px;border-width:1.6px;transition:trans
 details[open]>summary{border-bottom-color:var(--surface-edge)}
 @media(prefers-reduced-motion:reduce){.mini-help,details>summary::before{transition:none!important}}
 @media(prefers-reduced-transparency:reduce){body.light .mini,body.light .tray,body:not(.light) .mini,body:not(.light) .tray{background:var(--panel)!important}}
+
+/* Native window chrome and in-document glass controls. The desktop compositor
+   is independent of CSS optics; use opaque surfaces until it is available. */
+body:not(.aux) #app{display:flex;flex-direction:column;overflow:hidden;background:var(--bg)}
+body:not(.aux) #app>.shell{height:auto;min-height:0;flex:1}
+body:not(.aux).native-glass,body:not(.aux).native-glass #app{background:transparent}
+body:not(.aux).native-glass .shell{background:linear-gradient(145deg,#ffffff0e,#ffffff02 65%),rgba(18,18,21,.58)}
+body.light:not(.aux).native-glass .shell{background:linear-gradient(145deg,#ffffff80,#ffffff13 65%),rgba(243,243,246,.62)}
+body:not(.aux).native-glass .workspace,body:not(.aux).native-glass .top,body:not(.aux).native-glass .toolbar{background:transparent}
+body:not(.aux).native-glass .sidebar{background:rgba(22,22,25,.22)}
+body.light:not(.aux).native-glass .sidebar{background:rgba(255,255,255,.25)}
+.window-chrome{display:flex;align-items:center;flex:0 0 38px;min-height:38px;gap:8px;padding:2px 6px 2px 12px;border-bottom:1px solid var(--surface-edge);user-select:none;background:var(--bg)}
+.native-glass .window-chrome{background:rgba(20,20,23,.60)}
+body.light.native-glass .window-chrome{background:rgba(247,247,249,.63)}
+.window-drag{flex:1;align-self:stretch;display:flex;align-items:center;min-width:0;cursor:default}
+.window-brand{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;pointer-events:none}
+.window-logo{width:21px;height:21px;flex:none}
+.window-controls{display:flex;align-items:center;gap:2px;flex:none}
+.window-controls button{width:34px;height:30px;min-height:30px;padding:5px;border:0!important;box-shadow:none!important;background:transparent!important;color:var(--muted)}
+.window-controls button .icon{width:17px;height:17px}
+.window-controls .metal-depth{display:none}
+.window-controls .metal-edge{stroke:currentColor}
+.window-controls button:hover:not(:disabled){color:var(--text);background:var(--hover)!important}
+.window-controls #window-close:hover:not(:disabled){color:#fff;background:#b93643!important}
+.window-controls .td-glass-highlight{display:none}
+.native-choice{position:absolute!important;width:1px!important;height:1px!important;min-height:0!important;max-width:1px!important;padding:0!important;border:0!important;clip-path:inset(50%);overflow:hidden;pointer-events:none}
+.glass-choice{display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative;min-width:0;min-height:36px;width:100%;padding:7px 10px 7px 12px;border-radius:10px;background:linear-gradient(150deg,#ffffff0b,#ffffff02),var(--field);border:1px solid var(--surface-edge);cursor:pointer;font-size:13px;transition:background .16s ease,color .16s ease}
+.glass-choice:hover,.glass-choice[aria-expanded=true]{background:var(--hover)}
+.glass-choice:focus-visible{outline:2px solid var(--muted);outline-offset:2px}
+.glass-choice[aria-disabled=true]{opacity:.42;cursor:not-allowed}
+.glass-choice.invalid{border-color:var(--danger)}
+.glass-choice .choice-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.glass-choice>.icon{width:14px;height:14px;transform:rotate(90deg);flex:none;color:var(--muted);transition:transform .18s ease}
+.glass-choice[aria-expanded=true]>.icon{transform:rotate(-90deg)}
+.glass-choice-popup{position:fixed;z-index:10000;overflow-y:auto;overflow-x:hidden;padding:5px;border-radius:14px;border:1px solid var(--surface-edge);background:linear-gradient(145deg,#ffffff0e,#ffffff02 62%),rgba(28,28,31,.96);box-shadow:0 12px 32px #0006,inset 0 1px 0 #ffffff18;backdrop-filter:blur(16px) saturate(135%);animation:choice-in .14s cubic-bezier(.2,.8,.2,1) both}
+body.light .glass-choice-popup{background:linear-gradient(145deg,#ffffffcf,#ffffff45),rgba(240,240,244,.96);box-shadow:0 10px 30px #0002,inset 0 1px 0 #fff}
+@keyframes choice-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
+.glass-choice-option{display:flex;justify-content:space-between;align-items:center;gap:9px;padding:8px 10px;border-radius:9px;font-size:13px;cursor:pointer;min-height:34px;overflow-wrap:anywhere}
+.glass-choice-option span{min-width:0}
+.glass-choice-option .icon{width:16px;height:16px;flex:none}
+.glass-choice-option.highlight{background:var(--hover);color:var(--text)}
+.glass-choice-option[aria-selected=true]{font-weight:650}
+.glass-choice-option[aria-disabled=true]{opacity:.38;cursor:not-allowed}
+@media(prefers-reduced-motion:reduce){.glass-choice,.glass-choice>.icon,.glass-choice-popup{transition:none!important;animation:none!important}}
+@media(prefers-reduced-transparency:reduce){.glass-choice-popup{background:var(--panel)!important;backdrop-filter:none}}
