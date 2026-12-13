@@ -145,7 +145,7 @@ switch ($Phase) {
             if ($app.ExitCode -ne 0) { throw "GUI smoke failed: $($app.ExitCode)" }
             if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-ok'))) { throw 'Tauri frontend window interaction marker missing' }
             if (!(Test-Path -LiteralPath (Join-Path $data 'gui-smoke-quit'))) { throw 'Tauri frontend Quit action marker missing' }
-            foreach ($name in @('layout-smoke-compact.txt','layout-smoke-standard.txt','layout-smoke-mini.txt','layout-smoke-tray-panel.txt','rail-smoke-640.txt','rail-smoke-760.txt','rail-smoke-900.txt','onboarding-v1')) {
+            foreach ($name in @('layout-smoke-compact.txt','layout-smoke-standard.txt','layout-smoke-mini.txt','layout-smoke-tray-panel.txt','rail-smoke-640.txt','rail-smoke-660.txt','rail-smoke-760.txt','rail-smoke-900.txt','rail-smoke-1000.txt','onboarding-v1')) {
                 $marker=Join-Path $data $name
                 if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Required frontend marker missing: $name" }
                 Write-Host "$name : $(Get-Content -LiteralPath $marker -Raw)"
@@ -202,7 +202,7 @@ switch ($Phase) {
                     if ($workspaces.Count -ne 1) { throw 'Expected one persistent private workspace' }
                     $data=Join-Path $workspaces[0].FullName 'data'
                     if (!(Test-Path (Join-Path $data 'gui-smoke-ok')) -or !(Test-Path (Join-Path $data 'gui-smoke-quit'))) { throw 'Shared-parent Tauri smoke markers missing' }
-                    foreach ($name in @('layout-smoke-compact.txt','layout-smoke-standard.txt','layout-smoke-mini.txt','layout-smoke-tray-panel.txt','rail-smoke-640.txt','rail-smoke-760.txt','rail-smoke-900.txt','onboarding-v1')) {
+                    foreach ($name in @('layout-smoke-compact.txt','layout-smoke-standard.txt','layout-smoke-mini.txt','layout-smoke-tray-panel.txt','rail-smoke-640.txt','rail-smoke-660.txt','rail-smoke-760.txt','rail-smoke-900.txt','rail-smoke-1000.txt','onboarding-v1')) {
                         $marker=Join-Path $data $name
                         if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { throw "Shared-parent frontend marker missing: $name" }
                         Write-Host "Shared $attempt $name : $(Get-Content -LiteralPath $marker -Raw)"

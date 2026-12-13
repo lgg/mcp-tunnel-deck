@@ -373,7 +373,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  }
  if op=="smoke_rail_report"&&d.smoke&&label==MAIN{
   let expected:u32=field(&payload,"expected").map_err(|e|e.to_string())?;let width:u32=field(&payload,"width").map_err(|e|e.to_string())?;let error:String=field(&payload,"error").map_err(|e|e.to_string())?;
-  if ![640,760,900].contains(&expected)||width.abs_diff(expected)>3||!error.is_empty(){let message=format!("Rail at {expected}, viewport {width}: {error}");mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),message.as_bytes()).map_err(|e|e.to_string())?;return Err(message);}
+  if ![640,660,760,900,1000].contains(&expected)||width.abs_diff(expected)>3||!error.is_empty(){let message=format!("Rail at {expected}, viewport {width}: {error}");mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),message.as_bytes()).map_err(|e|e.to_string())?;return Err(message);}
   mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("rail-smoke-{expected}.txt")),format!("Rail geometry and repeated toggles, viewport {width}px").as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);
  }
  if op=="smoke_capture"&&d.smoke{
@@ -591,7 +591,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
   let start=Instant::now();
   loop{if error.is_file(){bail!("Layout smoke {pass}: {}",fs::read_to_string(error)?);}if marker.is_file(){break;}if start.elapsed()>Duration::from_secs(22){bail!("Layout smoke {pass} did not complete");}tokio::time::sleep(Duration::from_millis(100)).await;}
  }
- for (width,height) in [(640u32,460.),(760,520.),(900,600.)]{
+ for (width,height) in [(640u32,460.),(660,520.),(760,520.),(900,600.),(1000,680.)]{
   let marker=d.root.join(format!("rail-smoke-{width}.txt"));if marker.exists(){fs::remove_file(&marker)?;}
   main.set_size(tauri::LogicalSize::new(width as f64,height))?;keep_on_screen(&main,None)?;tokio::time::sleep(Duration::from_millis(300)).await;
   main.eval(format!("runRailSmoke({width})"))?;wait_for(||{let error=d.root.join("layout-smoke-error.txt");if error.is_file(){bail!("Rail layout: {}",fs::read_to_string(error)?);}Ok(marker.is_file())}).await?;

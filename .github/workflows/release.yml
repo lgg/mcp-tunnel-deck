@@ -1,5 +1,5 @@
 name: Windows x64 Portable release
-# Final v0.8.1 verification: exact PR #51, full existing tests, visual regressions and verified portable release.
+# Final v0.8.1 verification: retry PR #51 after fixing the DOM-event test fixture and completing the five-width rail matrix.
 
 on:
   workflow_dispatch:
