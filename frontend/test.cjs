@@ -20,6 +20,10 @@ assert.equal(vm.runInContext('(()=>{dict={runtime_ready:"Localized"};return read
 const en=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"../locales/en.json"),"utf8"));
 const ru=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"../locales/ru.json"),"utf8"));
 assert.deepEqual(Object.keys(en).sort(),Object.keys(ru).sort());
+for(const key of ["recipe_windows_prepare_ui","recipe_windows_confirm_ui","recipe_windows_repair_ui","catalog_hint_windows-mcp"])assert.ok(en[key]&&ru[key],key);
+assert.equal(vm.runInContext('isWindowsRecipe({kind:"native",args:"[\\\"windows-mcp==0.9.1\\\"]"})',env),true);
+assert.equal(vm.runInContext('isWindowsRecipe({kind:"native",args:"bad json"})',env),false);
+assert.equal(vm.runInContext('(()=>{const d={id:"source-test",name:"Renamed",port:"9051",executable:"uvx.exe",cwd:"workspace",auto_start:true};const r=recipeInitial("windows",d);return r.existing===d&&r.runtime===d.executable&&r.directory===d.cwd})()',env),true);
 for(const key of ["welcome","setup_step_mcp","setup_step_test","setup_step_tunnel","setup_step_web","setup_step_finish","storage_copy","storage_open","metric_mcp","metric_tunnels","metric_attention","metric_offline","compact_window_ui"])assert.ok(en[key]&&ru[key],key);
 assert.equal(vm.runInContext('entryTone({healthy:false,mcp:"probe_timeout"})',env),null);
 assert.equal(vm.runInContext('entryTone({provider:"OpenAI",healthy:false,mcp:"probe_timeout"})',env),false);

@@ -199,6 +199,23 @@ pub async fn docker_change(op:DockerOperation,id:&str,server:&str)->Result<crate
 #[derive(Clone,Copy,Debug,Deserialize,Serialize)]
 #[serde(rename_all="snake_case")]
 pub enum Recipe{Windows,Screenshot,Screencast,ChromeDevtools,Playwright}
+fn windows_mcp_args()->Vec<String>{
+ ["--no-config","--python","3.14","windows-mcp==0.9.1","serve","--transport","stdio","--control","--language","en"].into_iter().map(str::to_owned).collect()
+}
+fn windows_mcp_environment(directory:&Path)->BTreeMap<String,String>{
+ BTreeMap::from([
+ ("ANONYMIZED_TELEMETRY".into(),"false".into()),
+ ("UV_CACHE_DIR".into(),directory.join(".tunneldeck-uv-cache").to_string_lossy().into_owned()),
+ ("UV_PYTHON_INSTALL_DIR".into(),directory.join(".tunneldeck-python").to_string_lossy().into_owned()),
+ ("UV_NO_PROGRESS".into(),"1".into()),
+ ("UV_PYTHON_DOWNLOADS".into(),"automatic".into()),
+ ("PYTHONUTF8".into(),"1".into())
+ ])
+}
+#[cfg(test)]#[test]fn windows_recipe_is_pinned_and_forces_stdio(){
+ let args=windows_mcp_args();assert!(args.windows(2).any(|a|a[0]=="--transport"&&a[1]=="stdio"));assert!(args.contains(&"windows-mcp==0.9.1".into()));assert!(args.contains(&"--control".into()));assert!(!args.iter().any(|a|a=="install"||a=="--allow-insecure-remote"));
+ let path=Path::new("workspace");let env=windows_mcp_environment(path);assert_eq!(env["UV_PYTHON_INSTALL_DIR"],path.join(".tunneldeck-python").to_string_lossy().into_owned());assert_eq!(env["UV_CACHE_DIR"],path.join(".tunneldeck-uv-cache").to_string_lossy().into_owned());
+}
 impl Recipe{
  pub fn name(self)->&'static str{match self{Self::Windows=>"Windows MCP",Self::Screenshot=>"Screenshot MCP",Self::Screencast=>"Screencast MCP",Self::ChromeDevtools=>"Chrome DevTools MCP",Self::Playwright=>"Playwright MCP"}}
  fn node_package(self)->Option<&'static str>{match self{Self::Screencast=>Some("@tmhs/screencast-mcp@0.71.1"),Self::ChromeDevtools=>Some("chrome-devtools-mcp@1.16.0"),Self::Playwright=>Some("@playwright/mcp@0.0.87"),_=>None}}
@@ -212,11 +229,20 @@ impl Recipe{
     (exe,vec!["mcp".into()])
    },
    Self::Windows=>{
-    let exe=selected.map(Path::to_owned).or(candidates.uvx).context("Install uv/uvx first and select uvx.exe")?;
+    let exe=match selected.map(Path::to_owned).or(candidates.uvx){Some(exe)=>exe,None=>crate::updates::install_uv(directory,root).await?};
+    crate::updates::verify_managed_binary(root,&exe)?;
     anyhow::ensure!(exe.is_absolute()&&crate::sessions::plain_file(&exe)&&exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("uvx.exe")),"Select uvx.exe");
     let mut cmd=tokio::process::Command::new(&exe);cmd.arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;anyhow::ensure!(output.status.success()&&{let version=String::from_utf8_lossy(&output.stdout);version.starts_with("uv ")||version.starts_with("uvx ")},"Unable to verify uvx");
-    env.insert("ANONYMIZED_TELEMETRY".into(),"false".into());env.insert("UV_CACHE_DIR".into(),directory.join(".tunneldeck-uv-cache").to_string_lossy().into_owned());
-    (exe,vec!["--python".into(),"3.14".into(),"windows-mcp==0.9.1".into(),"serve".into()])
+    env=windows_mcp_environment(directory);
+    let args=windows_mcp_args();
+    // Resolve/download Python and dependencies explicitly before the short MCP
+    // startup gate. --help exits before serving or calling any desktop tool.
+    let mut warm=tokio::process::Command::new(&exe);warm.args(&args).arg("--help").current_dir(directory);
+    warm.env_clear();for key in ["SystemRoot","WINDIR","TEMP","TMP","PATH","PATHEXT","USERPROFILE","HOME","APPDATA","LOCALAPPDATA","ProgramFiles","ProgramFiles(x86)","ProgramData","COMSPEC","HOMEDRIVE","HOMEPATH"]{if let Some(value)=std::env::var_os(key){warm.env(key,value);}}
+    warm.envs(&env);
+    let prepared=crate::tunnel::bounded_output(warm,1024*1024,Duration::from_secs(600)).await.context("Windows MCP dependency preparation failed or timed out; check connection, disk space and runtime")?;
+    anyhow::ensure!(prepared.status.success(),"Windows MCP package preparation failed; check Python 3.14 support, network and disk space, then retry");
+    (exe,args)
    },
    other=>{
     let exe=selected.map(Path::to_owned).or(candidates.node).context("Install Node.js and select node.exe")?;

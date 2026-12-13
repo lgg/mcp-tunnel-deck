@@ -879,7 +879,7 @@
   "source_sse_token_ui": "Upstream vault token reference (optional)",
   "recipe_recommended_ui": "Recommended native recipes",
   "recipe_intro_ui": "Optional pinned upstream recipes. Dependencies are not installed silently; actual MCP metadata and tool grants are reviewed separately.",
-  "recipe_windows_ui": "Windows 10/11 · uvx · Python 3.14 · v0.9.1. Desktop access requires explicit tool grants.",
+  "recipe_windows_ui": "Windows 10/11 · v0.9.1 · guided uv and Python 3.14 setup. Explicit desktop tool grants.",
   "recipe_screenshot_ui": "Windows WGC capture · v0.1 · verified upstream ZIP or existing EXE. No automatic screen capture.",
   "recipe_screencast_ui": "Node 22+ · FFmpeg 8 full · v0.71.1 · non-commercial license; configure FFmpeg first.",
   "recipe_chrome_ui": "Node 20.19/22.12/23+ · v1.16.0 · isolated browser, usage statistics disabled.",
@@ -931,5 +931,11 @@
   "router_group_native_ui": "Native and local",
   "router_group_docker_ui": "Docker Gateway",
   "router_group_remote_ui": "Remote and SSE",
-  "docker_windows_requirements_ui": "Docker is optional. Follow the official Windows installer requirements, WSL2/virtualization, licensing and reboot instructions if needed. Enable Toolkit in Docker Desktop; use its own UI for mounts and credentials. Refresh detection afterwards."
+  "docker_windows_requirements_ui": "Docker is optional. Follow the official Windows installer requirements, WSL2/virtualization, licensing and reboot instructions if needed. Enable Toolkit in Docker Desktop; use its own UI for mounts and credentials. Refresh detection afterwards.",
+  "recipe_windows_prepare_ui": "Leave the executable empty to reuse uvx or download the verified portable uv runtime. The selected folder stores Python and package caches. Preparation may take several minutes; no MCP desktop tools are invoked.",
+  "recipe_windows_confirm_ui": "Prepare Windows MCP 0.9.1. TunnelDeck may download the verified uv runtime, Python 3.14 and package dependencies into the selected folder. Desktop actions require a separate tool grant. Continue only on the intended interactive Windows PC or VM.",
+  "recipe_windows_repair_ui": "Prepare / repair Windows MCP",
+  "catalog_category_desktop": "Desktop",
+  "catalog_hint_windows-mcp": "Interactive Windows desktop access. Explicit tool grants and authenticated tunnel.",
+  "catalog_install_windows-mcp": "Guided Windows MCP 0.9.1 setup; reuse or download verified portable uv, Python 3.14 and dependencies."
 }
