@@ -300,7 +300,17 @@ body.light .glass-choice-popup{background:linear-gradient(145deg,#ffffffcf,#ffff
  details[open]::details-content{block-size:auto}
  @media(prefers-reduced-motion:reduce){details::details-content{transition:none}}
 }
-body.aux:not(.native-glass) .mini,body.aux:not(.native-glass) .tray{background:var(--panel)!important;backdrop-filter:none}
+body.aux:not(.native-glass):not(.smoke-render) .mini,body.aux:not(.native-glass):not(.smoke-render) .tray{background:var(--panel)!important;backdrop-filter:none}
 .tray .rows{max-height:80px}
 .tray .tray-pass-control button{min-height:32px;padding:5px 8px}
 .tray>.row button{min-height:30px}
+
+/* Unified optical surfaces inspired by the website's layered glass material. */
+body:not(.light) .workspace button:not(.primary):not(.subtle){background:linear-gradient(150deg,#ffffff10,#ffffff03 70%),rgba(19,19,22,.58);border-color:#ffffff1a;box-shadow:inset 0 1px 0 #ffffff12}
+body:not(.light) .workspace button:not(.primary):not(.subtle):hover:not(:disabled){background:linear-gradient(150deg,#ffffff18,#ffffff06),rgba(22,22,25,.75)}
+body:not(.light) .workspace .panel,body:not(.light) .workspace .connection-card,body:not(.light) .workspace .metric,body:not(.light) .workspace .setup-feature{border-color:#ffffff15;background:linear-gradient(145deg,#ffffff08,#ffffff01 65%),rgba(22,22,25,.60);box-shadow:inset 0 1px 0 #ffffff12,0 6px 16px #0002}
+body.light .workspace .panel,body.light .workspace .connection-card,body.light .workspace .metric,body.light .workspace .setup-feature{background:linear-gradient(145deg,#fff9,#fff3),rgba(252,252,253,.64);border-color:#18191b12;box-shadow:inset 0 1px 0 #fff8,0 5px 16px #0000000a}
+.workspace input:not([type=checkbox]),.workspace textarea,.workspace .glass-choice{border-color:var(--surface-edge);background:linear-gradient(150deg,#ffffff06,transparent),var(--field)}
+.glass-choice,.glass-choice-option{position:relative;isolation:isolate}
+.glass-choice-popup.td-surface-lens,.workspace .td-surface-lens{backdrop-filter:var(--td-surface-lens) saturate(125%);-webkit-backdrop-filter:var(--td-surface-lens) saturate(125%)}
+@media(prefers-reduced-motion:reduce),(prefers-reduced-transparency:reduce){.glass-choice-popup.td-surface-lens,.workspace .td-surface-lens{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}}
