@@ -15,7 +15,7 @@ struct RouterReview{revision:u64,at:std::time::Instant,digest:String}
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
  ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
- transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,String,handoff_backend::Settings,String)>>,
+ transition:tokio::sync::Mutex<()>,tray_anchor:Mutex<Option<[i32;4]>>,preview:Mutex<Option<(String,String,handoff_backend::Settings,String)>>,
  save_inflight:Mutex<Option<(u64,String)>>,router_installing:AtomicBool,source_operation:AtomicBool,source_review:Mutex<Option<SourceReview>>,router_review:Mutex<Option<RouterReview>>,router_inventory:Mutex<std::collections::BTreeMap<String,RouterInventoryReview>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
@@ -386,7 +386,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   }
   #[cfg(not(windows))] {let _=enabled;return Ok(Value::Null);}
  }
- if op=="resize_aux"&&matches!(label.as_str(),MINI|PANEL){let height=field::<u32>(&payload,"height").map_err(|e|e.to_string())?;let (min,max)=if label==MINI{(55,140)}else{(130,390)};if !(min..=max).contains(&height){return Err("Invalid auxiliary height".into());}let _serial=d.transition.lock().await;let current=window.inner_size().map_err(|e|e.to_string())?;let scale=window.scale_factor().map_err(|e|e.to_string())?;if (current.height as f64/scale-height as f64).abs()>1.{window.set_size(tauri::LogicalSize::new(current.width as f64/scale,height as f64)).map_err(|e|e.to_string())?;keep_on_screen(&window,None).map_err(|e|e.to_string())?;}return Ok(Value::Null);}
+ if op=="resize_aux"&&matches!(label.as_str(),MINI|PANEL){let height=field::<u32>(&payload,"height").map_err(|e|e.to_string())?;let (min,max)=if label==MINI{(55,140)}else{(130,390)};if !(min..=max).contains(&height){return Err("Invalid auxiliary height".into());}let _serial=d.transition.lock().await;let current=window.inner_size().map_err(|e|e.to_string())?;let scale=window.scale_factor().map_err(|e|e.to_string())?;if (current.height as f64/scale-height as f64).abs()>1.{window.set_size(tauri::LogicalSize::new(current.width as f64/scale,height as f64)).map_err(|e|e.to_string())?;let anchor=if label==PANEL{*d.tray_anchor.lock().map_err(|_|"Tray anchor unavailable".to_string())?}else{None};if let Some(anchor)=anchor{place_tray_panel(&window,anchor).map_err(|e|e.to_string())?;}else{keep_on_screen(&window,None).map_err(|e|e.to_string())?;}}return Ok(Value::Null);}
  if op=="window"{
   let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
   if action=="drag"&&matches!(label.as_str(),MAIN|MINI){if label==MINI&&d.mini_passthrough.load(Ordering::Acquire){return Err("Widget interaction is disabled".into());}return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
@@ -464,14 +464,14 @@ fn place_tray_panel(p:&WebviewWindow,anchor:[i32;4])->Result<()>{
  let [x,y,w,h]=anchor;let cx=x+w/2;let cy=y+h/2;
  if let Some(m)=p.monitor_from_point(cx as f64,cy as f64)?.or(p.primary_monitor()?){
   let a=m.work_area();let origin=m.position();let extent=m.size();let margin=(8.*m.scale_factor()).round() as i32;
-  let size=p.outer_size()?;
+  let size=p.outer_size()?;let current_scale=p.scale_factor()?;let target_scale=m.scale_factor();let size=if (current_scale-target_scale).abs()>0.01{tauri::PhysicalSize::new((size.width as f64/current_scale*target_scale).round() as u32,(size.height as f64/current_scale*target_scale).round() as u32)}else{size};
   let pos=tray_popup_position(anchor,[origin.x,origin.y,extent.width as i32,extent.height as i32],[a.position.x,a.position.y,a.size.width as i32,a.size.height as i32],[size.width,size.height],margin);
   p.set_position(PhysicalPosition::new(pos[0],pos[1]))?;
  }else{keep_on_screen(p,None)?;}Ok(())
 }
 fn show_tray_panel(app:&AppHandle,anchor:[i32;4])->Result<()>{
  let p=get(app,PANEL)?;if p.is_visible()?{p.hide()?;return Ok(());}
- place_tray_panel(&p,anchor)?;p.show()?;p.set_focus()?;Ok(())
+ place_tray_panel(&p,anchor)?;*app.state::<Shared>().tray_anchor.lock().map_err(|_|anyhow!("Tray anchor unavailable"))?=Some(anchor);p.show()?;p.set_focus()?;Ok(())
 }
 fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{show_tray_panel(app,[x,top,0,bottom-top])}
 fn begin_exit(app:&AppHandle,d:&Shared,for_update:bool){
@@ -575,13 +575,13 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
  let onboarding_done=setup_completed(&root);
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),source_operation:AtomicBool::new(false),source_review:Mutex::new(None),router_review:Mutex::new(None),router_inventory:Mutex::new(std::collections::BTreeMap::new()),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),tray_anchor:Mutex::new(None),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),source_operation:AtomicBool::new(false),source_review:Mutex::new(None),router_review:Mutex::new(None),router_inventory:Mutex::new(std::collections::BTreeMap::new()),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1000.,680.)?;
   if let Ok(bytes)=fs::read(setup.root.join("window.json")){if bytes.len()<1024{if let Ok(b)=serde_json::from_slice::<[f64;4]>(&bytes){if b.iter().all(|v|v.is_finite())&&(640.0..5000.0).contains(&b[2])&&(460.0..5000.0).contains(&b[3]){let _=main.set_size(tauri::LogicalSize::new(b[2],b[3]));let _=main.set_position(tauri::LogicalPosition::new(b[0],b[1]));let _=keep_on_screen(&main,None);}}}}
   install_events(&main,&setup);
-  let mini=window(app,MINI,&cache,false,300.,126.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
+  let mini=window(app,MINI,&cache,false,390.,140.)?;let _=mini.set_always_on_top(setup.initial.widget_always_on_top);let _=keep_on_screen(&mini,load_position(&setup.root.join("widget-position.json")));install_events(&mini,&setup);
   let panel=window(app,PANEL,&cache,false,340.,390.)?;install_events(&panel,&setup);
   let icon=app.default_window_icon().cloned().unwrap_or_else(||tauri::image::Image::new_owned(icon_rgba(),32,32));
   let locale=if setup.initial.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{setup.initial.locale.clone()};
@@ -607,8 +607,8 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
     }
    });
   }).on_tray_icon_event(|tray,event|{
-   if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=event{
-    let app=tray.app_handle().clone();let pos=rect.position.to_physical::<i32>(1.);let size=rect.size.to_physical::<u32>(1.);
+   if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,position,..}=event{
+    let app=tray.app_handle().clone();let size=rect.size.to_physical::<u32>(1.);let pos=if size.width==0||size.height==0{PhysicalPosition::new(position.x.round() as i32,position.y.round() as i32)}else{rect.position.to_physical::<i32>(1.)};
     tauri::async_runtime::spawn(async move{let d=app.state::<Shared>().inner().clone();let _serial=d.transition.lock().await;if d.ready.load(Ordering::Acquire)&4!=0{if let Err(e)=show_tray_panel(&app,[pos.x,pos.y,size.width as i32,size.height as i32]){let _=fs::write(d.root.join("native-shell-error.txt"),format!("Tray placement: {e:#}"));}}else{let _=show_main(&app);}});
    }
   }).build(app){Ok(_)=>{setup.tray.store(true,Ordering::Release);},Err(e)=>{let _=fs::write(setup.root.join("native-shell-error.txt"),format!("Tray initialization: {e}"));}}
