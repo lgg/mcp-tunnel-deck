@@ -4,7 +4,7 @@ const {createHash}=require("node:crypto");
 const fs=require("node:fs"),path=require("node:path");
 const repo=process.env.GITHUB_REPOSITORY,token=process.env.GH_TOKEN;
 const hash=x=>createHash("sha256").update(x).digest("hex");
-const git=(...args)=>execFileSync("git",args,{encoding:"utf8",maxBuffer:16*1024*1024}).trim();
+const git=(...args)=>execFileSync("git",args,{encoding:"utf8",maxBuffer:16*1024*1024}).trimEnd();
 const releaseOnly=new Set([".github/workflows/release.yml",".github/workflows/branch-cleanup.yml","scripts/publish-windows-release.ps1","scripts/prune-integrated-branches.ps1","scripts/release-reuse.cjs","scripts/release-reuse.test.cjs","scripts/windows-release-gate.ps1","scripts/windows-update-smoke.ps1"]);
 function excluded(p){return releaseOnly.has(p)||/^(README(?:\.ru)?|CHANGELOG)\.md$/.test(p)||/^docs\/.*\.md$/.test(p)}
 function treeKey(lines){return hash(lines.split(lines.includes("\0")?"\0":"\n").filter(Boolean).filter(l=>{const i=l.indexOf("\t");if(i<0)throw Error("Invalid git tree entry");return !excluded(l.slice(i+1))}).join("\0"))}
