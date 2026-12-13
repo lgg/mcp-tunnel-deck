@@ -336,16 +336,34 @@ pub fn launch_browser(path:&Path)->Result<()>{
 }
 
 #[cfg(windows)]
-pub fn pick_executable(owner:usize)->Result<Option<PathBuf>>{
+pub fn pick_directory(owner:usize)->Result<Option<PathBuf>>{
+ use std::os::windows::ffi::OsStringExt;
+ use windows_sys::Win32::{System::Com::{CoInitializeEx,CoUninitialize,CoTaskMemFree,COINIT_APARTMENTTHREADED},UI::Shell::{BROWSEINFOW,SHBrowseForFolderW,SHGetPathFromIDListW,BIF_RETURNONLYFSDIRS,BIF_NEWDIALOGSTYLE}};
+ let hr=unsafe{CoInitializeEx(std::ptr::null(),COINIT_APARTMENTTHREADED as u32)};anyhow::ensure!(hr>=0,"Windows folder picker COM initialization failed");
+ struct Apartment;impl Drop for Apartment{fn drop(&mut self){unsafe{CoUninitialize();}}}let _apartment=Apartment;
+ let mut display=vec![0u16;32768];let mut path=vec![0u16;32768];
+ let mut info:BROWSEINFOW=unsafe{std::mem::zeroed()};info.hwndOwner=owner as _;info.pszDisplayName=display.as_mut_ptr();info.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;
+ let pidl=unsafe{SHBrowseForFolderW(&info)};if pidl.is_null(){return Ok(None);}
+ let ok=unsafe{let ok=SHGetPathFromIDListW(pidl,path.as_mut_ptr());CoTaskMemFree(pidl.cast());ok};
+ anyhow::ensure!(ok!=0,"Choose a filesystem directory, not a virtual folder");
+ let end=path.iter().position(|v|*v==0).context("Invalid directory path")?;
+ let dir=PathBuf::from(std::ffi::OsString::from_wide(&path[..end]));anyhow::ensure!(dir.is_absolute()&&crate::sessions::plain_directory(&dir),"Choose an existing filesystem directory");Ok(Some(dir))
+}
+#[cfg(windows)]
+pub fn pick_executable(owner:usize)->Result<Option<PathBuf>>{pick_local_file(owner,false)}
+#[cfg(windows)]
+pub fn pick_archive(owner:usize)->Result<Option<PathBuf>>{pick_local_file(owner,true)}
+#[cfg(windows)]
+fn pick_local_file(owner:usize,archive:bool)->Result<Option<PathBuf>>{
  use std::os::windows::ffi::OsStringExt;
  use windows_sys::Win32::UI::Controls::Dialogs::{OPENFILENAMEW,GetOpenFileNameW,CommDlgExtendedError,OFN_EXPLORER,OFN_FILEMUSTEXIST,OFN_PATHMUSTEXIST,OFN_NOCHANGEDIR};
- let filter:Vec<u16>="Executable (*.exe)\0*.exe\0\0".encode_utf16().collect();
+ let filter:Vec<u16>=(if archive{"ZIP archive (*.zip)\0*.zip\0\0"}else{"Executable (*.exe)\0*.exe\0\0"}).encode_utf16().collect();
  let mut buffer=vec![0u16;32768];
  let mut data:OPENFILENAMEW=unsafe{std::mem::zeroed()};
  data.lStructSize=std::mem::size_of::<OPENFILENAMEW>() as u32;data.hwndOwner=owner as _;data.lpstrFilter=filter.as_ptr();data.lpstrFile=buffer.as_mut_ptr();data.nMaxFile=buffer.len() as u32;data.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
  if unsafe{GetOpenFileNameW(&mut data)}==0{let code=unsafe{CommDlgExtendedError()};if code==0{return Ok(None);}bail!("Windows file picker error: {code}");}
  let end=buffer.iter().position(|v|*v==0).context("Invalid file path")?;
- let path=PathBuf::from(std::ffi::OsString::from_wide(&buffer[..end]));Ok(Some(validate_provider_executable("custom",&path)?))
+ let path=PathBuf::from(std::ffi::OsString::from_wide(&buffer[..end]));if archive{anyhow::ensure!(path.is_absolute()&&crate::sessions::plain_file(&path)&&path.extension().is_some_and(|v|v.eq_ignore_ascii_case("zip")),"Choose a regular local ZIP archive");Ok(Some(path.canonicalize()?))}else{Ok(Some(validate_provider_executable("custom",&path)?))}
 }
 pub fn validate_provider_executable(kind:&str,path:&Path)->Result<PathBuf>{
  if !path.is_absolute()||!crate::sessions::plain_file(path){bail!("Choose an existing executable at an absolute path");}

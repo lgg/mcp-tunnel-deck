@@ -42,8 +42,11 @@ switch ($Phase) {
             $null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $script),[ref]$tokens,[ref]$errors)
             if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Host $_.Message }; throw "PowerShell syntax error in $script" }
         }
-        if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck' -or $env:GITHUB_REF_NAME -notmatch '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Invalid versioned release context' }
-        $tag=$Matches[1]
+        if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck') { throw 'Invalid release repository' }
+        $hybrid=$env:GITHUB_REF_NAME -eq 'feature/hybrid-router-48'
+        if ($hybrid) { $tag='v0.8.0' }
+        elseif ($env:GITHUB_REF_NAME -match '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { $tag=$Matches[1] }
+        else { throw 'Invalid versioned release context' }
         if ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'GUI smoke requires an interactive desktop; the runner is in session 0' }
         $cargoBin=Join-Path $env:USERPROFILE '.cargo/bin'
         if (Test-Path -LiteralPath (Join-Path $cargoBin 'cargo.exe')) {
@@ -65,6 +68,7 @@ switch ($Phase) {
         $response=Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$api/pulls?state=open&base=master&head=$query"
         $prs=@($response | Where-Object { $_.head.sha -eq $env:GITHUB_SHA })
         if ($prs.Count -ne 1) { throw 'Expected one open PR with the exact source SHA' }
+        if ($hybrid -and ($prs[0].number -ne 49 -or $prs[0].draft)) { throw 'Hybrid release must use ready PR #49' }
         & git merge-base --is-ancestor $prs[0].base.sha $env:GITHUB_SHA; Require-Native 'Release ancestry'
         try {
             $existing=Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "$api/releases/tags/$tag"

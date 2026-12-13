@@ -14,6 +14,7 @@ pub struct Profile {
     pub lan_authorized: bool,
     pub id: String,
     pub tunnel: Option<crate::tunnel::Binding>,
+    #[serde(skip_serializing_if="Option::is_none")] pub router: Option<crate::router::Plan>,
     pub name: String,
     pub endpoint: String,
     pub probe_auth_secret: String,
@@ -44,10 +45,11 @@ impl Profile {
         if self.name.trim().is_empty()||self.name.len()>512||self.name.contains('\0') { bail!("Invalid profile name"); }
         if let Some(tunnel)=&self.tunnel { tunnel.validate(&self.mode)?; if !tunnel.remote_probe_secret.is_empty()&&tunnel.remote_probe_secret.eq_ignore_ascii_case(&self.probe_auth_secret){bail!("Use a separate remote MCP probe secret reference");} if self.endpoint.is_empty(){bail!("Tunnel requires a local MCP endpoint");} if !tunnel.provider.is_default()&&self.mode==LaunchMode::Direct&&self.executable.trim().is_empty(){bail!("Provider executable is required");} }
         if !self.endpoint.is_empty() { self.endpoint_url()?; }
-        if self.origin == crate::discovery::Origin::Lan {
-            if self.endpoint.is_empty() { bail!("LAN origin requires an explicit endpoint"); }
-            if self.tunnel.is_none() && self.mode != LaunchMode::Observe { bail!("A LAN MCP origin can only be observed; TunnelDeck cannot manage a remote process"); }
+        if self.origin != crate::discovery::Origin::Local {
+            if self.endpoint.is_empty() { bail!("Remote origin requires an explicit endpoint"); }
+            if self.tunnel.is_none() && self.mode != LaunchMode::Observe { bail!("A remote MCP origin can only be observed; TunnelDeck cannot manage a remote process"); }
             if let Some(t)=&self.tunnel{
+                if self.origin==crate::discovery::Origin::Remote&&self.mode==LaunchMode::Direct&&!self.probe_auth_secret.is_empty()&&!t.lan_forward_auth{bail!("Enable explicit bearer forwarding for this authenticated remote origin");}
                 if t.provider.is_default()&&t.profile_file.is_some(){bail!("Imported OpenAI YAML is loopback-only; create a dedicated LAN binding");}
                 if self.mode==LaunchMode::Direct{
                     if self.endpoint_url()?.path().trim_end_matches('/').ends_with("/sse"){bail!("LAN tunnel relay supports Streamable HTTP; legacy SSE inspection remains available");}
@@ -74,6 +76,7 @@ impl Profile {
         for k in self.env.keys().chain(self.secret_env.keys()) {
             if k.is_empty() || k.contains('=') || k.contains('\0') { bail!("Invalid environment key"); }
         }
+        if let Some(router)=&self.router{router.validate_profile(self)?;}
         if self.depends_on.iter().any(|id| id == &self.id) { bail!("Self dependency"); }
         Ok(())
     }
@@ -129,12 +132,15 @@ impl Config {
         let mut health_ports=BTreeSet::new();let mut route_ports=BTreeSet::new();let mut route_secrets=BTreeSet::new();let mut tunnel_ids=BTreeSet::new();let mut profile_files=BTreeSet::new();let mut external_ids=BTreeSet::new();
         for p in &self.profiles { if let Some(t)=&p.tunnel {
             if !health_ports.insert(t.health_port)||endpoint_ports.contains(&t.health_port)||(self.relay_enabled&&t.health_port==self.relay.port) { bail!("Conflicting tunnel health port"); }
-            if p.origin==crate::discovery::Origin::Lan&&!t.provider.is_default()&&p.mode==LaunchMode::Direct{let port=t.lan_forward_port.context("Missing LAN relay port")?;if !route_ports.insert(port)||endpoint_ports.contains(&port)||port==self.relay.port||!route_secrets.insert(t.lan_forward_secret.to_ascii_lowercase()){bail!("Conflicting LAN relay port or capability reference");}}
+            if p.origin!=crate::discovery::Origin::Local&&!t.provider.is_default()&&p.mode==LaunchMode::Direct{let port=t.lan_forward_port.context("Missing LAN relay port")?;if !route_ports.insert(port)||endpoint_ports.contains(&port)||port==self.relay.port||!route_secrets.insert(t.lan_forward_secret.to_ascii_lowercase()){bail!("Conflicting LAN relay port or capability reference");}}
             if !t.provider_secret.is_empty()&&t.provider==crate::tunnel_provider::Kind::Cloudflare&&!external_ids.insert(t.provider_secret.to_ascii_lowercase()){bail!("Duplicate Cloudflare tunnel token reference");}
             if !t.tunnel_id_secret.is_empty()&&!tunnel_ids.insert(t.tunnel_id_secret.to_ascii_lowercase()){bail!("Duplicate tunnel ID secret reference");}
             if let Some(f)=&t.profile_file{let key=format!("{}:{}",f.to_string_lossy().to_ascii_lowercase(),if t.provider==crate::tunnel_provider::Kind::Ngrok{t.provider_name.as_str()}else{""});if !profile_files.insert(key){bail!("Duplicate imported tunnel profile");}}
         } }
         if route_ports.iter().any(|port|health_ports.contains(port)){bail!("LAN relay port conflicts with a tunnel health port");}
+        for p in &self.profiles{if let Some(router)=&p.router{router.validate_links(self,&p.id)?;}
+            if p.tunnel.is_some(){for id in &p.depends_on{if let Some(router)=self.profiles.iter().find(|r|&r.id==id&&r.router.is_some()){anyhow::ensure!(p.origin==router.origin&&p.endpoint_url()?==router.endpoint_url()?&&p.probe_auth_secret==router.probe_auth_secret,"Linked tunnel must use its router endpoint and credential reference");}}}
+        }
         self.start_order()?;
         Ok(())
     }

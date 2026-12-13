@@ -6,6 +6,12 @@ use std::{fs,io::{Read,Write},path::{Path,PathBuf},time::Duration};
 const API:&str="https://api.github.com";
 pub const CLIENT_REPO:&str="openai/tunnel-client";
 pub const APP_REPO:&str="lgg/mcp-tunnel-deck";
+const SCREENSHOT_REPO:&str="ZhaiSoul/screenshot-mcp";
+const SCREENSHOT_TAG:&str="v0.1";
+const SCREENSHOT_ASSET:&str="screenshot-mcp-v0.1-windows-x64.zip";
+const SCREENSHOT_SHA:&str="133676f924e5819b43a406c7f72be33b7657c8310ad47421f86488ec29f29dbb";
+const SCREENSHOT_SIZE:u64=3873739;
+const SCREENSHOT_ID:u64=409027093;
 #[derive(Clone,Debug,Deserialize)]
 pub struct Release{pub tag_name:String,pub name:Option<String>,pub body:Option<String>,pub draft:bool,pub prerelease:bool,pub assets:Vec<Asset>}
 #[derive(Clone,Debug,Deserialize)]
@@ -14,13 +20,13 @@ pub fn parse_tag(tag:&str)->Result<semver::Version>{
     let version=semver::Version::parse(tag.strip_prefix('v').context("Expected v-prefixed release tag")?)?;
     if !version.pre.is_empty()||!version.build.is_empty()||format!("v{version}")!=tag{bail!("Only stable canonical release tags are accepted");}Ok(version)
 }
-fn allowed_repo(repo:&str)->Result<()>{if !matches!(repo,CLIENT_REPO|APP_REPO){bail!("Untrusted release repository");}Ok(())}
+fn allowed_repo(repo:&str)->Result<()>{if !matches!(repo,CLIENT_REPO|APP_REPO|crate::router::REPO|SCREENSHOT_REPO){bail!("Untrusted release repository");}Ok(())}
 fn http()->Result<reqwest::Client>{Ok(reqwest::Client::builder().user_agent("MCP-TunnelDeck").timeout(Duration::from_secs(90)).redirect(reqwest::redirect::Policy::none()).build()?)}
 pub async fn latest(repo:&str,token:Option<&str>)->Result<Release>{
     latest_at(&http()?,API,repo,token).await
 }
 async fn latest_at(client:&reqwest::Client,api:&str,repo:&str,token:Option<&str>)->Result<Release>{
-    allowed_repo(repo)?;if repo==CLIENT_REPO&&token.is_some(){bail!("Do not send private credentials to the public client repository");}
+    allowed_repo(repo)?;if repo!=APP_REPO&&token.is_some(){bail!("Do not send private credentials to a public component repository");}
     let mut req=client.get(format!("{api}/repos/{repo}/releases/latest")).header("Accept","application/vnd.github+json");
     if let Some(token)=token{req=req.bearer_auth(token);}
     let mut res=req.send().await.map_err(|_|anyhow::anyhow!("Release metadata request failed"))?.error_for_status().map_err(|e|anyhow::anyhow!("Release metadata HTTP status: {}",e.status().map(|s|s.as_u16()).unwrap_or(0)))?;let mut bytes=Vec::new();
@@ -31,13 +37,15 @@ async fn latest_at(client:&reqwest::Client,api:&str,repo:&str,token:Option<&str>
 impl Release{
     pub fn asset(&self,repo:&str)->Result<&Asset>{
         allowed_repo(repo)?;
-        let expected=if repo==CLIENT_REPO{format!("tunnel-client-{}-windows-amd64.zip",self.tag_name)}else{format!("TunnelDeck-{}-windows-x64.zip",self.tag_name)};
+        let expected=if repo==crate::router::REPO{anyhow::ensure!(self.tag_name==crate::router::TAG,"Only the reviewed router pin is supported");crate::router::ASSET.to_owned()}else if repo==SCREENSHOT_REPO{anyhow::ensure!(self.tag_name==SCREENSHOT_TAG,"Only the reviewed screenshot pin is supported");SCREENSHOT_ASSET.to_owned()}else if repo==CLIENT_REPO{format!("tunnel-client-{}-windows-amd64.zip",self.tag_name)}else{format!("TunnelDeck-{}-windows-x64.zip",self.tag_name)};
         let mut matches=self.assets.iter().filter(|a|a.name==expected);let first=matches.next().context("Windows x64 release asset not found")?;if matches.next().is_some(){bail!("Ambiguous Windows x64 release asset");}Ok(first)
     }
 }
 pub fn verified_asset<'a>(release:&'a Release,repo:&str)->Result<&'a str>{
     let asset=release.asset(repo)?;let expected=asset.digest.as_deref().and_then(|s|s.strip_prefix("sha256:")).context("Release has no SHA-256 asset digest; use manual download")?;
     if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||asset.size==0||asset.size>200*1024*1024{bail!("Invalid release asset metadata");}
+    if repo==crate::router::REPO{anyhow::ensure!(asset.size==crate::router::ASSET_SIZE&&asset.id==crate::router::ASSET_ID&&expected.eq_ignore_ascii_case(crate::router::ASSET_SHA256),"Router release does not match the reviewed pin");}
+    if repo==SCREENSHOT_REPO{anyhow::ensure!(asset.size==SCREENSHOT_SIZE&&asset.id==SCREENSHOT_ID&&expected.eq_ignore_ascii_case(SCREENSHOT_SHA),"Screenshot release does not match the reviewed pin");}
     Ok(expected)
 }
 pub async fn download(repo:&str,release:&Release,token:Option<&str>,directory:&Path)->Result<PathBuf>{
@@ -47,7 +55,7 @@ fn approved_redirect(url:&reqwest::Url)->bool{
     url.scheme()=="https"&&url.username().is_empty()&&url.password().is_none()&&url.fragment().is_none()&&url.port_or_known_default()==Some(443)&&matches!(url.host_str(),Some("release-assets.githubusercontent.com"|"objects.githubusercontent.com"|"github.com"))
 }
 async fn download_at(client:&reqwest::Client,api:&str,repo:&str,release:&Release,token:Option<&str>,directory:&Path,redirect_ok:impl Fn(&reqwest::Url)->bool)->Result<PathBuf>{
-    allowed_repo(repo)?;parse_tag(&release.tag_name)?;if release.draft||release.prerelease{bail!("Release is not stable");}if repo==CLIENT_REPO&&token.is_some(){bail!("Unexpected token for public release");}
+    allowed_repo(repo)?;if repo==SCREENSHOT_REPO{anyhow::ensure!(release.tag_name==SCREENSHOT_TAG,"Unsupported screenshot release");}else{parse_tag(&release.tag_name)?;}if release.draft||release.prerelease{bail!("Release is not stable");}if repo!=APP_REPO&&token.is_some(){bail!("Unexpected token for public release");}
     let asset=release.asset(repo)?;let expected=verified_asset(release,repo)?;
     fs::create_dir_all(directory)?;
     let url=if api==API&&token.is_none(){format!("https://github.com/{repo}/releases/download/{}/{}",release.tag_name,asset.name)}else{format!("{api}/repos/{repo}/releases/assets/{}",asset.id)};
@@ -238,4 +246,156 @@ pub async fn public_provider_release(kind:&str)->Result<String>{
  let mut response=client.get("https://api.github.com/repos/cloudflare/cloudflared/releases/latest").header("Accept","application/vnd.github+json").send().await?.error_for_status()?;
  let mut bytes=Vec::new();while let Some(chunk)=response.chunk().await?{if bytes.len()+chunk.len()>2*1024*1024{bail!("Provider metadata too large");}bytes.extend_from_slice(&chunk);}
  let release:Release=serde_json::from_slice(&bytes)?;let version=semver::Version::parse(release.tag_name.trim_start_matches('v'))?;if release.draft||release.prerelease||!version.pre.is_empty(){bail!("Provider release is not stable");}Ok(version.to_string())
+}
+
+
+/// Install only the reviewed binary archive, in a private version directory.
+pub async fn install_router(selected:&Path,data:&Path)->Result<crate::router::BinaryReceipt>{
+ use crate::router::{self,BinaryReceipt};
+ anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing, writable installation directory");
+ let root=selected.join("TunnelDeck-router");crate::platform::secure_private_directory(&root)?;
+ let downloads=data.join("router-downloads");crate::platform::secure_private_directory(&downloads)?;
+ let release=Release{tag_name:router::TAG.into(),name:None,body:None,draft:false,prerelease:false,assets:vec![Asset{id:router::ASSET_ID,name:router::ASSET.into(),size:router::ASSET_SIZE,digest:Some(format!("sha256:{}",router::ASSET_SHA256))}]};
+ let archive=download(router::REPO,&release,None,&downloads).await?;
+ let root_copy=root.clone();let data=data.to_owned();
+ tokio::task::spawn_blocking(move||{
+  let scratch=tempfile::tempdir_in(&root_copy)?;let extracted=scratch.path().join("verified");extract_verified(&archive,&extracted)?;
+  let executable=crate::tunnel::find_binary(&extracted,"mcp-proxy.exe")?;let relative=executable.strip_prefix(&extracted)?.to_owned();let digest=digest_file(&executable)?;
+  let tree=installed_tree(&extracted)?;let target=place_verified(&root_copy,router::TAG,&extracted,&tree)?;
+  let receipt=BinaryReceipt{path:target.join(&relative),sha256:digest,tag:router::TAG.into()};
+  register_component(&data,"router",router::TAG,&target,&relative,tree)?;
+  receipt.register(&data)?;Ok(receipt)
+ }).await?
+}
+
+pub async fn install_screenshot(selected:&Path,data:&Path)->Result<PathBuf>{
+ anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing, writable installation directory");
+ let root=selected.join("TunnelDeck-screenshot");crate::platform::secure_private_directory(&root)?;
+ let downloads=data.join("source-downloads");crate::platform::secure_private_directory(&downloads)?;
+ let release=Release{tag_name:SCREENSHOT_TAG.into(),name:None,body:None,draft:false,prerelease:false,assets:vec![Asset{id:SCREENSHOT_ID,name:SCREENSHOT_ASSET.into(),size:SCREENSHOT_SIZE,digest:Some(format!("sha256:{SCREENSHOT_SHA}"))}]};
+ let archive=download(SCREENSHOT_REPO,&release,None,&downloads).await?;let data=data.to_owned();
+ tokio::task::spawn_blocking(move||{
+  let scratch=tempfile::tempdir_in(&root)?;let extracted=scratch.path().join("verified");extract_verified(&archive,&extracted)?;
+  let executable=crate::tunnel::find_binary(&extracted,"screenshot-mcp.exe")?;let relative=executable.strip_prefix(&extracted)?.to_owned();
+  let tree=installed_tree(&extracted)?;let target=place_verified(&root,SCREENSHOT_TAG,&extracted,&tree)?;
+  register_component(&data,"screenshot",SCREENSHOT_TAG,&target,&relative,tree)?;
+  Ok(target.join(relative))
+ }).await?
+}
+
+type ComponentTree=std::collections::BTreeMap<PathBuf,Option<String>>;
+#[derive(Clone,Debug,serde::Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledComponent{pub kind:String,pub tag:String,pub directory:PathBuf,pub executable:PathBuf,tree:ComponentTree}
+impl InstalledComponent{
+ fn key(&self)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(self)?)))}
+ fn validate(&self)->Result<()>{
+  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"mcp-proxy.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),"native-zip"=>{
+   let tag=self.tag.as_str();anyhow::ensure!(tag.len()==88&&tag.starts_with("sha256-")&&tag.is_ascii()&&tag.as_bytes()[71]==b'-'&&tag[7..71].bytes().all(|b|b.is_ascii_hexdigit())&&tag[72..].bytes().all(|b|b.is_ascii_hexdigit()),"Invalid native archive identity");
+   let exe=self.executable.file_name().and_then(|v|v.to_str()).context("Missing native executable name")?;validate_native_name(exe)?;("TunnelDeck-native",tag,exe)
+  },_=>bail!("Unknown managed component")};
+  anyhow::ensure!(self.tag==tag&&self.directory.is_absolute()&&self.directory.parent().and_then(Path::file_name).and_then(|s|s.to_str())==Some(prefix),"Invalid managed installation location");
+  let name=self.directory.file_name().and_then(|s|s.to_str()).context("Invalid installation directory")?;
+  anyhow::ensure!(name==tag||name.strip_prefix(format!("{tag}-repair-").as_str()).is_some_and(|s|s.len()==32&&s.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid version directory");
+  anyhow::ensure!(self.executable.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case(exe))&&self.executable.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&self.tree.get(&self.executable).is_some_and(Option::is_some),"Invalid executable entry");
+  anyhow::ensure!(!self.tree.is_empty()&&self.tree.len()<=1024&&self.tree.iter().all(|(p,d)|!p.as_os_str().is_empty()&&p.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&d.as_ref().is_none_or(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid installation manifest");
+  Ok(())
+ }
+ pub fn binary(&self)->PathBuf{self.directory.join(&self.executable)}
+ pub fn intact(&self)->bool{self.validate().is_ok()&&installed_tree(&self.directory).is_ok_and(|actual|actual==self.tree)}
+}
+fn validate_native_name(name:&str)->Result<()>{
+ anyhow::ensure!(name.len()>4&&name.len()<=128&&name.to_ascii_lowercase().ends_with(".exe")&&name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'|b' '))&&!name.starts_with('.')&&!name.starts_with(' '),"Enter the exact executable filename, without a path");Ok(())
+}
+/// Import only a user-selected archive with a reviewed digest; never execute its contents.
+pub fn install_native_zip(selected:&Path,archive:&Path,sha256:&str,exe:&str,data:&Path)->Result<PathBuf>{
+ validate_native_name(exe)?;
+ anyhow::ensure!(sha256.len()==64&&sha256.bytes().all(|b|b.is_ascii_hexdigit()),"Enter the expected SHA-256 from the trusted publisher");
+ anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing installation directory");
+ anyhow::ensure!(archive.is_absolute()&&crate::sessions::plain_file(archive)&&archive.extension().is_some_and(|v|v.eq_ignore_ascii_case("zip")),"Select a regular local ZIP archive");
+ let root=selected.join("TunnelDeck-native");crate::platform::secure_private_directory(&root)?;
+ let scratch=tempfile::tempdir_in(&root)?;let copy=scratch.path().join("reviewed.zip");
+ let size=fs::metadata(archive)?.len();anyhow::ensure!(size>0&&size<=500*1024*1024,"Native ZIP exceeds size limit");
+ let mut src=fs::File::open(archive)?;let mut dst=fs::OpenOptions::new().create_new(true).write(true).open(&copy)?;
+ let copied=std::io::copy(&mut std::io::Read::by_ref(&mut src).take(size+1),&mut dst)?;anyhow::ensure!(copied==size,"Archive size changed");dst.sync_all()?;drop(dst);
+ anyhow::ensure!(digest_file(&copy)?.eq_ignore_ascii_case(sha256),"Native ZIP digest mismatch");
+ let extracted=scratch.path().join("verified");extract_verified(&copy,&extracted)?;
+ let binary=crate::tunnel::find_binary(&extracted,exe)?;let relative=binary.strip_prefix(&extracted)?.to_path_buf();
+ anyhow::ensure!(fs::metadata(&binary)?.len()<=100*1024*1024,"Native executable exceeds size limit");
+ let name_hash=format!("{:x}",Sha256::digest(exe.as_bytes()));let tag=format!("sha256-{}-{}",sha256.to_ascii_lowercase(),&name_hash[..16]);
+ let tree=installed_tree(&extracted)?;let target=place_verified(&root,&tag,&extracted,&tree)?;
+ register_component(data,"native-zip",&tag,&target,&relative,tree)?;Ok(target.join(relative))
+}
+/// Managed installations must retain the complete reviewed tree, not just the EXE.
+pub fn verify_managed_binary(data:&Path,path:&Path)->Result<()>{
+ let actual=path.canonicalize()?;
+ for (_,row) in components(data)?{
+  let same=row.binary()==path||row.binary().canonicalize().is_ok_and(|p|p==actual);
+  if same{anyhow::ensure!(row.intact(),"Managed component contents changed; repair before execution");return Ok(());}
+ }
+ // External executables remain supported; their own reviewed digest is checked by the bridge.
+ Ok(())
+}
+fn place_verified(root:&Path,tag:&str,extracted:&Path,tree:&ComponentTree)->Result<PathBuf>{
+ let initial=root.join(tag);
+ let target=match fs::symlink_metadata(&initial){
+  Err(e) if e.kind()==std::io::ErrorKind::NotFound=>initial,
+  Err(e)=>return Err(e.into()),
+  Ok(_)=>{if installed_tree(&initial).is_ok_and(|existing|&existing==tree){return Ok(initial);}
+   // Preserve the damaged version. Select the new copy through profile review.
+   root.join(format!("{tag}-repair-{}",uuid::Uuid::new_v4().simple()))}
+ };
+ fs::rename(extracted,&target)?;Ok(target)
+}
+fn register_component(data:&Path,kind:&str,tag:&str,directory:&Path,relative:&Path,tree:ComponentTree)->Result<()>{
+ let component=InstalledComponent{kind:kind.into(),tag:tag.into(),directory:directory.to_owned(),executable:relative.to_owned(),tree};component.validate()?;
+ let root=data.join("hybrid-installations");crate::platform::secure_private_directory(&root)?;
+ let key=component.key()?;let bytes=serde_json::to_vec(&component)?;
+ anyhow::ensure!(bytes.len()<=512*1024,"Installation manifest exceeds limit");
+ if !root.join(format!("{key}.json")).exists(){anyhow::ensure!(fs::read_dir(&root)?.take(257).count()<256,"Too many managed installation records; remove unused versions first");}
+ crate::config::atomic_write(&root.join(format!("{key}.json")),&bytes)
+}
+pub fn components(data:&Path)->Result<Vec<(String,InstalledComponent)>>{
+ let root=data.join("hybrid-installations");
+ match fs::symlink_metadata(&root){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(vec![]),Err(e)=>return Err(e.into()),Ok(_)=>{}}
+ anyhow::ensure!(crate::sessions::plain_directory(&root),"Unsafe installation registry");
+ let mut rows=Vec::new();
+ for entry in fs::read_dir(root)?.take(257){let path=entry?.path();anyhow::ensure!(rows.len()<256&&crate::sessions::plain_file(&path)&&fs::metadata(&path)?.len()<=512*1024,"Invalid installation registry entry");
+  let row:InstalledComponent=serde_json::from_slice(&fs::read(&path)?)?;row.validate()?;let key=row.key()?;anyhow::ensure!(path.file_name().and_then(|s|s.to_str())==Some(format!("{key}.json").as_str()),"Installation manifest integrity mismatch");rows.push((key,row));
+ }
+ rows.sort_by(|a,b|a.1.directory.cmp(&b.1.directory));Ok(rows)
+}
+pub fn remove_component(data:&Path,key:&str,config:&crate::config::Config)->Result<()>{
+ anyhow::ensure!(key.len()==64&&key.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid installation identity");
+ let (_,component)=components(data)?.into_iter().find(|(id,_)|id==key).context("Installation no longer registered")?;
+ let mut profiles=config.profiles.clone();profiles.extend(crate::hybrid_history::retained_profiles(data,config)?);
+ let binary=component.binary();let root=component.directory.canonicalize()?;
+ let referenced=|path:&Path|!path.as_os_str().is_empty()&&(path==binary.as_path()||path.starts_with(&component.directory)||path.canonicalize().is_ok_and(|p|p.starts_with(&root)));
+ for profile in profiles{
+  if profile.router.as_ref().is_some_and(|r|referenced(&r.binary.path))||referenced(Path::new(&profile.executable))||profile.cwd.as_ref().is_some_and(|p|referenced(p)){bail!("Installation is referenced by a current or previous profile");}
+  if profile.id.starts_with("source-")&&profile.args.first().is_some_and(|s|s=="--bridge"){
+   if let crate::source_setup::SourceKind::Native{executable,cwd,args,..}=crate::source_setup::Draft::from_profile(&profile,data)?.source{
+    if referenced(&executable)||referenced(&cwd)||args.iter().any(|a|referenced(Path::new(a))){bail!("Installation is referenced by a current or previous source");}
+   }
+  }
+ }
+ anyhow::ensure!(installed_tree(&component.directory)?==component.tree,"Installation contents changed; do not delete user or unknown files automatically");
+ let parent=component.directory.parent().context("Installation parent missing")?;
+ let trash=parent.join(format!(".removed-{}",uuid::Uuid::new_v4().simple()));
+ fs::rename(&component.directory,&trash)?;
+ if let Err(e)=fs::remove_dir_all(&trash){bail!("Installation moved aside but cleanup failed: {} ({e})",trash.display());}
+ fs::remove_file(data.join("hybrid-installations").join(format!("{key}.json")))?;Ok(())
+}
+#[cfg(test)]#[test]fn repair_never_overwrites_current_installation(){
+ let d=tempfile::tempdir().unwrap();let target=d.path().join("v0.1");fs::create_dir(&target).unwrap();fs::write(target.join("user.txt"),b"keep").unwrap();let stage=d.path().join("stage");fs::create_dir(&stage).unwrap();fs::write(stage.join("screenshot-mcp.exe"),b"verified").unwrap();let tree=installed_tree(&stage).unwrap();
+ let repaired=place_verified(d.path(),"v0.1",&stage,&tree).unwrap();assert_ne!(target,repaired);assert_eq!(fs::read(target.join("user.txt")).unwrap(),b"keep");assert_eq!(installed_tree(&repaired).unwrap(),tree);
+}
+
+#[cfg(test)]#[test]fn native_zip_requires_exact_digest_and_preserves_previous_installation(){
+ use std::io::Write;
+ let d=tempfile::tempdir().unwrap();let archive=d.path().join("server.zip");let mut z=zip::ZipWriter::new(fs::File::create(&archive).unwrap());z.start_file("app/server.exe",zip::write::SimpleFileOptions::default()).unwrap();z.write_all(b"fixture executable").unwrap();z.start_file("app/helper.dll",zip::write::SimpleFileOptions::default()).unwrap();z.write_all(b"fixture dll").unwrap();z.finish().unwrap();
+ let hash=digest_file(&archive).unwrap();assert!(install_native_zip(d.path(),&archive,&"a".repeat(64),"server.exe",d.path()).is_err());
+ let first=install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap();assert_eq!(install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap(),first);
+ fs::write(first.with_file_name("helper.dll"),b"tampered").unwrap();assert!(verify_managed_binary(d.path(),&first).is_err());
+ let repaired=install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap();assert_ne!(first,repaired);assert_eq!(fs::read(first.with_file_name("helper.dll")).unwrap(),b"tampered");verify_managed_binary(d.path(),&repaired).unwrap();
 }

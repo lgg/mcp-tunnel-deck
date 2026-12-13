@@ -1,5 +1,6 @@
 //! Test-only executable, excluded from production builds and archives.
 use std::{env,fs,io::{Read,Write},net::TcpListener,path::PathBuf,process::{Command,Stdio},time::{Duration,Instant}};
+mod mcp_rpc;
 fn main(){
  let args=env::args().skip(1).collect::<Vec<_>>();
  match args.first().map(String::as_str){
@@ -17,6 +18,7 @@ fn main(){
     else{std::thread::sleep(Duration::from_millis(10));}
    }
   },
+  Some("mcp-stdio")=>mcp_rpc::stdio(args.get(1).map(String::as_str).unwrap_or("native")),
   Some("sleep")=>std::thread::sleep(Duration::from_secs(30)),
   Some("tree")|Some("tree-crash")=>{
    let marker=PathBuf::from(&args[1]);

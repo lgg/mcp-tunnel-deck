@@ -7,7 +7,7 @@ use rmcp::transport::{SseClientTransport,sse_client::{SseClient,SseClientConfig,
 use axum::http::Uri;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all="snake_case")]
-pub enum Origin { #[default] Local, Lan }
+pub enum Origin { #[default] Local, Lan, Remote }
 
 pub fn validate_endpoint(input:&str)->Result<reqwest::Url>{
     validate_origin(input, Origin::Local, false)
@@ -16,6 +16,7 @@ pub fn validate_endpoint(input:&str)->Result<reqwest::Url>{
 /// Only explicitly authorized literal RFC1918 IPv4 or ULA IPv6 origins are accepted.
 /// No DNS resolution, public targets, link-local addresses or IPv4-mapped IPv6.
 pub fn validate_origin(input:&str, origin:Origin, authorized:bool)->Result<reqwest::Url>{
+    if origin==Origin::Remote{anyhow::ensure!(authorized,"Authorize this remote HTTPS origin first");return validate_remote(input);}
     let url=reqwest::Url::parse(input)?;
     if !matches!(url.scheme(),"http"|"https")||!url.username().is_empty()||url.password().is_some()||url.fragment().is_some()||url.query().is_some(){bail!("Invalid MCP endpoint");}
     let host=url.host_str().context("No endpoint host")?.trim_matches(['[',']']);
@@ -52,6 +53,13 @@ impl SseClient for LocalSse{
         if !same_origin(&self.origin,&uri){return Err(SseTransportError::Client(LocalSseError));}
         SseClient::get_stream(&self.http,uri,last,self.token.as_ref().map(|s|s.as_str().to_owned())).await.map_err(|_|SseTransportError::Client(LocalSseError))
     }
+}
+pub(crate) async fn open_legacy_sse(origin:reqwest::Url,http:reqwest::Client,token:Option<&str>)->Result<rmcp::service::RunningService<rmcp::RoleClient,ClientInfo>>{
+ let input=origin.as_str().to_owned();
+ anyhow::ensure!(token.is_none_or(|t|!t.is_empty()&&t.len()<=4096&&t.bytes().all(|b|b.is_ascii_graphic())),"Invalid MCP bearer token");
+ let token=token.map(|s|std::sync::Arc::new(zeroize::Zeroizing::new(s.to_owned())));
+ let transport=SseClientTransport::start_with_client(LocalSse{http,origin,token},SseClientConfig{sse_endpoint:input.into(),retry_policy:std::sync::Arc::new(rmcp::transport::common::client_side_sse::FixedInterval{max_times:Some(1),duration:Duration::from_secs(1)}),..Default::default()}).await.map_err(|_|anyhow::anyhow!("SSE endpoint connection failed"))?;
+ ClientInfo::default().serve(transport).await.map_err(|_|anyhow::anyhow!("Legacy SSE initialize failed"))
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum TransportKind{Http,Sse}
@@ -144,12 +152,32 @@ fn public_ip(ip:IpAddr)->bool{
         IpAddr::V6(v)=>{let s=v.segments();(s[0]&0xe000)==0x2000&&s[0]!=0x2002&&!(s[0]==0x2001&&(s[1]<0x0200||s[1]==0xdb8))&&s[0]!=0x3fff},
     }
 }
-async fn remote_client(u:&reqwest::Url)->Result<reqwest::Client>{
-    let host=u.host_str().context("Missing remote hostname")?;
+async fn remote_addresses(host:&str)->Result<Vec<std::net::SocketAddr>>{
     let addresses:Vec<_>=tokio::time::timeout(Duration::from_secs(3),tokio::net::lookup_host((host,443))).await??.take(33).collect();
     if addresses.is_empty()||addresses.len()>32||addresses.iter().any(|a|!public_ip(a.ip())){bail!("Remote DNS must resolve only to public addresses");}
-    // Pin every validated resolution for the lifetime of this diagnostic. Never use a proxy or follow redirects.
-    Ok(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(host,&addresses).timeout(Duration::from_secs(3)).build()?)
+    Ok(addresses)
+}
+async fn remote_client(u:&reqwest::Url)->Result<reqwest::Client>{
+ let host=u.host_str().context("Missing remote hostname")?;let addresses=remote_addresses(host).await?;
+ Ok(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(host,&addresses).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(8)).build()?)
+}
+// Resolve on connection, not aggregate startup. Every resolution is checked as
+// a whole and passed directly to the connector; no unchecked second lookup.
+struct PublicResolver{host:String}
+impl reqwest::dns::Resolve for PublicResolver{
+ fn resolve(&self,name:reqwest::dns::Name)->reqwest::dns::Resolving{
+  let host=self.host.clone();let exact=name.as_str()==host;
+  Box::pin(async move{
+   if !exact{return Err(Box::new(std::io::Error::other("Unreviewed DNS hostname")) as Box<dyn std::error::Error+Send+Sync>);}
+   let addresses=remote_addresses(&host).await.map_err(|_|Box::new(std::io::Error::other("Public MCP DNS unavailable or prohibited")) as Box<dyn std::error::Error+Send+Sync>)?;
+   Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+  })
+ }
+}
+pub(crate) async fn router_client(u:&reqwest::Url,origin:Origin)->Result<reqwest::Client>{
+ let builder=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(300));
+ if origin==Origin::Remote{let checked=validate_remote(u.as_str())?;let host=checked.host_str().context("Missing remote hostname")?.to_owned();return Ok(builder.dns_resolver(std::sync::Arc::new(PublicResolver{host})).build()?);}
+ Ok(builder.build()?)
 }
 pub async fn probe_remote(input:&str,token:Option<&str>)->ProbeStatus{
     let Ok(url)=validate_remote(input)else{return ProbeStatus::Unknown;};
@@ -187,14 +215,16 @@ pub async fn probe_outcome_auth(input:&str,metadata:bool,token:Option<&str>)->(P
 }
 pub async fn probe_origin(input:&str,origin:Origin,authorized:bool,metadata:bool,token:Option<&str>)->(ProbeStatus,Option<ServerInfo>){
  let Ok(url)=validate_origin(input,origin,authorized)else{return (ProbeStatus::Unknown,None);};
- let result=connect_url(url.clone(),metadata,token).await;
+ let client=if origin==Origin::Remote{remote_client(&url).await}else{reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(3)).read_timeout(Duration::from_secs(8)).build().map_err(anyhow::Error::from)};
+ let Ok(client)=client else{return(ProbeStatus::Unknown,None);};
+ let result=connect_client(url.clone(),metadata,token,client.clone()).await;
  match result{Ok(info)=>(ProbeStatus::Reachable,Some(info)),Err(e)=>{
-  let status=match reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build(){Ok(client)=>diagnose_client(url,client,token).await,Err(_)=>ProbeStatus::Unknown};let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};
+  let status=tokio::time::timeout(Duration::from_secs(3),diagnose_client(url,client,token)).await.unwrap_or(ProbeStatus::Timeout);let status=if token.is_some()&&status==ProbeStatus::AuthRequired{ProbeStatus::AuthFailed}else{status};
   (if status==ProbeStatus::Unknown&&e.to_string()=="MCP probe timed out"{ProbeStatus::Timeout}else{status},None)
  }}
 }
 #[cfg(windows)]
-fn native_listeners()->Result<Vec<Listener>>{
+fn native_listeners(filter:Option<(u16,u32)>)->Result<Vec<Listener>>{
  use windows_sys::Win32::{NetworkManagement::IpHelper::{GetExtendedTcpTable,TCP_TABLE_OWNER_PID_LISTENER,MIB_TCPROW_OWNER_PID,MIB_TCP6ROW_OWNER_PID},Networking::WinSock::{AF_INET,AF_INET6},Foundation::ERROR_INSUFFICIENT_BUFFER};
  use std::mem::size_of;
  let mut result=Vec::new();
@@ -221,13 +251,16 @@ fn native_listeners()->Result<Vec<Listener>>{
     let v=unsafe{std::ptr::read_unaligned(row.cast::<MIB_TCP6ROW_OWNER_PID>())};
     (IpAddr::V6(std::net::Ipv6Addr::from(v.ucLocalAddr)),u16::from_be(v.dwLocalPort as u16),v.dwOwningPid)
    };
+   if let Some((wanted_port,wanted_pid))=filter{if port!=wanted_port||pid!=wanted_pid||ip!=IpAddr::V4(std::net::Ipv4Addr::LOCALHOST){continue;}}
    if ip.is_loopback()||ip.is_unspecified(){result.push(Listener{local_address:ip.to_string(),local_port:port,owning_process:pid,process_name:String::new()});if result.len()>=256{break;}}
   }
  }
  Ok(result)
 }
 #[cfg(windows)]
-pub async fn listeners()->Result<Vec<Listener>>{tokio::task::spawn_blocking(native_listeners).await?}
+pub async fn listeners()->Result<Vec<Listener>>{tokio::task::spawn_blocking(||native_listeners(None)).await?}
+#[cfg(windows)]
+pub(crate) async fn owns_loopback_listener(port:u16,pid:u32)->Result<bool>{Ok(!tokio::task::spawn_blocking(move||native_listeners(Some((port,pid)))).await??.is_empty())}
 #[cfg(not(windows))]
 pub async fn listeners()->Result<Vec<Listener>>{Ok(vec![])}
 #[derive(Clone,Debug,Serialize,PartialEq,Eq)]
@@ -422,4 +455,32 @@ mod lan_origin_tests {
 #[cfg(test)]mod subnet_host_tests{use super::*;
  #[test]fn ipv4_host_bits_follow_actual_prefix(){let mut i=LanInterface{id:"fixture".into(),name:"fixture".into(),address:"192.168.10.8".parse().unwrap(),prefix:23};let ok=|i:&LanInterface,ip:&str|i.allows(ip.parse().unwrap());assert!(ok(&i,"192.168.10.255"));assert!(ok(&i,"192.168.11.0"));assert!(!ok(&i,"192.168.10.0"));assert!(!ok(&i,"192.168.11.255"));i.prefix=28;assert!(!ok(&i,"192.168.10.15"));assert!(ok(&i,"192.168.10.14"));i.prefix=31;assert!(ok(&i,"192.168.10.9"));}
  #[test]fn dedup_preserves_explicit_port(){let i=LanInterface{id:"fixture".into(),name:"fixture".into(),address:"192.168.10.8".parse().unwrap(),prefix:24};let a="http://192.168.10.20:80/mcp".to_owned();let b="http://192.168.10.20:080/mcp".to_owned();assert_eq!(lan_targets(&i,&[a.clone(),b]).unwrap(),vec![a]);}
+}
+
+#[cfg(test)]#[tokio::test]async fn router_remote_client_is_constructed_without_dns(){let u=validate_remote("https://nonexistent.example.com/mcp").unwrap();assert!(router_client(&u,Origin::Remote).await.is_ok());}
+
+/// Router review reads only tool metadata, with bounded pagination and exact names.
+/// Resource/prompt inventories are not requested because this router hides them.
+pub async fn inspect_router_tools(input:&str,origin:Origin,authorized:bool,token:Option<&str>)->Result<(String,Vec<String>)>{
+ let u=validate_origin(input,origin,authorized)?;
+ anyhow::ensure!(!u.path().trim_end_matches('/').ends_with("/sse"),"Legacy SSE requires a reviewed bridge");
+ anyhow::ensure!(token.is_none_or(|t|!t.is_empty()&&t.len()<=4096&&t.bytes().all(|b|b.is_ascii_graphic())),"Invalid source bearer credential");
+ let http=router_client(&u,origin).await?;
+ tokio::time::timeout(Duration::from_secs(15),async{
+  let mut config=StreamableHttpClientTransportConfig::with_uri(u.to_string());if let Some(token)=token{config=config.auth_header(token);}
+  let client=ClientInfo::default().serve(StreamableHttpClientTransport::with_client(http,config)).await.map_err(|_|anyhow::anyhow!("Source MCP initialization failed"))?;
+  let name=client.peer_info().context("Missing source identity")?.server_info.name.chars().take(128).collect();
+  let tools=async{
+   let mut names=std::collections::BTreeSet::new();let mut cursors=std::collections::BTreeSet::new();let mut cursor=None;
+   for _ in 0..10{
+    let page=client.list_tools(cursor.take().map(|cursor|rmcp::model::PaginatedRequestParam{cursor:Some(cursor)})).await.map_err(|_|anyhow::anyhow!("Source tools/list failed"))?;
+    for tool in page.tools{let name=tool.name.to_string();anyhow::ensure!(!name.is_empty()&&name.len()<=128&&!name.chars().any(char::is_control)&&names.insert(name),"Invalid or duplicate upstream tool name");}
+    anyhow::ensure!(names.len()<=1000,"Source tool inventory exceeds limit");
+    match page.next_cursor{None=>return Ok(names.into_iter().filter(|n|!crate::source_setup::management_tool(n)).collect::<Vec<_>>()),Some(next) if cursors.insert(next.clone())=>cursor=Some(next),_=>bail!("Repeated source page cursor")}
+   }
+   bail!("Source tool inventory exceeds page limit")
+  }.await;
+  let _=tokio::time::timeout(Duration::from_secs(2),client.cancel()).await;
+  Ok((name,tools?))
+ }).await?
 }

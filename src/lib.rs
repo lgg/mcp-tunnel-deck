@@ -23,6 +23,8 @@ pub mod handoff_backend;
 pub mod sessions;
 pub mod runner;
 pub mod bridge;
+pub mod source_setup;
+pub mod router;
 pub mod codex_adapter;
 
 pub mod tunnel_provider;
@@ -30,3 +32,5 @@ pub mod tunnel_provider;
 pub mod update_resume;
 
 pub(crate) mod owned_process;
+
+pub mod hybrid_history;

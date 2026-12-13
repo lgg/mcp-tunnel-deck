@@ -64,7 +64,7 @@ pub(crate) fn prepare_openai_route(profile:&Profile,settings:&ClientSettings,por
     p.executable=settings.binary(portable)?.to_string_lossy().to_string();
     p.args=vec!["run".into()];
     if let Some(path)=&t.profile_file{
-        if p.origin==crate::discovery::Origin::Lan{bail!("Imported OpenAI YAML is loopback-only; create a dedicated LAN binding");}
+        if p.origin!=crate::discovery::Origin::Local{bail!("Imported OpenAI YAML is loopback-only; create a dedicated LAN binding");}
         if !crate::sessions::plain_file(path){bail!("Imported tunnel profile not found or redirected");}
         p.args.extend(["--profile-file".into(),path.to_string_lossy().to_string(),"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
         if !crate::sessions::plain_file(path)||std::fs::metadata(path)?.len()>1024*1024{bail!("Invalid tunnel profile file");}
@@ -73,7 +73,7 @@ pub(crate) fn prepare_openai_route(profile:&Profile,settings:&ClientSettings,por
         let target=OpenAiYamlParser.parse(&raw)?;
         if target.endpoint.as_deref()!=Some(p.endpoint.as_str()){bail!("Imported profile MCP endpoint does not match the configured endpoint");}
     }else{
-        let endpoint=if p.origin==crate::discovery::Origin::Lan{p.endpoint_url()?;forward.context("LAN OpenAI route requires the guarded local relay")?.to_owned()}else{crate::discovery::validate_endpoint(&p.endpoint)?;p.endpoint.clone()};
+        let endpoint=if p.origin!=crate::discovery::Origin::Local{p.endpoint_url()?;forward.context("LAN OpenAI route requires the guarded local relay")?.to_owned()}else{crate::discovery::validate_endpoint(&p.endpoint)?;p.endpoint.clone()};
         crate::discovery::validate_endpoint(&endpoint)?;
         p.args.extend(["--mcp.server-url".into(),endpoint,"--health.listen-addr".into(),format!("127.0.0.1:{}",t.health_port)]);
     }
@@ -81,7 +81,7 @@ pub(crate) fn prepare_openai_route(profile:&Profile,settings:&ClientSettings,por
     for(key,id)in [("CONTROL_PLANE_TUNNEL_ID",&t.tunnel_id_secret),("CONTROL_PLANE_API_KEY",&t.api_key_secret)]{
         if !id.is_empty(){p.env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.retain(|name,_|!name.eq_ignore_ascii_case(key));p.secret_env.insert(key.into(),id.clone());}
     }
-    if p.origin==crate::discovery::Origin::Local&&!p.probe_auth_secret.is_empty()&&t.profile_file.is_none(){p.env.retain(|key,_|!key.eq_ignore_ascii_case("TUNNELDECK_MCP_AUTH_HEADER"));p.secret_env.retain(|key,_|!key.eq_ignore_ascii_case("TUNNELDECK_MCP_AUTH_HEADER"));p.args.extend(["--mcp.extra-headers".into(),"Authorization: env:TUNNELDECK_MCP_AUTH_HEADER".into(),"--mcp.oauth-discovery=disabled".into()]);p.secret_env.insert("TUNNELDECK_MCP_AUTH_HEADER".into(),p.probe_auth_secret.clone());}
+    if (p.origin==crate::discovery::Origin::Local||p.origin==crate::discovery::Origin::Remote&&t.lan_forward_auth)&&!p.probe_auth_secret.is_empty()&&t.profile_file.is_none(){p.env.retain(|key,_|!key.eq_ignore_ascii_case("TUNNELDECK_MCP_AUTH_HEADER"));p.secret_env.retain(|key,_|!key.eq_ignore_ascii_case("TUNNELDECK_MCP_AUTH_HEADER"));p.args.extend(["--mcp.extra-headers".into(),"Authorization: env:TUNNELDECK_MCP_AUTH_HEADER".into(),"--mcp.oauth-discovery=disabled".into()]);p.secret_env.insert("TUNNELDECK_MCP_AUTH_HEADER".into(),p.probe_auth_secret.clone());}
     p.hide_console=true;Ok(p)
 }
 #[derive(Debug,Clone,PartialEq,Eq)]

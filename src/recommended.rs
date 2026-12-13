@@ -56,11 +56,11 @@ pub fn prerequisite_on_path(name:&str)->bool{
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn catalog_valid(){let c=bundled().unwrap();assert!(c.len()>=8);assert!(c.iter().any(|r|r.id=="docker-hub"&&r.endpoint.is_empty()));}#[test]fn rejects_paths(){assert!(!prerequisite_on_path("../bad"));}}
 
-#[derive(Clone,Debug,Default)]
+#[derive(Clone,Debug,Default,serde::Serialize)]
 pub struct DockerInventory{pub profiles:Vec<DockerProfile>}
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,serde::Serialize)]
 pub struct DockerProfile{pub id:String,pub servers:Vec<DockerServer>}
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,serde::Serialize)]
 pub struct DockerServer{pub name:Option<String>,pub kind:String}
 impl DockerInventory{
  pub fn parse(bytes:&[u8])->Result<Self>{
@@ -84,18 +84,22 @@ impl DockerInventory{
  }
  pub fn contains(&self,server:&str)->bool{self.profiles.iter().any(|p|p.servers.iter().any(|s|s.name.as_deref()==Some(server)))}
 }
-fn safe_identifier(s:&str)->bool{!s.is_empty()&&!s.starts_with('-')&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
-fn docker_binary()->Result<PathBuf>{
+pub(crate) fn safe_identifier(s:&str)->bool{!s.is_empty()&&!s.starts_with('-')&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
+pub(crate) fn docker_binary()->Result<PathBuf>{
  use anyhow::Context;
- let path=std::env::var_os("PATH").context("PATH unavailable")?;
- std::env::split_paths(&path).filter(|p|p.is_absolute()).map(|p|p.join(if cfg!(windows){"docker.exe"}else{"docker"})).find(|p|p.is_file()).context("Docker CLI not detected on PATH")
+ let filename=if cfg!(windows){"docker.exe"}else{"docker"};
+ let mut candidates=Vec::new();
+ if let Some(path)=std::env::var_os("PATH"){candidates.extend(std::env::split_paths(&path).filter(|p|p.is_absolute()).map(|p|p.join(filename)));}
+ #[cfg(windows)]if let Some(root)=std::env::var_os("ProgramFiles"){candidates.push(PathBuf::from(root).join("Docker").join("Docker").join("resources").join("bin").join(filename));}
+ candidates.into_iter().find(|p|crate::sessions::plain_file(p)).context("Docker CLI not detected")
 }
-pub async fn docker_inventory()->Result<DockerInventory>{
+pub async fn docker_inventory()->Result<DockerInventory>{let exe=docker_binary()?;let context=crate::source_setup::docker_context(&exe).await?;docker_inventory_for(&exe,&context).await}
+pub(crate) async fn docker_inventory_for(exe:&std::path::Path,context:&str)->Result<DockerInventory>{
  use tokio::io::AsyncReadExt;
  use anyhow::Context;
- let exe=docker_binary()?;
  let mut cmd=tokio::process::Command::new(exe);
- cmd.args(["mcp","profile","list","--format","json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+ crate::source_setup::docker_environment(&mut cmd);
+ cmd.args(["--context",context,"mcp","profile","list","--format","json"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
  #[cfg(windows)]cmd.creation_flags(0x08000000);
  let mut wrapped=crate::owned_process::command(cmd,true);
  let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Cannot start Docker CLI")?;
@@ -125,9 +129,10 @@ pub async fn probe_docker_profile(id:&str)->Result<DockerProbe>{
  use rmcp::{ServiceExt,model::ClientInfo,transport::TokioChildProcess};
  use process_wrap::tokio::{TokioCommandWrap,KillOnDrop};
  if !safe_identifier(id)||id.starts_with('-'){bail!("Invalid Docker profile ID");}
- let exe=docker_binary()?;
- let mut cmd=tokio::process::Command::new(exe);
- cmd.args(["mcp","gateway","run","--profile",id]).kill_on_drop(true);
+ let exe=docker_binary()?;let context=crate::source_setup::docker_context(&exe).await?;
+ let _=crate::source_setup::docker_profile_digest(&exe,&context,id).await?;
+ let mut cmd=tokio::process::Command::new(exe);crate::source_setup::docker_environment(&mut cmd);
+ cmd.args(["--context",&context,"mcp","gateway","run","--profile",id,"--watch=false","--log-calls=false","--block-secrets=true"]).kill_on_drop(true);
  let mut wrapped=TokioCommandWrap::from(cmd);wrapped.wrap(KillOnDrop);
  #[cfg(windows)]{use process_wrap::tokio::{CreationFlags,JobObject};wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));wrapped.wrap(JobObject);}
  #[cfg(unix)]{wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());}

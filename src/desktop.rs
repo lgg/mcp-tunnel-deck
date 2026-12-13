@@ -9,19 +9,27 @@ use tauri::menu::{Menu,MenuItem,PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState};
 
 const MAIN:&str="main";const MINI:&str="mini";const PANEL:&str="tray-panel";
+struct SourceReview{revision:u64,draft_hash:String,review:String,settings:mcp_tunnel_deck::bridge::Settings,tools:std::collections::BTreeMap<String,String>}
+struct RouterInventoryReview{revision:u64,at:std::time::Instant,tools:std::collections::BTreeSet<String>}
+struct RouterReview{revision:u64,at:std::time::Instant,digest:String}
 struct Desktop{
  controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
  ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
  transition:tokio::sync::Mutex<()>,preview:Mutex<Option<(String,String,handoff_backend::Settings,String)>>,
- save_inflight:Mutex<Option<(u64,String)>>,
+ save_inflight:Mutex<Option<(u64,String)>>,router_installing:AtomicBool,source_operation:AtomicBool,source_review:Mutex<Option<SourceReview>>,router_review:Mutex<Option<RouterReview>>,router_inventory:Mutex<std::collections::BTreeMap<String,RouterInventoryReview>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
 impl Desktop{
- fn snapshot(&self)->Result<Snapshot>{self.controller.snapshot.try_lock().map(|s|s.clone()).map_err(|_|anyhow!("Runtime snapshot busy; try again"))}
+ fn snapshot(&self)->Result<Snapshot>{read_runtime_snapshot(&self.controller.snapshot)}
  fn config(&self,s:&Snapshot)->Config{s.saved_config.clone().unwrap_or_else(||self.initial.clone())}
  fn send(&self,a:Action)->Result<Value>{if self.quitting.load(Ordering::Acquire){bail!("TunnelDeck is shutting down");}self.controller.tx.send(a).map_err(|_|anyhow!("Controller unavailable"))?;Ok(json!({"accepted":true}))}
  fn applying(&self,s:&Snapshot)->bool{self.save_inflight.lock().map(|pending|pending.as_ref().is_some_and(|(revision,id)|*revision==s.config_revision&&s.apply_id!=*id)).unwrap_or(true)}
  fn editable(&self,s:&Snapshot)->Result<()>{if s.startup_pending||s.updates.busy||s.updates.exit_for_update||self.quitting.load(Ordering::Acquire){bail!("Configuration is locked during startup/update/shutdown");}Ok(())}
+}
+fn read_runtime_snapshot(snapshot:&Mutex<Snapshot>)->Result<Snapshot>{
+ // The controller publishes an already constructed in-memory snapshot under this lock.
+ // Wait for that short critical section instead of rejecting an otherwise valid IPC request.
+ snapshot.lock().map(|s|s.clone()).map_err(|_|anyhow!("Runtime snapshot unavailable"))
 }
 type Shared=Arc<Desktop>;
 fn field<T:DeserializeOwned>(v:&Value,key:&str)->Result<T>{serde_json::from_value(v.get(key).cloned().ok_or_else(||anyhow!("Missing field: {key}"))?).with_context(||format!("Invalid field: {key}"))}
@@ -92,7 +100,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"stop_pair"=>{if !field::<bool>(&p,"confirmed")?{bail!("Confirm pair stop");}d.send(Action::StopPair(id()?))},"restart"=>{let id=id()?;if c.profiles.iter().any(|v|v.id==id&&v.browser_watch)&&p.get("confirmed").and_then(Value::as_bool)!=Some(true){bail!("Confirm BrowserOS restart (may close browser windows)");}d.send(Action::Restart(id))},
  "preview_config"=>{d.editable(&s)?;let expected=field::<u64>(&p,"revision")?;anyhow::ensure!(expected==s.config_revision,"Configuration changed; reload before saving");let next:Config=field(&p,"config")?;next.validate()?;val(mcp_tunnel_deck::controller::preview_apply(&c,&next,&s))},
  "reset_defaults"=>{let mut next=Config::default();next.profiles.clear();val(next)},
- "save_config"=>{d.editable(&s)?;let expected=field::<u64>(&p,"revision")?;if expected!=s.config_revision{bail!("Configuration changed; reload before saving");}let next:Config=field(&p,"config")?;next.validate()?;let mut pending=d.save_inflight.lock().map_err(|_|anyhow!("Save lock unavailable"))?;if pending.as_ref().is_some_and(|(r,id)|*r==expected&&s.apply_id!=*id){bail!("A configuration save is pending");}let canonical=serde_json::to_value(&next)?;let approved:mcp_tunnel_deck::controller::ApplyImpact=field(&p,"impact")?;let request_id:String=field(&p,"requestId")?;anyhow::ensure!(uuid::Uuid::parse_str(&request_id).is_ok(),"Invalid configuration request ID");anyhow::ensure!(approved==mcp_tunnel_deck::controller::preview_apply(&c,&next,&s),"Configuration impact changed; review and save again");d.send(Action::ApplyReviewed(next,expected,approved,request_id.clone()))?;*pending=Some((expected,request_id.clone()));Ok(json!({"accepted":true,"config":canonical,"requestId":request_id}))},
+ "save_config"=>{d.editable(&s)?;anyhow::ensure!(!d.router_installing.load(Ordering::Acquire)&&!d.source_operation.load(Ordering::Acquire),"Finish the active hybrid operation before saving");let expected=field::<u64>(&p,"revision")?;if expected!=s.config_revision{bail!("Configuration changed; reload before saving");}let next:Config=field(&p,"config")?;next.validate()?;let mut pending=d.save_inflight.lock().map_err(|_|anyhow!("Save lock unavailable"))?;if pending.as_ref().is_some_and(|(r,id)|*r==expected&&s.apply_id!=*id){bail!("A configuration save is pending");}let canonical=serde_json::to_value(&next)?;let approved:mcp_tunnel_deck::controller::ApplyImpact=field(&p,"impact")?;let request_id:String=field(&p,"requestId")?;anyhow::ensure!(uuid::Uuid::parse_str(&request_id).is_ok(),"Invalid configuration request ID");anyhow::ensure!(approved==mcp_tunnel_deck::controller::preview_apply(&c,&next,&s),"Configuration impact changed; review and save again");d.send(Action::ApplyReviewed(next,expected,approved,request_id.clone()))?;*pending=Some((expected,request_id.clone()));Ok(json!({"accepted":true,"config":canonical,"requestId":request_id}))},
  "default_profile"=>val(Profile{id:format!("profile-{}",uuid::Uuid::new_v4().simple()),name:"MCP".into(),..Default::default()}),
  "new_tunnel"=>{let cfg:Config=field(&p,"config")?;let local:Option<String>=field(&p,"local")?;let mut profile=tunnel::new_binding(&cfg,local.as_deref())?;let binding=profile.tunnel.as_mut().context("Missing new binding")?;let mut used=std::collections::BTreeSet::new();for v in &cfg.profiles{if let Some(t)=&v.tunnel{used.insert(t.health_port);if let Some(port)=t.lan_forward_port{used.insert(port);}}if v.origin==discovery::Origin::Local{if let Ok(u)=v.endpoint_url(){if let Some(port)=u.port_or_known_default(){used.insert(port);}}}}used.insert(cfg.relay.port);binding.health_port=(binding.health_port..=65535).filter(|p|!used.contains(p)).find(|p|std::net::TcpListener::bind(("127.0.0.1",*p)).is_ok()).context("No free local health port")?;val(profile)},
  "import_openai"=>{let cfg:Config=field(&p,"config")?;let mut next=cfg;let mut count=0;for entry in tunnel::default_inventory()?{if tunnel::add_observed(&mut next,&entry)?{count+=1;}}Ok(json!({"config":next,"count":count}))},
@@ -107,7 +115,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "generate_route"=>{d.editable(&s)?;let id=format!("lan-route-{}",uuid::Uuid::new_v4().simple());let token=zeroize::Zeroizing::new(mcp_tunnel_deck::lan_forwarder::new_capability());DpapiVault::new(d.root.join("secrets")).put(&id,token.as_bytes())?;Ok(json!(id))},
  "route_url"=>{let reference:String=field(&p,"reference")?;let port:u16=field(&p,"port")?;let token=DpapiVault::new(d.root.join("secrets")).get(&reference)?;val(mcp_tunnel_deck::lan_forwarder::route_url(port,std::str::from_utf8(&token)?)?)},
  "gemini_config"=>val(mcp_tunnel_deck::tunnel_provider::gemini_config(&field(&p,"profile")?)?),
- "save_secret"=>{d.editable(&s)?;let reference:String=field(&p,"reference")?;let token=zeroize::Zeroizing::new(field::<String>(&p,"value")?);DpapiVault::new(d.root.join("secrets")).put(&reference,token.as_bytes())?;d.send(Action::SecretChanged(reference))},
+ "save_secret"=>{d.editable(&s)?;anyhow::ensure!(!d.source_operation.load(Ordering::Acquire)&&!d.router_installing.load(Ordering::Acquire),"Source review or installation in progress");*d.source_review.lock().map_err(|_|anyhow!("Source review unavailable"))?=None;*d.router_review.lock().map_err(|_|anyhow!("Router review unavailable"))?=None;d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?.clear();let reference:String=field(&p,"reference")?;let token=zeroize::Zeroizing::new(field::<String>(&p,"value")?);DpapiVault::new(d.root.join("secrets")).put(&reference,token.as_bytes())?;d.send(Action::SecretChanged(reference))},
  "save_tunnel_credentials"=>{d.editable(&s)?;if !field::<bool>(&p,"confirmed")?{bail!("Confirm tunnel credentials");}let id=zeroize::Zeroizing::new(field::<String>(&p,"id")?);let key=zeroize::Zeroizing::new(field::<String>(&p,"key")?);let (id_ref,key_ref)=DpapiVault::new(d.root.join("secrets")).put_tunnel_pair(id.as_bytes(),key.as_bytes())?;Ok(json!({"idRef":id_ref,"keyRef":key_ref}))},
  "relay_start"=>d.send(Action::RelayStart),"relay_stop"=>d.send(Action::RelayStop),"relay_pause"=>d.send(Action::RelayPause(field(&p,"paused")?)),"relay_cancel"=>d.send(Action::RelayCancel(id()?)),"relay_resolve"=>d.send(Action::RelayResolve(id()?)),
  "recommendations"=>val(recommended::load_extensions(&d.root.join("catalog"))?),
@@ -155,7 +163,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "setup_client_ready"=>{c.tunnel_client.binary(&d.portable)?;Ok(Value::Null)},
  "client_location"=>val(c.tunnel_client.binary(&d.portable).ok()),
  "smoke_catalog" if d.smoke=>{let locale=field::<String>(&p,"locale")?;anyhow::ensure!(matches!(locale.as_str(),"en"|"ru"),"Invalid smoke locale");val(Catalog::builtin(&locale)?.dictionary())},
- "smoke_layout_report" if d.smoke=>{let pass=field::<String>(&p,"pass")?;anyhow::ensure!(matches!(pass.as_str(),"compact"|"standard"),"Invalid smoke pass");let error=field::<String>(&p,"error")?;let width=field::<u32>(&p,"width")?;let count=field::<u32>(&p,"count")?;if !error.is_empty(){mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),error.chars().take(2000).collect::<String>().as_bytes())?;bail!("Frontend layout smoke failed");}anyhow::ensure!(count==37&&if pass=="compact"{width>=630&&width<=760}else{width>=900},"Incomplete or incorrectly sized layout smoke");mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("layout-smoke-{pass}.txt")),format!("{count} rendered views, viewport {width}px").as_bytes())?;Ok(Value::Null)},
+ "smoke_layout_report" if d.smoke=>{let pass=field::<String>(&p,"pass")?;anyhow::ensure!(matches!(pass.as_str(),"compact"|"standard"),"Invalid smoke pass");let error=field::<String>(&p,"error")?;let width=field::<u32>(&p,"width")?;let count=field::<u32>(&p,"count")?;if !error.is_empty(){mcp_tunnel_deck::config::atomic_write(&d.root.join("layout-smoke-error.txt"),error.chars().take(2000).collect::<String>().as_bytes())?;bail!("Frontend layout smoke failed");}anyhow::ensure!(count==40&&if pass=="compact"{width>=630&&width<=760}else{width>=900},"Incomplete or incorrectly sized layout smoke");mcp_tunnel_deck::config::atomic_write(&d.root.join(format!("layout-smoke-{pass}.txt")),format!("{count} rendered views, viewport {width}px").as_bytes())?;Ok(Value::Null)},
  _=>bail!("Unknown operation")
  }
 }
@@ -164,7 +172,181 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  let label=window.label().to_owned();if !matches!(label.as_str(),MAIN|MINI|PANEL){return Err("Unknown desktop surface".into());}
  let d=state.inner().clone();
  #[cfg(windows)]
+ if op=="pick_directory"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_directory(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
+ #[cfg(windows)]
  if op=="pick_executable"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_executable(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
+ if op=="pick_archive"&&label==MAIN{let owner=window.hwnd().map_err(|e|e.to_string())?.0 as usize;return tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::platform::pick_archive(owner).and_then(val).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?;}
+ if matches!(op.as_str(),"source_preview"|"source_stage"|"docker_change"|"docker_catalog"|"docker_status"|"docker_profiles_now"|"source_recipe"|"source_package"|"source_load")&&label==MAIN{
+  let result:Result<Value>=async{
+   use mcp_tunnel_deck::source_setup::{self,Draft};
+   use std::collections::BTreeSet;
+   let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s),"Configuration save pending");
+   anyhow::ensure!(!d.source_operation.swap(true,Ordering::AcqRel),"A source or Docker operation is already running");
+   struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}
+   let _reset=Reset(&d.source_operation);anyhow::ensure!(!d.router_installing.load(Ordering::Acquire),"Installation operation in progress");
+   if op=="docker_status"{return val(source_setup::docker_status().await);}
+   if op=="docker_catalog"{return val(source_setup::docker_catalog().await?);}
+   if op=="docker_profiles_now"{return val(mcp_tunnel_deck::recommended::docker_inventory().await?.profiles);}
+   let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision,"Configuration changed; review again");
+   anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm exact source or Docker operation");
+   let cfg=d.config(&s);let vault=DpapiVault::new(d.root.join("secrets"));
+   if op=="source_load"{let id:String=field(&payload,"id")?;let profile=cfg.profiles.iter().find(|p|p.id==id).context("Source profile no longer exists")?;return val(Draft::from_profile(profile,&d.root)?);}
+   if op=="source_package"{
+    let runtime:source_setup::PackageRuntime=field(&payload,"runtime_kind")?;
+    let directory:PathBuf=field(&payload,"directory")?;
+    let selected=payload.get("runtime").and_then(Value::as_str).filter(|v|!v.is_empty()).map(PathBuf::from);
+    let spec:String=field(&payload,"package")?;let draft=runtime.prepare(selected.as_deref(),&directory,field(&payload,"id")?,field(&payload,"port")?,&spec).await?;
+    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during package preparation");
+    draft.validate_links(&cfg)?;return val(draft);
+   }
+   if op=="source_recipe"{
+    let recipe:source_setup::Recipe=field(&payload,"recipe")?;
+    let directory:PathBuf=field(&payload,"directory")?;
+    let selected=payload.get("runtime").and_then(Value::as_str).filter(|v|!v.is_empty()).map(PathBuf::from);
+    let draft=recipe.prepare(selected.as_deref(),&directory,&d.root,field(&payload,"id")?,field(&payload,"port")?).await?;
+    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during recipe preparation");
+    draft.validate_links(&cfg)?;return val(draft);
+   }
+   if op=="docker_change"{
+    let id:String=field(&payload,"id")?;let server:String=field(&payload,"server")?;
+    // Refuse to edit Docker's persisted membership while our managed gateway
+    // may use it. A changed allowlist must be explicitly reviewed afterwards.
+    anyhow::ensure!(!cfg.profiles.iter().any(|p|p.env.get("TUNNELDECK_DOCKER_PROFILE")==Some(&id)),"Remove the managed source after reviewing its routes before changing this Docker profile");
+    anyhow::ensure!(!s.docker_probe_busy,"A Docker metadata probe is active");
+    let inventory=source_setup::docker_change(field(&payload,"operation")?,&id,&server).await?;
+    return Ok(json!({"completed":true,"profiles":inventory.profiles}));
+   }
+   let draft:Draft=field(&payload,"draft")?;draft.validate_links(&cfg)?;
+   let old=cfg.profiles.iter().find(|p|p.id==draft.id).cloned();
+   if let Some(p)=&old{let _=Draft::from_profile(p,&d.root)?;}
+   let raw=serde_json::to_vec(&draft)?;use sha2::{Digest,Sha256};let draft_hash=format!("{:x}",Sha256::digest(&raw));
+   if op=="source_preview"{
+    *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=None;
+    let settings=draft.settings(&d.root,cfg.ip.clone(),BTreeSet::from(["preview-only".into()])).await?;
+    let tools=mcp_tunnel_deck::bridge::preview_catalog(&settings,Some(&vault)).await?.into_iter().filter(|tool|!source_setup::management_tool(&tool.name)).collect::<Vec<_>>();
+    let reviewed=tools.iter().map(|tool|(tool.name.clone(),tool.digest.clone())).collect::<std::collections::BTreeMap<_,_>>();
+    anyhow::ensure!(!reviewed.is_empty()&&reviewed.len()==tools.len()&&reviewed.len()<=1000,"Invalid or duplicate upstream tool inventory");
+    let names=reviewed.keys().cloned().collect::<BTreeSet<_>>();
+    let mut digest_settings=settings.clone();digest_settings.allowed_tools=names.clone();digest_settings.tool_digests=reviewed.clone();
+    let review=draft.digest(revision,&digest_settings,&names)?;
+    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during source preview");
+    *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=Some(SourceReview{revision,draft_hash,review:review.clone(),settings,tools:reviewed});
+    return Ok(json!({"review":review,"tools":names,"metadata":tools,"revision":revision}));
+   }
+   let review:String=field(&payload,"review")?;let selected:BTreeSet<String>=field(&payload,"tools")?;
+   let settings={
+    let guard=d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?;
+    let stored=guard.as_ref().context("Inspect the source before saving")?;
+    anyhow::ensure!(stored.revision==revision&&stored.draft_hash==draft_hash&&stored.review==review&&!selected.is_empty()&&selected.iter().all(|name|stored.tools.contains_key(name)),"Source or selected tools changed; review again");
+    let mut settings=stored.settings.clone();settings.tool_digests=selected.iter().map(|name|(name.clone(),stored.tools[name].clone())).collect();settings.allowed_tools=selected;settings
+   };
+   // A selected aggregate tool must still be granted by the replacement bridge.
+   for r in cfg.profiles.iter().filter_map(|p|p.router.as_ref()){for source in &r.sources{if source.selection.profile_id==draft.id{anyhow::ensure!(source.selection.tools.is_subset(&settings.allowed_tools),"Remove affected router grants before narrowing the source allowlist");}}}
+   let same_port=old.as_ref().and_then(|p|p.endpoint_url().ok()).and_then(|u|u.port_or_known_default())==Some(draft.port);
+   let root=d.root.clone();let mut profile=tauri::async_runtime::spawn_blocking(move||{
+    let vault=DpapiVault::new(root.join("secrets"));
+    let _listener=if same_port{None}else{Some(std::net::TcpListener::bind(("127.0.0.1",draft.port)).context("Source port already occupied")?)};
+    draft.stage(&settings,&root,&vault)
+   }).await??;
+   if let Some(old)=old{profile.restart=old.restart;profile.stop_with_tunnel=old.stop_with_tunnel;profile.depends_on=old.depends_on;profile.startup_grace_seconds=old.startup_grace_seconds;}
+   let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during source staging");
+   let mut next=cfg.clone();if let Some(p)=next.profiles.iter_mut().find(|p|p.id==profile.id){*p=profile.clone();}else{next.profiles.push(profile.clone());}next.validate()?;
+   *d.source_review.lock().map_err(|_|anyhow!("Source review lock unavailable"))?=None;
+   val(profile)
+  }.await;return result.map_err(|e|e.to_string());
+ }
+ if op=="retire_direct"&&label==MAIN{
+  let result:Result<Value>=async{
+   let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s)&&field::<bool>(&payload,"confirmed")?,"Confirm retirement of the exact old route");
+   let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision,"Configuration changed; review migration again");
+   let (tx,rx)=tokio::sync::oneshot::channel();
+   d.send(Action::RetireDirect{direct:field(&payload,"direct")?,shared:field(&payload,"shared")?,consumer:field(&payload,"consumer")?,revision,reply:tx})?;
+   tokio::time::timeout(Duration::from_secs(15),rx).await.context("Migration acknowledgement timed out; inspect status without retrying")??.map_err(anyhow::Error::msg)?;
+   Ok(json!({"completed":true}))
+  }.await;return result.map_err(|e|e.to_string());
+ }
+ if matches!(op.as_str(),"hybrid_history"|"hybrid_restore")&&label==MAIN{
+  let result:Result<Value>=async{
+   let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s),"Configuration save pending");
+   let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision,"Configuration changed; reload history");
+   let cfg=d.config(&s);let id:String=field(&payload,"id")?;let current=cfg.profiles.iter().find(|p|p.id==id).context("Profile no longer exists")?;
+   let rows=mcp_tunnel_deck::hybrid_history::list(&d.root,current)?;
+   if op=="hybrid_history"{return val(rows.iter().map(|row|json!({"digest":row.digest,"at":row.at,"name":row.profile.name,"endpoint":row.profile.endpoint,"router":row.profile.router.is_some()})).collect::<Vec<_>>());}
+   let digest:String=field(&payload,"digest")?;let old=rows.into_iter().find(|row|row.digest==digest).context("History entry no longer available")?.profile;
+   if let Some(plan)=old.router{ return Ok(json!({"router":plan,"id":id,"auto_start":old.auto_start})); }
+   val(mcp_tunnel_deck::source_setup::Draft::from_profile(&old,&d.root)?)
+  }.await;return result.map_err(|e|e.to_string());
+ }
+ if matches!(op.as_str(),"component_list"|"component_remove"|"native_zip_install")&&label==MAIN{
+  let result:Result<Value>=async{
+   let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s),"Configuration save pending");
+   let root=d.root.clone();
+   if op=="component_list"{return tauri::async_runtime::spawn_blocking(move||val(mcp_tunnel_deck::updates::components(&root)?.into_iter().map(|(key,row)|{let path=row.binary();let intact=row.intact();json!({"key":key,"kind":row.kind,"tag":row.tag,"directory":row.directory,"path":path,"intact":intact})}).collect::<Vec<_>>())).await?;}
+   anyhow::ensure!(field::<bool>(&payload,"confirmed")?&&field::<u64>(&payload,"revision")?==s.config_revision,"Confirm removal of the exact unused installation");
+   anyhow::ensure!(!d.router_installing.swap(true,Ordering::AcqRel),"Installation operation already running");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.router_installing);
+   anyhow::ensure!(!d.source_operation.load(Ordering::Acquire)&&!d.applying(&s),"Another hybrid operation is active");
+   if op=="native_zip_install"{
+    let directory:PathBuf=field(&payload,"directory")?;let archive:PathBuf=field(&payload,"archive")?;let sha:String=field(&payload,"sha256")?;let exe:String=field(&payload,"executable")?;
+    return tauri::async_runtime::spawn_blocking(move||val(mcp_tunnel_deck::updates::install_native_zip(&directory,&archive,&sha,&exe,&root)?)).await?;
+   }
+   let key:String=field(&payload,"key")?;let config=d.config(&s);tauri::async_runtime::spawn_blocking(move||mcp_tunnel_deck::updates::remove_component(&root,&key,&config)).await??;
+   Ok(json!({"completed":true}))
+  }.await;return result.map_err(|e|e.to_string());
+ }
+ if op=="router_install"&&label==MAIN{
+  let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(field::<bool>(&payload,"confirmed")?,"Confirm installation of the pinned router");anyhow::ensure!(!d.router_installing.swap(true,Ordering::AcqRel),"Router installation is already running");
+   struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}
+   let _reset=Reset(&d.router_installing);anyhow::ensure!(!d.applying(&s)&&!d.source_operation.load(Ordering::Acquire),"Another hybrid operation is active");let selected:PathBuf=field(&payload,"directory")?;val(mcp_tunnel_deck::updates::install_router(&selected,&d.root).await?)
+  }.await;return result.map_err(|e|e.to_string());
+ }
+ if matches!(op.as_str(),"router_preview"|"router_stage")&&label==MAIN{
+  let result:Result<Value>=async{
+   use mcp_tunnel_deck::router::{Plan,BinaryReceipt,Selection};
+   let s=d.snapshot()?;d.editable(&s)?;let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision&&!d.applying(&s),"Configuration changed; review router again");
+   anyhow::ensure!(!d.source_operation.swap(true,Ordering::AcqRel),"Source or router operation in progress");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.source_operation);anyhow::ensure!(!d.router_installing.load(Ordering::Acquire),"Installation operation in progress");
+   let cfg=d.config(&s);let id:String=field(&payload,"id")?;anyhow::ensure!(id.starts_with("router-")&&id.len()<=80&&id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_')),"Invalid router profile ID");
+   let old=cfg.profiles.iter().find(|p|p.id==id);anyhow::ensure!(old.is_none_or(|p|p.router.is_some()),"Router profile ID is occupied");
+   let binary:BinaryReceipt=field(&payload,"binary")?;let check=binary.clone();let root=d.root.clone();tauri::async_runtime::spawn_blocking(move||check.verify_registered(&root)).await??;
+   let port=field::<u16>(&payload,"port")?;let selections:Vec<Selection>=field(&payload,"sources")?;
+   if let Some(old)=old{if old.router.as_ref().is_some_and(|r|r.port!=port){anyhow::ensure!(!cfg.profiles.iter().any(|p|p.depends_on.contains(&id)),"Detach linked tunnels before changing the router listener port");}}
+   let auto_start=payload.get("auto_start").and_then(Value::as_bool).unwrap_or_else(||old.is_some_and(|p|p.auto_start));
+   let reference=old.and_then(|p|p.router.as_ref()).map(|r|r.ingress_secret.clone()).unwrap_or_else(||format!("{id}-ingress"));
+   let plan=Plan::build(&cfg,&id,binary,port,reference,selections)?;
+   let mut profile=plan.clone().profile(id.clone(),old.map(|p|p.name.clone()).unwrap_or_else(||"MCP Router".into()))?;
+   profile.auto_start=auto_start;if let Some(old)=old{profile.restart=old.restart;}
+   use sha2::{Digest,Sha256};let review=format!("{:x}",Sha256::digest(serde_json::to_vec(&(revision,&profile))?));
+   let mut next=cfg.clone();next.profiles.retain(|p|p.id!=id);next.profiles.push(profile.clone());next.validate()?;
+   if op=="router_preview"{
+    let inventory=d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?;
+    for source in &plan.sources{
+     let prior=old.and_then(|p|p.router.as_ref()).and_then(|p|p.sources.iter().find(|prior|prior.selection.profile_id==source.selection.profile_id));
+     let unchanged=prior.is_some_and(|p|p.endpoint==source.endpoint&&p.secret_ref==source.secret_ref&&p.origin==source.origin&&p.authorized==source.authorized&&p.selection.namespace==source.selection.namespace&&source.selection.tools.is_subset(&p.selection.tools)&&(!source.selection.allow_write||p.selection.allow_write));
+     if !unchanged{anyhow::ensure!(inventory.get(&source.selection.profile_id).is_some_and(|v|v.revision==revision&&v.at.elapsed()<=Duration::from_secs(600)&&source.selection.tools.is_subset(&v.tools)),"Inspect each new or expanded source grant before reviewing the router");}
+    }
+    let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during router review");
+    *d.router_review.lock().map_err(|_|anyhow!("Router review unavailable"))?=Some(RouterReview{revision,at:std::time::Instant::now(),digest:review.clone()});
+    return Ok(json!({"review":review,"config":plan.render()?,"endpoint":plan.endpoint(),"sources":plan.sources,"impact":mcp_tunnel_deck::controller::preview_apply(&cfg,&next,&s)}));
+   }
+   anyhow::ensure!(field::<bool>(&payload,"confirmed")?&&field::<String>(&payload,"review")?==review,"Review exact router sources and permissions first");
+   {let mut stored=d.router_review.lock().map_err(|_|anyhow!("Router review unavailable"))?;anyhow::ensure!(stored.as_ref().is_some_and(|v|v.revision==revision&&v.digest==review&&v.at.elapsed()<=Duration::from_secs(600)),"Router review expired or changed");*stored=None;}
+   let vault=DpapiVault::new(d.root.join("secrets"));if vault.get(&plan.ingress_secret).is_err(){anyhow::ensure!(old.is_none(),"Existing router credential unavailable; repair before applying");let token=zeroize::Zeroizing::new(format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple()));vault.put(&plan.ingress_secret,token.as_bytes())?;}
+   mcp_tunnel_deck::router::prepare(&profile,&d.root,&vault).await?;
+   let now=d.snapshot()?;anyhow::ensure!(now.config_revision==revision&&!d.applying(&now),"Configuration changed during router validation; review again");val(profile)
+  }.await;return result.map_err(|e|e.to_string());
+ }
+ if op=="router_inspect_source"&&label==MAIN{
+  let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;anyhow::ensure!(!d.applying(&s)&&!d.source_operation.swap(true,Ordering::AcqRel),"Configuration or source operation pending");struct Reset<'a>(&'a AtomicBool);impl Drop for Reset<'_>{fn drop(&mut self){self.0.store(false,Ordering::Release);}}let _reset=Reset(&d.source_operation);anyhow::ensure!(!d.router_installing.load(Ordering::Acquire),"Installation operation in progress");
+   let cfg=d.config(&s);let id:String=field(&payload,"id")?;let p=cfg.profiles.iter().find(|p|p.id==id&&p.tunnel.is_none()&&p.router.is_none()).context("Choose a saved source")?;
+   d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?.remove(&id);
+   let secret=if p.probe_auth_secret.is_empty(){None}else{Some(DpapiVault::new(d.root.join("secrets")).get(&p.probe_auth_secret)?)};
+   let token=secret.as_ref().map(|x|std::str::from_utf8(x)).transpose()?;
+   let(name,tools)=discovery::inspect_router_tools(&p.endpoint,p.origin,p.lan_authorized,token).await?;
+   let now=d.snapshot()?;anyhow::ensure!(now.config_revision==s.config_revision&&!d.applying(&now),"Configuration changed during source inspection");
+   let mut inventory=d.router_inventory.lock().map_err(|_|anyhow!("Router inventory unavailable"))?;inventory.retain(|_,v|v.revision==s.config_revision&&v.at.elapsed()<=Duration::from_secs(600));
+   inventory.insert(id.clone(),RouterInventoryReview{revision:s.config_revision,at:std::time::Instant::now(),tools:tools.iter().cloned().collect()});
+   Ok(json!({"id":id,"revision":s.config_revision,"status":"reachable","tools":tools,"name":name,"endpoint":p.endpoint}))
+  }.await;return result.map_err(|e|e.to_string());
+ }
  if op=="relay_schedule"&&label==MAIN{
    let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm the exact scheduled task");}let (tx,rx)=tokio::sync::oneshot::channel();let revision=field::<u64>(&payload,"revision")?;anyhow::ensure!(revision==s.config_revision&&!d.applying(&s),"Configuration changed; review the scheduled task again");d.send(Action::RelaySchedule(field(&payload,"kind")?,field(&payload,"target")?,field(&payload,"key")?,field(&payload,"delay")?,revision,tx))?;let job=tokio::time::timeout(Duration::from_secs(10),rx).await.context("Task acknowledgement timed out; inspect the queue before retrying")??.map_err(anyhow::Error::msg)?;val(job)}.await;return result.map_err(|e|e.to_string());
  }
@@ -213,7 +395,7 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
     "mini_passthrough" if matches!(label.as_str(),MINI|PANEL)=>match field::<bool>(&payload,"enabled"){Ok(enabled)=>set_mini_passthrough(app,&d,enabled),Err(e)=>Err(e)},
     "compact" if label==MAIN=>(||{window.unmaximize()?;window.set_size(tauri::LogicalSize::new(860.,600.))?;keep_on_screen(&window,None)})(),
-    "quit"=>{if d.snapshot().map(|s|d.applying(&s)).unwrap_or(true){Err(anyhow!("Wait for configuration application to finish"))}else if !(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){show_main(app).and_then(|_|get(app,MAIN)?.eval("document.getElementById('main-quit')?.click()").map_err(anyhow::Error::from))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
+    "quit"=>{if d.source_operation.load(Ordering::Acquire)||d.router_installing.load(Ordering::Acquire){Err(anyhow!("Finish the current source or router operation before exiting"))}else if d.snapshot().map(|s|d.applying(&s)).unwrap_or(true){Err(anyhow!("Wait for configuration application to finish"))}else if !(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){show_main(app).and_then(|_|get(app,MAIN)?.eval("document.getElementById('main-quit')?.click()").map_err(anyhow::Error::from))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
  let mini_visible=op=="snapshot"&&label!=MAIN&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
@@ -369,7 +551,7 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
  let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
  let onboarding_done=setup_completed(&root);
- let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
+ let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),source_operation:AtomicBool::new(false),source_review:Mutex::new(None),router_review:Mutex::new(None),router_inventory:Mutex::new(std::collections::BTreeMap::new()),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();
  let app=tauri::Builder::default().manage(d.clone()).invoke_handler(tauri::generate_handler![request]).setup(move|app|{
   let main=window(app,MAIN,&cache,true,1000.,680.)?;
@@ -413,6 +595,17 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
 }
 fn icon_rgba()->Vec<u8>{let mut out=Vec::with_capacity(4096);for y in 0..32{for x in 0..32{let edge=(3..=28).contains(&x)&&(3..=28).contains(&y);let line=((7..=24).contains(&x)&&matches!(y,9|10|21|22))||((9..=22).contains(&y)&&matches!(x,7|8|23|24))||((13..=18).contains(&x)&&(14..=17).contains(&y));let v=if line{235}else{35};out.extend([v,v,v,if edge{255}else{0}]);}}out}
 #[cfg(test)]mod tests{use super::*;
+ #[test]fn snapshot_read_waits_for_inflight_publication(){
+  let snapshot=Mutex::new(Snapshot::default());let mut publishing=snapshot.lock().unwrap();
+  std::thread::scope(|scope|{
+   let(started,ready)=std::sync::mpsc::channel();let(done,result)=std::sync::mpsc::channel();let shared=&snapshot;
+   scope.spawn(move||{started.send(()).unwrap();done.send(read_runtime_snapshot(shared).map(|s|s.config_revision).unwrap()).unwrap();});
+   ready.recv().unwrap();let premature=result.recv_timeout(Duration::from_millis(50));
+   publishing.config_revision=7;drop(publishing);
+   assert!(matches!(premature,Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+   assert_eq!(result.recv_timeout(Duration::from_secs(2)).unwrap(),7);
+  });
+ }
  #[test]fn negative_monitor_coordinates(){assert_eq!(clamp_axis(-1500,350,-1920,1920,12),-1500);assert_eq!(clamp_axis(-2500,350,-1920,1920,12),-1908);}
  #[test]fn mini_snapshot_does_not_expose_config(){let v=view(&Snapshot::default(),&Config::default(),false);assert!(v.get("config").is_none());assert!(v.get("records").is_none());}
 }
