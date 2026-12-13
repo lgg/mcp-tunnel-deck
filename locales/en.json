@@ -933,5 +933,9 @@
   "router_group_remote_ui": "Remote and SSE",
   "docker_windows_requirements_ui": "Docker is optional. Follow the official Windows installer requirements, WSL2/virtualization, licensing and reboot instructions if needed. Enable Toolkit in Docker Desktop; use its own UI for mounts and credentials. Refresh detection afterwards.",
   "recipe_windows_prepare_ui": "Leave the executable empty to reuse uvx or download the verified portable uv runtime. The selected folder stores Python and package caches. Preparation may take several minutes; no MCP desktop tools are invoked.",
-  "recipe_windows_confirm_ui": "Prepare Windows MCP 0.9.1. TunnelDeck may download the verified uv runtime, Python 3.14 and package dependencies into the selected folder. Desktop actions require a separate tool grant. Continue only on the intended interactive Windows PC or VM."
+  "recipe_windows_confirm_ui": "Prepare Windows MCP 0.9.1. TunnelDeck may download the verified uv runtime, Python 3.14 and package dependencies into the selected folder. Desktop actions require a separate tool grant. Continue only on the intended interactive Windows PC or VM.",
+  "recipe_windows_repair_ui": "Prepare / repair Windows MCP",
+  "catalog_category_desktop": "Desktop",
+  "catalog_hint_windows-mcp": "Interactive Windows desktop access. Explicit tool grants and authenticated tunnel.",
+  "catalog_install_windows-mcp": "Guided Windows MCP 0.9.1 setup; reuse or download verified portable uv, Python 3.14 and dependencies."
 }

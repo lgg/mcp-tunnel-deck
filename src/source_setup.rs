@@ -208,12 +208,13 @@ fn windows_mcp_environment(directory:&Path)->BTreeMap<String,String>{
  ("UV_CACHE_DIR".into(),directory.join(".tunneldeck-uv-cache").to_string_lossy().into_owned()),
  ("UV_PYTHON_INSTALL_DIR".into(),directory.join(".tunneldeck-python").to_string_lossy().into_owned()),
  ("UV_NO_PROGRESS".into(),"1".into()),
+ ("UV_PYTHON_DOWNLOADS".into(),"automatic".into()),
  ("PYTHONUTF8".into(),"1".into())
  ])
 }
 #[cfg(test)]#[test]fn windows_recipe_is_pinned_and_forces_stdio(){
  let args=windows_mcp_args();assert!(args.windows(2).any(|a|a[0]=="--transport"&&a[1]=="stdio"));assert!(args.contains(&"windows-mcp==0.9.1".into()));assert!(args.contains(&"--control".into()));assert!(!args.iter().any(|a|a=="install"||a=="--allow-insecure-remote"));
- let path=Path::new("workspace");let env=windows_mcp_environment(path);assert_eq!(env["UV_PYTHON_INSTALL_DIR"],path.join(".tunneldeck-python").to_string_lossy());assert_eq!(env["UV_CACHE_DIR"],path.join(".tunneldeck-uv-cache").to_string_lossy());
+ let path=Path::new("workspace");let env=windows_mcp_environment(path);assert_eq!(env["UV_PYTHON_INSTALL_DIR"],path.join(".tunneldeck-python").to_string_lossy().into_owned());assert_eq!(env["UV_CACHE_DIR"],path.join(".tunneldeck-uv-cache").to_string_lossy().into_owned());
 }
 impl Recipe{
  pub fn name(self)->&'static str{match self{Self::Windows=>"Windows MCP",Self::Screenshot=>"Screenshot MCP",Self::Screencast=>"Screencast MCP",Self::ChromeDevtools=>"Chrome DevTools MCP",Self::Playwright=>"Playwright MCP"}}

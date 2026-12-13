@@ -216,6 +216,23 @@
       "command": "npx -y @modelcontextprotocol/server-filesystem <allowed-directory>",
       "hint": "Do not grant access to entire disk or secret folders. Configure allowed directories explicitly.",
       "windows_download": ""
+    },
+    {
+      "id": "windows-mcp",
+      "name": "Windows MCP",
+      "category": "Desktop",
+      "source": "https://github.com/CursorTouch/Windows-MCP",
+      "install": "https://github.com/CursorTouch/Windows-MCP#installation",
+      "releases": "https://github.com/CursorTouch/Windows-MCP/releases",
+      "windows": "Guided pinned Windows MCP 0.9.1 recipe; reuse or install verified portable uv, Python 3.14 and reviewed tools.",
+      "macos": "Windows-only; connect to an authorized Windows host.",
+      "linux": "Windows-only; connect to an authorized Windows host.",
+      "prerequisites": [],
+      "endpoint": "",
+      "transport": "stdio",
+      "command": "",
+      "hint": "Interactive Windows desktop access. Explicit tools and authenticated tunnel; no automatic desktop actions.",
+      "windows_download": ""
     }
   ]
 }

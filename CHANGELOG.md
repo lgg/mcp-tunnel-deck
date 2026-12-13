@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.8.3 — guided Windows MCP setup (#40)
+
+- Verified pinned portable uv/uvx bootstrap when no runtime is detected; preflight installs Python 3.14 and Windows MCP 0.9.1 dependencies after explicit approval, without modifying global PATH.
+- Windows MCP is a native managed source with explicit STDIO transport, desktop ownership control enabled, exact tool review and authenticated loopback bridge; reuse direct or Router tunnel configuration.
+- Guided default working folder, searchable catalog entry and in-place recipe preparation/repair retaining source identity and linked routes; shared lifecycle and history remain in use.
+- Real upstream package metadata/bridge integration gate added. Physical/VM desktop input and account acceptance remain distinct from automated metadata verification.
+
 ## v0.8.2 — Liquid Glass, desktop UX and build-once release pipeline
 
 - Frameless main window with integrated minimize, maximize/restore and close controls; native dragging, existing close-to-tray semantics and restored geometry persistence.

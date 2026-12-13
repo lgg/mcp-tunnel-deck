@@ -28,6 +28,10 @@ TunnelDeck uses a frameless Tauri/WebView2 window with integrated window control
 
 Open **Welcome**, choose or skip each of the five MCP adapters, follow its official download links, refresh detection after installing prerequisites and check its actual endpoint. Only then configure the selected MCPs' linked tunnels using the OpenAI tunnel ID and runtime API key. The wizard keeps non-secret progress on disk; credentials stay in the local DPAPI vault. The dashboard groups local MCPs and linked tunnels; stopping a tunnel preserves the MCP, and the optional stop-pair policy is unchecked by default. BrowserOS can be monitored without closing its windows. See [the complete first-run procedure](docs/FIRST_RUN_0.6.3.md).
 
+## Windows MCP (guided desktop access)
+
+On the Windows PC or guest VM you intend to control, open **Welcome → Windows MCP**, or find Windows MCP under Recommended. Leave the executable blank to detect uvx or install the verified portable runtime; choose a working directory, approve dependency preparation, inspect real MCP tools, grant only the needed tools, save and start. Connect a separate authenticated tunnel or add the source to Router. See [Windows MCP setup and recovery](docs/windows-mcp.md).
+
 ## Hybrid Router (optional)
 
 In **Welcome** or **Router**, add a native executable, verified local ZIP, pinned npm/uv package, Docker MCP Gateway profile, or authorized remote source. Review actual MCP tools before saving. Existing direct tunnels stay independent. The Router page installs the pinned native proxy, accepts an explicit source allowlist and connects through one authenticated tunnel; Docker is not required for native-only routing. See [hybrid setup, security and migration](docs/HYBRID_ROUTER.md) and [the reviewed source catalog](docs/hybrid-router-48-catalog.md).
