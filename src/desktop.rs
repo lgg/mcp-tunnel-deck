@@ -374,13 +374,14 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
- if op=="aux_material"&&matches!(label.as_str(),MINI|PANEL){
+ if op=="aux_material"&&matches!(label.as_str(),MAIN|MINI|PANEL){
   let enabled=field::<bool>(&payload,"enabled").map_err(|e|e.to_string())?;
   #[cfg(windows)] {
     use tauri::window::{Color,Effect,EffectsBuilder};
     // Native compositor blur samples the desktop; HTML backdrop-filter cannot cross HWNDs.
     // Avoid acrylic on Windows 10 because of documented drag/resize regressions.
-    let result=if enabled{window.set_effects(EffectsBuilder::new().effect(Effect::Blur).color(Color(12,12,15,100)).build())}else{window.set_effects(None)};
+    let dark=payload.get("dark").and_then(Value::as_bool).unwrap_or(true);let tint=if dark{Color(12,12,15,100)}else{Color(245,245,248,100)};
+    let result=if enabled{window.set_effects(EffectsBuilder::new().effect(Effect::Blur).color(tint).build())}else{window.set_effects(None)};
     return result.map(|_|Value::Null).map_err(|e|e.to_string());
   }
   #[cfg(not(windows))] {let _=enabled;return Ok(Value::Null);}
@@ -388,18 +389,22 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  if op=="resize_aux"&&matches!(label.as_str(),MINI|PANEL){let height=field::<u32>(&payload,"height").map_err(|e|e.to_string())?;let (min,max)=if label==MINI{(55,140)}else{(130,390)};if !(min..=max).contains(&height){return Err("Invalid auxiliary height".into());}let _serial=d.transition.lock().await;let current=window.inner_size().map_err(|e|e.to_string())?;let scale=window.scale_factor().map_err(|e|e.to_string())?;if (current.height as f64/scale-height as f64).abs()>1.{window.set_size(tauri::LogicalSize::new(current.width as f64/scale,height as f64)).map_err(|e|e.to_string())?;keep_on_screen(&window,None).map_err(|e|e.to_string())?;}return Ok(Value::Null);}
  if op=="window"{
   let action: String=field(&payload,"action").map_err(|e|e.to_string())?;
-  if action=="drag"&&label==MINI{if d.mini_passthrough.load(Ordering::Acquire){return Err("Widget interaction is disabled".into());}return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
+  if action=="drag"&&matches!(label.as_str(),MAIN|MINI){if label==MINI&&d.mini_passthrough.load(Ordering::Acquire){return Err("Widget interaction is disabled".into());}return window.start_dragging().map(|_|Value::Null).map_err(|e|e.to_string());}
   let _serial=d.transition.lock().await;
   let app=window.app_handle();
   let result:Result<()>=match action.as_str(){
     "main"=>show_main(app),"mini"=>toggle_mini(app,&d),"hide"=>hide_all(app,&d),"close_panel"=>window.hide().map_err(Into::into),
     "mini_passthrough" if matches!(label.as_str(),MINI|PANEL)=>match field::<bool>(&payload,"enabled"){Ok(enabled)=>set_mini_passthrough(app,&d,enabled),Err(e)=>Err(e)},
+    "minimize" if label==MAIN=>window.minimize().map_err(Into::into),
+    "maximize" if label==MAIN=>(||{if window.is_maximized()?{window.unmaximize()?;}else{window.maximize()?;}Ok(())})(),
+    "close_main" if label==MAIN=>window.close().map_err(Into::into),
     "compact" if label==MAIN=>(||{window.unmaximize()?;window.set_size(tauri::LogicalSize::new(860.,600.))?;keep_on_screen(&window,None)})(),
     "quit"=>{if d.source_operation.load(Ordering::Acquire)||d.router_installing.load(Ordering::Acquire){Err(anyhow!("Finish the current source or router operation before exiting"))}else if d.snapshot().map(|s|d.applying(&s)).unwrap_or(true){Err(anyhow!("Wait for configuration application to finish"))}else if !(label==MAIN&&payload.get("discard").and_then(Value::as_bool)==Some(true)){show_main(app).and_then(|_|get(app,MAIN)?.eval("document.getElementById('main-quit')?.click()").map_err(anyhow::Error::from))}else if d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update).unwrap_or(true){Err(anyhow!("Wait for the active update operation"))}else{d.drafts.store(false,Ordering::Release);if d.smoke&&d.root.join("gui-smoke-ok").is_file(){let _=fs::write(d.root.join("gui-smoke-quit"),"Tauri frontend Exit button dispatched");}begin_exit(app,&d,false);Ok(())}},_=>Err(anyhow!("Unknown window operation"))
   };return result.map(|_|Value::Null).map_err(|e|e.to_string());
  }
+ let maximized=op=="snapshot"&&label==MAIN&&window.is_maximized().unwrap_or(false);
  let mini_visible=op=="snapshot"&&label!=MAIN&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
- tauri::async_runtime::spawn_blocking(move||{let mut result=data(&d,&label,&op,payload).map_err(|e|e.to_string())?;if op=="snapshot"{result["miniVisible"]=json!(mini_visible);result["miniPassthrough"]=json!(d.mini_passthrough.load(Ordering::Acquire));result["trayReady"]=json!(d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0);}Ok(result)}).await.map_err(|e|e.to_string())?
+ tauri::async_runtime::spawn_blocking(move||{let mut result=data(&d,&label,&op,payload).map_err(|e|e.to_string())?;if op=="snapshot"{result["maximized"]=json!(maximized);result["miniVisible"]=json!(mini_visible);result["miniPassthrough"]=json!(d.mini_passthrough.load(Ordering::Acquire));result["trayReady"]=json!(d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0);}Ok(result)}).await.map_err(|e|e.to_string())?
 }
 fn get(app:&AppHandle,label:&str)->Result<WebviewWindow>{app.get_webview_window(label).with_context(||format!("Window {label} unavailable"))}
 fn set_mini_passthrough(app:&AppHandle,d:&Desktop,enabled:bool)->Result<()>{
@@ -440,16 +445,35 @@ fn hide_all(app:&AppHandle,d:&Desktop)->Result<()>{
  if !d.tray.load(Ordering::Acquire)||d.ready.load(Ordering::Acquire)&4==0{bail!("Tray controls are not ready; leave a window visible");}
  reset_mini_passthrough(app,d)?;get(app,PANEL)?.hide()?;get(app,MINI)?.hide()?;get(app,MAIN)?.hide()?;Ok(())
 }
-fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{
- let p=get(app,PANEL)?;if p.is_visible()?{p.hide()?;return Ok(());}
- let size=p.outer_size()?;let center_y=top.saturating_add(bottom.saturating_sub(top)/2);
- if let Some(m)=p.monitor_from_point(x as f64,center_y as f64)?.or(p.primary_monitor()?){
-  let a=m.work_area();let margin=(8.*m.scale_factor()).round() as i32;let right=a.position.x.saturating_add(a.size.width as i32);let lower=a.position.y.saturating_add(a.size.height as i32);
-  let desired_x=if x>=right{right.saturating_sub(size.width as i32).saturating_sub(margin)}else if x<a.position.x{a.position.x.saturating_add(margin)}else{x.saturating_sub(size.width as i32/2)};
-  let desired_y=if top>=lower||center_y>=a.position.y.saturating_add(a.size.height as i32/2){top.saturating_sub(size.height as i32).saturating_sub(margin)}else{bottom.saturating_add(margin)};
-  p.set_position(PhysicalPosition::new(clamp_axis(desired_x,size.width,a.position.x,a.size.width,margin),clamp_axis(desired_y,size.height,a.position.y,a.size.height,margin)))?;
- }else{keep_on_screen(&p,None)?;}p.show()?;p.set_focus()?;Ok(())
+// Physical monitor/work rectangles and anchor coordinates use the same coordinate space.
+fn tray_popup_position(anchor:[i32;4],monitor:[i32;4],work:[i32;4],size:[u32;2],margin:i32)->[i32;2]{
+ let [x,y,w,h]=anchor;let [mx,my,mw,mh]=monitor;let [ax,ay,aw,ah]=work;
+ let cx=x.saturating_add(w/2);let cy=y.saturating_add(h/2);
+ let gaps=[(ax-mx).max(0),(ay-my).max(0),(mx+mw-ax-aw).max(0),(my+mh-ay-ah).max(0)];
+ let distances=[(cx-mx).abs(),(cy-my).abs(),(mx+mw-cx).abs(),(my+mh-cy).abs()];
+ let edge=(0..4).min_by_key(|&i|(if gaps[i]>0{0}else{1},distances[i])).unwrap_or(3);
+ let (px,py)=match edge{
+  0=>(x.saturating_add(w).saturating_add(margin),cy-size[1] as i32/2),
+  1=>(cx-size[0] as i32/2,y.saturating_add(h).saturating_add(margin)),
+  2=>(x-size[0] as i32-margin,cy-size[1] as i32/2),
+  _=>(cx-size[0] as i32/2,y-size[1] as i32-margin)
+ };
+ [clamp_axis(px,size[0],ax,aw.max(0) as u32,margin),clamp_axis(py,size[1],ay,ah.max(0) as u32,margin)]
 }
+fn place_tray_panel(p:&WebviewWindow,anchor:[i32;4])->Result<()>{
+ let [x,y,w,h]=anchor;let cx=x+w/2;let cy=y+h/2;
+ if let Some(m)=p.monitor_from_point(cx as f64,cy as f64)?.or(p.primary_monitor()?){
+  let a=m.work_area();let origin=m.position();let extent=m.size();let margin=(8.*m.scale_factor()).round() as i32;
+  let size=p.outer_size()?;
+  let pos=tray_popup_position(anchor,[origin.x,origin.y,extent.width as i32,extent.height as i32],[a.position.x,a.position.y,a.size.width as i32,a.size.height as i32],[size.width,size.height],margin);
+  p.set_position(PhysicalPosition::new(pos[0],pos[1]))?;
+ }else{keep_on_screen(p,None)?;}Ok(())
+}
+fn show_tray_panel(app:&AppHandle,anchor:[i32;4])->Result<()>{
+ let p=get(app,PANEL)?;if p.is_visible()?{p.hide()?;return Ok(());}
+ place_tray_panel(&p,anchor)?;p.show()?;p.set_focus()?;Ok(())
+}
+fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{show_tray_panel(app,[x,top,0,bottom-top])}
 fn begin_exit(app:&AppHandle,d:&Shared,for_update:bool){
  if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update||d.applying(&s)).unwrap_or(true)){return;}
  if d.quitting.swap(true,Ordering::AcqRel){return;}
@@ -469,17 +493,17 @@ fn install_events(w:&WebviewWindow,d:&Shared){
   },
   WindowEvent::Focused(false) if label==PANEL=>{let _=win.hide();},
   WindowEvent::Moved(pos) if label==MINI=>{if let Some(w)=&writer{if let Ok(bytes)=serde_json::to_vec(&[pos.x,pos.y]){w.submit(bytes);}}},
-  WindowEvent::Moved(_)|WindowEvent::Resized(_) if label==MAIN=>{if let Some(w)=&writer{if let(Ok(pos),Ok(size),Ok(scale))=(win.outer_position(),win.inner_size(),win.scale_factor()){if size.width>=320&&size.height>=230&&scale>0.{let b=[pos.x as f64/scale,pos.y as f64/scale,size.width as f64/scale,size.height as f64/scale];if let Ok(bytes)=serde_json::to_vec(&b){w.submit(bytes);}}}}},
+  WindowEvent::Moved(_)|WindowEvent::Resized(_) if label==MAIN=>{if let Some(w)=&writer{if let(Ok(pos),Ok(size),Ok(scale))=(win.outer_position(),win.inner_size(),win.scale_factor()){if !win.is_maximized().unwrap_or(true)&&!win.is_minimized().unwrap_or(true)&&size.width>=320&&size.height>=230&&scale>0.{let b=[pos.x as f64/scale,pos.y as f64/scale,size.width as f64/scale,size.height as f64/scale];if let Ok(bytes)=serde_json::to_vec(&b){w.submit(bytes);}}}}},
   _=>{}
  });
 }
 fn window(app:&tauri::App,label:&str,cache:&Path,main:bool,w:f64,h:f64)->Result<WebviewWindow>{
  let builder=WebviewWindowBuilder::new(app,label,WebviewUrl::App(format!("index.html?view={label}").into())).title(if main{"TunnelDeck"}else if label==MINI{"TunnelDeck Mini"}else{"TunnelDeck Tray"})
-  .inner_size(w,h).visible(main).decorations(main).resizable(main).skip_taskbar(!main).always_on_top(!main).focused(main)
+  .inner_size(w,h).visible(main).decorations(false).resizable(main).skip_taskbar(!main).always_on_top(!main).focused(main)
   .data_directory(cache.to_path_buf()).devtools(false).on_new_window(|_,_|tauri::webview::NewWindowResponse::Deny).on_navigation(|url|{
     matches!(url.scheme(),"http"|"https")&&url.host_str()==Some("tauri.localhost")||url.scheme()=="tauri"&&url.host_str()==Some("localhost")
   }).on_page_load(|w,payload|{if matches!(payload.event(),tauri::webview::PageLoadEvent::Started){let mask=match w.label(){MAIN=>1,MINI=>2,_=>4};w.state::<Shared>().ready.fetch_and(!mask,Ordering::AcqRel);}});
- let builder=if main{builder.min_inner_size(640.,460.)}else{builder.transparent(true).shadow(false)};
+ let builder=builder.transparent(true).shadow(false);let builder=if main{builder.min_inner_size(640.,460.)}else{builder};
  Ok(builder.build()?)
 }
 fn monitor(app:AppHandle,d:Shared){
@@ -585,7 +609,7 @@ pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::Fi
   }).on_tray_icon_event(|tray,event|{
    if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,rect,..}=event{
     let app=tray.app_handle().clone();let pos=rect.position.to_physical::<i32>(1.);let size=rect.size.to_physical::<u32>(1.);
-    tauri::async_runtime::spawn(async move{let d=app.state::<Shared>().inner().clone();let _serial=d.transition.lock().await;if d.ready.load(Ordering::Acquire)&4!=0{let _=panel_near(&app,pos.x+size.width as i32/2,pos.y,pos.y+size.height as i32);}else{let _=show_main(&app);}});
+    tauri::async_runtime::spawn(async move{let d=app.state::<Shared>().inner().clone();let _serial=d.transition.lock().await;if d.ready.load(Ordering::Acquire)&4!=0{if let Err(e)=show_tray_panel(&app,[pos.x,pos.y,size.width as i32,size.height as i32]){let _=fs::write(d.root.join("native-shell-error.txt"),format!("Tray placement: {e:#}"));}}else{let _=show_main(&app);}});
    }
   }).build(app){Ok(_)=>{setup.tray.store(true,Ordering::Release);},Err(e)=>{let _=fs::write(setup.root.join("native-shell-error.txt"),format!("Tray initialization: {e}"));}}
   monitor(app.handle().clone(),setup.clone());Ok(())
@@ -605,6 +629,13 @@ fn icon_rgba()->Vec<u8>{let mut out=Vec::with_capacity(4096);for y in 0..32{for 
    assert!(matches!(premature,Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
    assert_eq!(result.recv_timeout(Duration::from_secs(2)).unwrap(),7);
   });
+ }
+ #[test]fn tray_popup_fits_each_edge_and_negative_monitor(){
+  let m=[-1920,0,1920,1080];let size=[360,390];
+  for (anchor,work) in [([-50,1040,24,24],[-1920,0,1920,1040]),([-50,5,24,24],[-1920,40,1920,1040]),([-1915,500,24,24],[-1880,0,1880,1080]),([-35,500,24,24],[-1920,0,1880,1080]),([-50,1070,24,10],m)]{
+   let [x,y]=tray_popup_position(anchor,m,work,size,12);assert!(x>=work[0]+12&&y>=work[1]+12);assert!(x+360<=work[0]+work[2]-12&&y+390<=work[1]+work[3]-12);
+  }
+  assert_eq!(tray_popup_position([-50,1040,24,24],m,[-1920,0,1920,1040],size,8)[1],642);
  }
  #[test]fn negative_monitor_coordinates(){assert_eq!(clamp_axis(-1500,350,-1920,1920,12),-1500);assert_eq!(clamp_axis(-2500,350,-1920,1920,12),-1908);}
  #[test]fn mini_snapshot_does_not_expose_config(){let v=view(&Snapshot::default(),&Config::default(),false);assert!(v.get("config").is_none());assert!(v.get("records").is_none());}
