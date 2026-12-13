@@ -3,8 +3,8 @@ $ErrorActionPreference = 'Stop'
 $env:GIT_TERMINAL_PROMPT='0'
 if ($env:GITHUB_REPOSITORY -ne 'lgg/mcp-tunnel-deck') { throw 'Invalid release repository' }
 $branch=$env:GITHUB_REF_NAME
-$hybrid=$branch -eq 'feature/hybrid-router-48'
-if ($hybrid) { $tag='v0.8.0' }
+$visual=$branch -eq 'feature/visual-polish-50'
+if ($visual) { $tag='v0.8.1' }
 elseif ($branch -match '^release/(v[0-9]+\.[0-9]+\.[0-9]+)$') { $tag=$Matches[1] }
 else { throw 'Invalid release context' }
 $sha=$env:GITHUB_SHA
@@ -36,7 +36,7 @@ if ((Get-Content $sum -Raw).Trim() -ne "$($manifest.digest)  $asset") { throw 'C
 if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.lock) { throw 'Lockfile mismatch' }
 if ((GitValue @('rev-parse','HEAD')) -ne $sha) { throw 'Wrong checkout' }
 $prNum=[int]$manifest.pr
-if ($prNum -le 0 -or ($hybrid -and $prNum -ne 49)) { throw 'Missing or invalid verified PR number' }
+if ($prNum -le 0 -or ($visual -and $prNum -ne 51)) { throw 'Missing or invalid verified PR number' }
 $pr=Api GET "$api/pulls/$prNum"
 if ($pr.head.sha -ne $sha -or $pr.head.ref -ne $branch -or $pr.base.ref -ne 'master') { throw 'Verified PR identity changed' }
 if (!$pr.merged) {
