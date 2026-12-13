@@ -94,7 +94,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  let session=||field::<String>(&p,"session");
  let store=sessions::SessionStore::new(&d.root);
  match op{
- "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});v["setupSuggested"]=json!(!d.onboarding_done.load(Ordering::Acquire)&&!d.autostart&&d.post_update.is_none());v["smoke"]=json!(d.smoke);}Ok(v)},
+ "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});v["setupSuggested"]=json!(!d.onboarding_done.load(Ordering::Acquire)&&!d.autostart&&d.post_update.is_none());}v["smoke"]=json!(d.smoke);Ok(v)},
  "catalog"=>{let locale=if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale};let catalog=Catalog::load_portable(&locale,&d.portable,&d.root).or_else(|_|Catalog::builtin("en"))?;Ok(json!({"strings":catalog.dictionary(),"locales":mcp_tunnel_deck::i18n::available_portable(&d.portable,&d.root),"system":mcp_tunnel_deck::platform::system_locale()}))},
  "start_all"=>d.send(Action::StartAll),"stop_all"=>d.send(Action::StopAll),"restart_all"=>d.send(Action::RestartAll),
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"stop_pair"=>{if !field::<bool>(&p,"confirmed")?{bail!("Confirm pair stop");}d.send(Action::StopPair(id()?))},"restart"=>{let id=id()?;if c.profiles.iter().any(|v|v.id==id&&v.browser_watch)&&p.get("confirmed").and_then(Value::as_bool)!=Some(true){bail!("Confirm BrowserOS restart (may close browser windows)");}d.send(Action::Restart(id))},
@@ -371,6 +371,11 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
   let result:Result<Value>=async{let s=d.snapshot()?;d.editable(&s)?;if !field::<bool>(&payload,"confirmed")?{bail!("Confirm npm package execution");}let kind:String=field(&payload,"kind")?;anyhow::ensure!(matches!(kind.as_str(),"android-us-all"|"mobile-mcp"),"Unsupported Node adapter");let android=kind=="android-us-all";let adb_path=payload.get("adbPath").and_then(Value::as_str).filter(|v|!v.is_empty()).map(PathBuf::from);let profile=mcp_tunnel_deck::adapter::node_profile_with_adb(field(&payload,"profile")?,&field::<PathBuf>(&payload,"node")?,field(&payload,"port")?,field(&payload,"restart")?,field(&payload,"autoStart")?,android,adb_path.as_deref()).await?;if android{let reference=&profile.probe_auth_secret;let vault=DpapiVault::new(d.root.join("secrets"));if vault.get(reference).is_err(){vault.put(reference,format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple()).as_bytes())?;}}val(profile)}.await;
   return result.map_err(|e|e.to_string());
  }
+ if op=="smoke_capture"&&d.smoke{
+  let name:String=field(&payload,"name").map_err(|e|e.to_string())?;let valid=match label.as_str(){MAIN=>matches!(name.as_str(),"compact"|"standard"),MINI=>name=="mini",PANEL=>name=="tray-panel",_=>false};if !valid{return Err("Invalid visual smoke capture".into());}
+  #[cfg(windows)]if std::env::var("GITHUB_ACTIONS").as_deref()==Ok("true")&&std::env::var("TUNNELDECK_CAPTURE_SMOKE").as_deref()==Ok("1"){capture_smoke_webview(&window,&d.root.join(format!("visual-{name}.png"))).await.map_err(|e|e.to_string())?;}
+  return Ok(Value::Null);
+ }
  if op=="smoke_aux_layout"&&d.smoke&&matches!(label.as_str(),MINI|PANEL){let error:String=field(&payload,"error").map_err(|e|e.to_string())?;let file=if error.is_empty(){format!("layout-smoke-{label}.txt")}else{"layout-smoke-error.txt".into()};let message=if error.is_empty(){"Auxiliary controls fit transparent window".into()}else{error};mcp_tunnel_deck::config::atomic_write(&d.root.join(file),message.as_bytes()).map_err(|e|e.to_string())?;return Ok(Value::Null);}
  if op=="ready"{d.ready.fetch_or(match label.as_str(){MAIN=>1,MINI=>2,_=>4},Ordering::Release);return Ok(Value::Null);}
  if op=="dirty"{if label!=MAIN{return Err("Only the main window tracks drafts".into());}d.drafts.store(field(&payload,"dirty").map_err(|e|e.to_string())?,Ordering::Release);return Ok(Value::Null);}
@@ -407,6 +412,33 @@ async fn request(window:WebviewWindow,state:tauri::State<'_,Shared>,op:String,pa
  let maximized=op=="snapshot"&&label==MAIN&&window.is_maximized().unwrap_or(false);
  let mini_visible=op=="snapshot"&&label!=MAIN&&window.app_handle().get_webview_window(MINI).is_some_and(|w|w.is_visible().unwrap_or(false));
  tauri::async_runtime::spawn_blocking(move||{let mut result=data(&d,&label,&op,payload).map_err(|e|e.to_string())?;if op=="snapshot"{result["maximized"]=json!(maximized);result["miniVisible"]=json!(mini_visible);result["miniPassthrough"]=json!(d.mini_passthrough.load(Ordering::Acquire));result["trayReady"]=json!(d.tray.load(Ordering::Acquire)&&d.ready.load(Ordering::Acquire)&4!=0);}Ok(result)}).await.map_err(|e|e.to_string())?
+}
+// Capture only the explicitly enabled disposable WebView2 fixture, not the
+// user's desktop or any other window. PNGs are evidence of HTML layout,
+// not evidence of physical desktop refraction.
+#[cfg(windows)]
+fn decode_smoke_png(encoded:&str)->Result<Vec<u8>>{
+ let mut out=Vec::with_capacity(encoded.len()*3/4);let mut acc=0u32;let mut bits=0u32;
+ for b in encoded.bytes(){let v=match b{b'A'..=b'Z'=>b-b'A',b'a'..=b'z'=>b-b'a'+26,b'0'..=b'9'=>b-b'0'+52,b'+'=>62,b'/'=>63,b'='=>break,_=>bail!("Invalid screenshot encoding")};acc=(acc<<6)|v as u32;bits+=6;if bits>=8{bits-=8;out.push((acc>>bits) as u8);}}
+ anyhow::ensure!(out.len()>512&&out.starts_with(b"\x89PNG\r\n\x1a\n"),"WebView2 screenshot is not a PNG");Ok(out)
+}
+#[cfg(windows)]
+async fn capture_smoke_webview(window:&WebviewWindow,path:&Path)->Result<()>{
+ use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+ use windows::core::w;
+ let (tx,rx)=tokio::sync::oneshot::channel::<std::result::Result<String,String>>();
+ let pending=Arc::new(Mutex::new(Some(tx)));
+ window.with_webview(move|webview|{
+  let completed=pending.clone();
+  let handler=CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move|result,json|{
+   if let Ok(mut guard)=completed.lock(){if let Some(tx)=guard.take(){let _=tx.send(result.map(|_|json).map_err(|e|e.to_string()));}}Ok(())
+  }));
+  let result=unsafe{webview.controller().CoreWebView2().and_then(|view|view.CallDevToolsProtocolMethod(w!("Page.captureScreenshot"),w!("{\"format\":\"png\",\"fromSurface\":true}"),&handler))};
+  if let Err(e)=result{if let Ok(mut guard)=pending.lock(){if let Some(tx)=guard.take(){let _=tx.send(Err(e.to_string()));}}}
+ })?;
+ let json=tokio::time::timeout(Duration::from_secs(8),rx).await.context("Visual smoke capture timed out")??.map_err(anyhow::Error::msg)?;
+ let value:Value=serde_json::from_str(&json)?;let encoded=value.get("data").and_then(Value::as_str).context("Screenshot missing PNG data")?;
+ let bytes=decode_smoke_png(encoded)?;mcp_tunnel_deck::config::atomic_write(path,&bytes)?;Ok(())
 }
 fn get(app:&AppHandle,label:&str)->Result<WebviewWindow>{app.get_webview_window(label).with_context(||format!("Window {label} unavailable"))}
 fn set_mini_passthrough(app:&AppHandle,d:&Desktop,enabled:bool)->Result<()>{
@@ -553,6 +585,10 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
   loop{if error.is_file(){bail!("Layout smoke {pass}: {}",fs::read_to_string(error)?);}if marker.is_file(){break;}if start.elapsed()>Duration::from_secs(22){bail!("Layout smoke {pass} did not complete");}tokio::time::sleep(Duration::from_millis(100)).await;}
  }
  anyhow::ensure!(d.onboarding_done.load(Ordering::Acquire)&&setup_completed(&d.root),"Onboarding completion was not persisted");
+ click(&main,"window-maximize")?;wait_for(||Ok(main.is_maximized()?)).await?;
+ main.eval("(async()=>{for(let i=0;i<30;i++){const b=document.getElementById('window-maximize');if(b&&!b.disabled){b.click();return}await new Promise(r=>setTimeout(r,80))}})()")?;wait_for(||Ok(!main.is_maximized()?)).await?;
+ click(&main,"window-minimize")?;wait_for(||Ok(main.is_minimized()?)).await?;show_main(app)?;wait_for(||Ok(main.is_visible()?&&!main.is_minimized()?)).await?;
+ if d.config(&d.snapshot()?).close_to_tray{click(&main,"window-close")?;wait_for(||Ok(!main.is_visible()?)).await?;show_main(app)?;wait_for(||Ok(main.is_visible()?)).await?;}
 
  for cycle in 0..3{
   click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
@@ -568,7 +604,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
   fs::write(d.root.join("native-shell-smoke-phase.txt"),format!("{}",cycle+1))?;
  }
  anyhow::ensure!(load_position(&d.root.join("widget-position.json")).is_some(),"Mini position not persisted");
- fs::write(d.root.join("gui-smoke-ok"),"compact RU/dark and standard EN/light layout passes; onboarding persisted; three Tauri frontend button cycles; moved mini; native click-through and tray recovery; tray panel; restore")?;
+ fs::write(d.root.join("gui-smoke-ok"),"compact RU/dark and standard EN/light layout passes; native maximize/minimize/restore; onboarding persisted; three Tauri frontend button cycles; moved mini; native click-through and tray recovery; tray panel; restore")?;
  click(&main,"main-mini")?;wait_for(||Ok(mini.is_visible()?&&!main.is_visible()?)).await?;
  click(&mini,"mini-quit")?;Ok(())
 }
