@@ -60,3 +60,10 @@ Validate clean/migrated startup, portable cache isolation, all dashboard section
 ## v0.6.2 UX acceptance
 
 Follow [the screen-by-screen UX roadmap](UX_REDESIGN_0.6.2.md). Verify both themes and EN/RU at minimum size, default size, maximized and different DPI; explicitly test real provider setup, mini transparency and mouse drag, storage Copy/Open, profile save/discard and no persistent startup message. Keep existing shared-parent and update checks.
+
+## v0.8.1 — visual polish (#50)
+
+- [ ] Windows 10 and 11: compare the main and mini window over a patterned desktop, verify native transparency/blur and solid fallback with OS transparency disabled, both themes, keyboard focus, resize edges, snap, minimize/restore, maximize/restore, native close-to-tray and guarded exit. Measure interactive/idle CPU and RAM; compare HomeRun and lgg.github.io references.
+- [ ] At 640/660/760/900/1000 logical px, use sidebar collapse/expand, keyboard navigation and temporary hover expansion; verify no extra horizontal scroll, persistent preference, long RU/EN strings and responsive input/Browse layouts. Review dropdown and disclosure states and all pages visually.
+- [ ] Mini: verify larger borderless controls, inline hover labels without native tooltip, all display options, click-through and recovery from tray, gestures and sustained idle. Tray: verify centered identity, taskbar each edge with auto-hide enabled/disabled, negative monitor coordinates, mixed DPI and panel resizing without clipping.
+- [ ] Record real environment and screenshots without credentials or unrelated desktop content. The WebView2 CI screenshots are separate from physical compositor and mixed-monitor proof.
