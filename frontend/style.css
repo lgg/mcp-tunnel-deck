@@ -84,11 +84,11 @@ details[open]>summary{border-bottom:1px solid var(--line);margin-bottom:10px}
 .sidebar-collapsed .sidebar button{justify-content:center;padding:8px 0}
 .sidebar-collapsed .sidebar .bottom .button-label{display:block;font-size:10px}
 @media(min-width:761px){
- .shell.sidebar-collapsed.sidebar-hover:has(.sidebar:hover),.shell.sidebar-collapsed.sidebar-hover:has(.sidebar:focus-visible),.shell.sidebar-collapsed.sidebar-hover:has(.sidebar :focus-visible){--rail:208px}
- .sidebar-collapsed.sidebar-hover:is(:hover,:focus-within) .sidebar:is(:hover,:has(:focus-visible)) .brand{grid-template-columns:30px minmax(0,1fr) 28px;grid-template-rows:1fr;justify-items:initial;gap:7px}
- .sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:has(:focus-visible)) #sidebar-collapse{grid-column:3;grid-row:1}
- .sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:has(:focus-visible)) .brand-text,.sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:has(:focus-visible)) .button-label:not(.sr-only){display:block;animation:rail-label-in 200ms ease both}
- .sidebar-collapsed.sidebar-hover .sidebar:is(:hover,:has(:focus-visible)) button{justify-content:flex-start;padding:8px}
+ .shell.sidebar-collapsed.sidebar-hover:not(.rail-suppress):has(.sidebar:hover),.shell.sidebar-collapsed.sidebar-hover:not(.rail-suppress):has(.sidebar:focus-visible),.shell.sidebar-collapsed.sidebar-hover:not(.rail-suppress):has(.sidebar :focus-visible){--rail:208px}
+ .sidebar-collapsed.sidebar-hover:not(.rail-suppress):is(:hover,:focus-within) .sidebar:is(:hover,:has(:focus-visible)) .brand{grid-template-columns:30px minmax(0,1fr) 28px;grid-template-rows:1fr;justify-items:initial;gap:7px}
+ .sidebar-collapsed.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) #sidebar-collapse{grid-column:3;grid-row:1}
+ .sidebar-collapsed.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .brand-text,.sidebar-collapsed.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .button-label:not(.sr-only){display:block;animation:rail-label-in 200ms ease both}
+ .sidebar-collapsed.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) button{justify-content:flex-start;padding:8px}
 }
 @keyframes rail-label-in{0%,30%{opacity:0}100%{opacity:1}}
 @media(max-width:900px){.shell:not(.sidebar-collapsed){--rail:184px}}
@@ -281,3 +281,26 @@ body.light .glass-choice-popup{background:linear-gradient(145deg,#ffffffcf,#ffff
 .glass-choice-option[aria-disabled=true]{opacity:.38;cursor:not-allowed}
 @media(prefers-reduced-motion:reduce){.glass-choice,.glass-choice>.icon,.glass-choice-popup{transition:none!important;animation:none!important}}
 @media(prefers-reduced-transparency:reduce){.glass-choice-popup{background:var(--panel)!important;backdrop-filter:none}}
+
+/* Keep the compact viewport usable: temporary rail expansion overlays rather
+   than squeezing the workspace below its supported layout width. */
+@media(max-width:760px){
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar{position:relative;z-index:5;width:64px;transition:width 220ms cubic-bezier(.2,.8,.2,1)}
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)){width:208px;background:var(--side);box-shadow:8px 0 25px #0003}
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .brand{display:flex;justify-content:flex-start;gap:8px}
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .brand-text,.shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) .button-label:not(.sr-only){display:block;animation:rail-label-in 200ms ease both}
+ .shell.sidebar-hover:not(.rail-suppress) .sidebar:is(:hover,:has(:focus-visible)) button{justify-content:flex-start;padding:8px}
+}
+@media(prefers-reduced-motion:reduce){.shell .sidebar{transition:none!important}}
+/* Chromium/WebView2 versions supporting disclosure content interpolation also
+   animate closing; older engines keep the native disclosure semantics. */
+@supports selector(details::details-content){
+ details{interpolate-size:allow-keywords}
+ details::details-content{block-size:0;overflow:clip;transition:block-size 220ms cubic-bezier(.2,.8,.2,1),content-visibility 220ms allow-discrete}
+ details[open]::details-content{block-size:auto}
+ @media(prefers-reduced-motion:reduce){details::details-content{transition:none}}
+}
+body.aux:not(.native-glass) .mini,body.aux:not(.native-glass) .tray{background:var(--panel)!important;backdrop-filter:none}
+.tray .rows{max-height:80px}
+.tray .tray-pass-control button{min-height:32px;padding:5px 8px}
+.tray>.row button{min-height:30px}
