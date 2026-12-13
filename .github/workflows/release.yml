@@ -1,13 +1,12 @@
 name: Windows x64 Portable release
-# Final v0.8.0 verification: exact PR #49, real pinned router protocol, Windows GUI and portable release.
-# Verify runtime snapshot contention fix after release gate 49040975755.
+# Final v0.8.1 verification: exact PR #51, full existing tests, visual regressions and verified portable release.
 
 on:
   workflow_dispatch:
   push:
     branches:
       - 'release/v*'
-      - 'feature/hybrid-router-48'
+      - 'feature/visual-polish-50'
     paths:
       - .github/workflows/release.yml
 
@@ -20,7 +19,7 @@ permissions:
 
 jobs:
   windows:
-    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/hybrid-router-48')
+    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/visual-polish-50')
     runs-on: windows-2022
     timeout-minutes: 90
     permissions:
@@ -55,13 +54,20 @@ jobs:
           path: dist/out/*
           if-no-files-found: error
           retention-days: 30
+      - name: Upload WebView2 visual evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-visual-smoke
+          path: dist/visual-smoke/*.png
+          if-no-files-found: error
+          retention-days: 30
       - name: Remove disposable fixtures
         if: always()
         run: ./scripts/windows-release-gate.ps1 -Phase Cleanup
 
   publish:
     needs: windows
-    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/hybrid-router-48')
+    if: github.repository == 'lgg/mcp-tunnel-deck' && (startsWith(github.ref, 'refs/heads/release/v') || github.ref == 'refs/heads/feature/visual-polish-50')
     runs-on: windows-2022
     timeout-minutes: 10
     permissions:
