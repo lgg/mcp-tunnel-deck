@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - 'release/v*'
+      - 'feature/visual-polish-50'
     paths:
       - .github/workflows/release.yml
 
@@ -36,12 +37,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-reuse.cjs plan
+      - name: Parse release scripts before any Windows job
+        shell: pwsh
+        run: |
+          Get-ChildItem scripts/*.ps1 | ForEach-Object {
+            $tokens=$null; $errors=$null
+            $null=[System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { $errors | ForEach-Object { Write-Host $_.Message }; throw 'Invalid PowerShell release script' }
+          }
 
   build:
     needs: plan
     if: needs.plan.outputs.done == 'false'
     runs-on: ${{ needs.plan.outputs.run != '' && 'ubuntu-latest' || 'windows-2022' }}
     timeout-minutes: 90
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     permissions:
       contents: read
       actions: read
@@ -64,7 +75,7 @@ jobs:
         if: needs.plan.outputs.run != ''
         shell: bash
         run: node scripts/release-reuse.cjs verify dist/out HEAD '${{ needs.plan.outputs.tag }}'
-      - name: Validate release, PowerShell syntax and toolchain
+      - name: Validate release and toolchain
         if: needs.plan.outputs.run == ''
         env:
           GH_TOKEN: ${{ github.token }}

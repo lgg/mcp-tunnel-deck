@@ -104,7 +104,7 @@ cargo test --locked --target x86_64-pc-windows-msvc --release --all-targets --fe
 cargo build --locked --release --bin mcp-tunnel-deck # standalone development build only
 ```
 
-Release automation runs on GitHub-hosted Windows x64 (`windows-2022`). One release-profile Cargo test invocation builds the integration-test executable and application; the exact resulting application is packaged once and subjected to native GUI and updater smoke tests. The publication job consumes the verified ZIP and checksum without recompiling or retesting. No ordinary push, merge, or tag triggers another build. Linux/macOS jobs are deferred.
+Release automation runs on GitHub-hosted Windows x64 (`windows-2022`). One release-profile Cargo test invocation builds the integration-test executable and application; the exact resulting application is packaged once and subjected to native GUI and updater smoke tests. The verified ZIP is retained before GUI/updater tests. Independent jobs reuse compatible content and prior successful gates; the publication job consumes the same ZIP and checksum. No ordinary push, merge, documentation-only change, or tag requires another build. See [CI release policy](docs/ci-release-policy.md). Linux/macOS jobs are deferred.
 
 ## Support & contributions
 

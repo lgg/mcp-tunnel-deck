@@ -24,7 +24,7 @@ Streamable HTTP and legacy SSE use explicit loopback URLs and distinguish auth-r
 
 The release gate uses GitHub-hosted Windows x64 (windows-2022), an interactive desktop session (not Session 0), x64 MSVC Rust/Cargo and Git. The release gate uses disposable private directories and default/no live profiles; never point test fixtures at your production MCP configuration. Windows PowerShell 5.1 and built-in .NET ACL APIs are used without depending on the PowerShell Security module inherited from PowerShell 7. The publication stage uses GitHub API and the checked artifact, not Linux tools or a second compilation. The repository token is scoped by job. If publication fails, rerun only the failed publication job.
 
-The Windows gate is implemented in `scripts/windows-release-gate.ps1`. It validates all release script syntax, checks the open PR and source SHA, and only then creates a private fixture root. Cargo's integration test targets produce the ordinary executable for packaging. No build is repeated in publication. The runner user needs Rust/Cargo on PATH or in `%USERPROFILE%\.cargo\bin` and a working x64 MSVC build environment. The workflow never installs system dependencies or changes the runner account.
+The Windows gate is implemented in `scripts/windows-release-gate.ps1`. The lightweight plan validates all release script syntax before Windows work. Preflight checks the open PR and functional build inputs, then creates a private fixture root. Cargo's integration test targets produce the ordinary executable for packaging. No build is repeated in publication. The runner user needs Rust/Cargo on PATH or in `%USERPROFILE%\.cargo\bin` and a working x64 MSVC build environment. The workflow never installs system dependencies or changes the runner account.
 
 Process lifecycle regression fixtures separately verify dropping the supervisor, root-process crashes, dependency loss, explicit stop and cancellation of a session runner. Only the spawned job is terminated; the unrelated-process fixture verifies external processes are preserved.
 
@@ -61,7 +61,7 @@ Validate clean/migrated startup, portable cache isolation, all dashboard section
 
 Follow [the screen-by-screen UX roadmap](UX_REDESIGN_0.6.2.md). Verify both themes and EN/RU at minimum size, default size, maximized and different DPI; explicitly test real provider setup, mini transparency and mouse drag, storage Copy/Open, profile save/discard and no persistent startup message. Keep existing shared-parent and update checks.
 
-## v0.8.1 — visual polish (#50)
+## v0.8.2 — visual polish (#50)
 
 - [ ] Windows 10 and 11: compare the main and mini window over a patterned desktop, verify native transparency/blur and solid fallback with OS transparency disabled, both themes, keyboard focus, resize edges, snap, minimize/restore, maximize/restore, native close-to-tray and guarded exit. Measure interactive/idle CPU and RAM; compare HomeRun and lgg.github.io references.
 - [ ] At 640/660/760/900/1000 logical px, use sidebar collapse/expand, keyboard navigation and temporary hover expansion; verify no extra horizontal scroll, persistent preference, long RU/EN strings and responsive input/Browse layouts. Review dropdown and disclosure states and all pages visually.

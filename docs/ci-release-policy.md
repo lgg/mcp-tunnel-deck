@@ -8,10 +8,12 @@ Publication validates the actual proposed merge and merged contents, not commit 
 
 Use the release workflow's manual dispatch for the final candidate; master dispatch only reuses existing artifacts (or no-ops for an already-published identical version). Release branch workflow edits may also trigger the final gate. Do not start a build after merge, after a docs-only change, or to recover failed publication. If the artifact expired and no release exists, a rebuild is unavoidable; if functional inputs changed, validate the new content.
 
-The existing v0.8.1 run 49064713581 passed 208 Rust tests and packaging but failed GUI layout and did not upload the ZIP under the old workflow. That historical artifact cannot be recovered through Actions. Fix the real GUI defect before starting the new release gate.
+The existing v0.8.1 run 49064713581 passed 208 Rust tests and packaging but failed GUI layout and did not upload the ZIP under the old workflow. That historical artifact cannot be recovered through Actions. The v0.8.2 candidate addresses the compact layout and starts the new release gate; v0.8.1 was never published.
 
 Reusing an artifact and recording already-passed stages use lightweight Linux jobs, not Windows runners. Existing release tags remain immutable; an existing compatible draft is resumed without rebuilding. The policy tests create a disposable Git repository and exercise real docs-only commits/merges and ZIP checksum checks.
 
 A PR head moving to a documentation-only commit while the workflow is queued is also accepted: preflight compares its functional inputs, rather than requiring the same SHA. Checkout SHA and artifact SHA remain provenance, not rebuild keys.
 
 Publication also compares the current run's verification recipes with the proposed merged content, so changing a test while the release is in progress cannot silently inherit a stale result. The next run still reuses the compatible ZIP and unchanged stage results.
+
+The lightweight plan parses every PowerShell release script before Windows jobs start. A publication script error is caught without allocating a Windows build runner.
