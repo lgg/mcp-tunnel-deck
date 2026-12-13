@@ -20,6 +20,10 @@
 
 ---
 
+### Desktop interface
+
+TunnelDeck uses a frameless Tauri/WebView2 window with integrated window controls, a responsive sidebar, a compact transparent mini widget and a tray popup. The glass material uses Windows compositor blur where supported and in-document optical highlights; reduced transparency or an unavailable compositor keeps a clean solid surface. Click-through lets mouse clicks reach windows underneath the mini widget; restore interaction from the tray. See [desktop behavior and acceptance](docs/windows-shell.md).
+
 ## First launch on a clean Windows PC
 
 Open **Welcome**, choose or skip each of the five MCP adapters, follow its official download links, refresh detection after installing prerequisites and check its actual endpoint. Only then configure the selected MCPs' linked tunnels using the OpenAI tunnel ID and runtime API key. The wizard keeps non-secret progress on disk; credentials stay in the local DPAPI vault. The dashboard groups local MCPs and linked tunnels; stopping a tunnel preserves the MCP, and the optional stop-pair policy is unchecked by default. BrowserOS can be monitored without closing its windows. See [the complete first-run procedure](docs/FIRST_RUN_0.6.3.md).
