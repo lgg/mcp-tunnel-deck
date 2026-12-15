@@ -350,20 +350,22 @@ pub fn pick_directory(owner:usize)->Result<Option<PathBuf>>{
  let dir=PathBuf::from(std::ffi::OsString::from_wide(&path[..end]));anyhow::ensure!(dir.is_absolute()&&crate::sessions::plain_directory(&dir),"Choose an existing filesystem directory");Ok(Some(dir))
 }
 #[cfg(windows)]
-pub fn pick_executable(owner:usize)->Result<Option<PathBuf>>{pick_local_file(owner,false)}
+pub fn pick_executable(owner:usize)->Result<Option<PathBuf>>{pick_local_file(owner,"exe")}
 #[cfg(windows)]
-pub fn pick_archive(owner:usize)->Result<Option<PathBuf>>{pick_local_file(owner,true)}
+pub fn pick_archive(owner:usize)->Result<Option<PathBuf>>{pick_local_file(owner,"zip")}
 #[cfg(windows)]
-fn pick_local_file(owner:usize,archive:bool)->Result<Option<PathBuf>>{
+pub fn pick_script(owner:usize)->Result<Option<PathBuf>>{pick_local_file(owner,"js")}
+#[cfg(windows)]
+fn pick_local_file(owner:usize,kind:&str)->Result<Option<PathBuf>>{
  use std::os::windows::ffi::OsStringExt;
  use windows_sys::Win32::UI::Controls::Dialogs::{OPENFILENAMEW,GetOpenFileNameW,CommDlgExtendedError,OFN_EXPLORER,OFN_FILEMUSTEXIST,OFN_PATHMUSTEXIST,OFN_NOCHANGEDIR};
- let filter:Vec<u16>=(if archive{"ZIP archive (*.zip)\0*.zip\0\0"}else{"Executable (*.exe)\0*.exe\0\0"}).encode_utf16().collect();
+ let filter:Vec<u16>=(match kind{"zip"=>"ZIP archive (*.zip)\0*.zip\0\0","js"=>"JavaScript entry point (*.js;*.mjs;*.cjs)\0*.js;*.mjs;*.cjs\0\0",_=>"Executable (*.exe)\0*.exe\0\0"}).encode_utf16().collect();
  let mut buffer=vec![0u16;32768];
  let mut data:OPENFILENAMEW=unsafe{std::mem::zeroed()};
  data.lStructSize=std::mem::size_of::<OPENFILENAMEW>() as u32;data.hwndOwner=owner as _;data.lpstrFilter=filter.as_ptr();data.lpstrFile=buffer.as_mut_ptr();data.nMaxFile=buffer.len() as u32;data.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
  if unsafe{GetOpenFileNameW(&mut data)}==0{let code=unsafe{CommDlgExtendedError()};if code==0{return Ok(None);}bail!("Windows file picker error: {code}");}
  let end=buffer.iter().position(|v|*v==0).context("Invalid file path")?;
- let path=PathBuf::from(std::ffi::OsString::from_wide(&buffer[..end]));if archive{anyhow::ensure!(path.is_absolute()&&crate::sessions::plain_file(&path)&&path.extension().is_some_and(|v|v.eq_ignore_ascii_case("zip")),"Choose a regular local ZIP archive");Ok(Some(path.canonicalize()?))}else{Ok(Some(validate_provider_executable("custom",&path)?))}
+ let path=PathBuf::from(std::ffi::OsString::from_wide(&buffer[..end]));if kind=="zip"{anyhow::ensure!(path.is_absolute()&&crate::sessions::plain_file(&path)&&path.extension().is_some_and(|v|v.eq_ignore_ascii_case("zip")),"Choose a regular local ZIP archive");Ok(Some(path.canonicalize()?))}else if kind=="js"{anyhow::ensure!(path.is_absolute()&&crate::sessions::plain_file(&path)&&path.extension().is_some_and(|v|["js","mjs","cjs"].iter().any(|e|v.eq_ignore_ascii_case(e))),"Choose a regular local JavaScript file");Ok(Some(path.canonicalize()?))}else{Ok(Some(validate_provider_executable("custom",&path)?))}
 }
 pub fn validate_provider_executable(kind:&str,path:&Path)->Result<PathBuf>{
  if !path.is_absolute()||!crate::sessions::plain_file(path){bail!("Choose an existing executable at an absolute path");}

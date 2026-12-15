@@ -18,6 +18,8 @@ const UV_ASSET:&str="uv-x86_64-pc-windows-msvc.zip";
 const UV_SHA:&str="acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c";
 const UV_SIZE:u64=16060919;
 const UV_ID:u64=869648563;
+const MOBILE_TAG:&str="1.0.21";
+const MOBILE_SCRIPT:&str="node_modules/@mobilenext/mobile-mcp/lib/index.js";
 const NODE_TAG:&str="v22.24.0";
 const NODE_ASSET:&str="node-v22.24.0-win-x64.zip";
 // Reviewed from https://nodejs.org/dist/v22.24.0/SHASUMS256.txt.
@@ -353,7 +355,7 @@ pub struct InstalledComponent{pub kind:String,pub tag:String,pub directory:PathB
 impl InstalledComponent{
  fn key(&self)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(self)?)))}
  fn validate(&self)->Result<()>{
-  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"python.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),"uv"=>("TunnelDeck-uv",UV_TAG,"uvx.exe"),"node"=>("TunnelDeck-node",NODE_TAG,"node.exe"),"native-zip"=>{
+  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"python.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),"uv"=>("TunnelDeck-uv",UV_TAG,"uvx.exe"),"node"=>("TunnelDeck-node",NODE_TAG,"node.exe"),"mobile-mcp"=>("TunnelDeck-mobile-mcp",MOBILE_TAG,"index.js"),"native-zip"=>{
    let tag=self.tag.as_str();anyhow::ensure!(tag.len()==88&&tag.starts_with("sha256-")&&tag.is_ascii()&&tag.as_bytes()[71]==b'-'&&tag[7..71].bytes().all(|b|b.is_ascii_hexdigit())&&tag[72..].bytes().all(|b|b.is_ascii_hexdigit()),"Invalid native archive identity");
    let exe=self.executable.file_name().and_then(|v|v.to_str()).context("Missing native executable name")?;validate_native_name(exe)?;("TunnelDeck-native",tag,exe)
   },_=>bail!("Unknown managed component")};
@@ -361,11 +363,11 @@ impl InstalledComponent{
   let name=self.directory.file_name().and_then(|s|s.to_str()).context("Invalid installation directory")?;
   anyhow::ensure!(name==tag||name.strip_prefix(format!("{tag}-repair-").as_str()).is_some_and(|s|s.len()==32&&s.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid version directory");
   anyhow::ensure!(self.executable.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case(exe))&&self.executable.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&self.tree.get(&self.executable).is_some_and(Option::is_some),"Invalid executable entry");
-  anyhow::ensure!(!self.tree.is_empty()&&self.tree.len()<=if matches!(self.kind.as_str(),"router"|"node"){30000}else{1024}&&self.tree.iter().all(|(p,d)|!p.as_os_str().is_empty()&&p.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&d.as_ref().is_none_or(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid installation manifest");
+  anyhow::ensure!(!self.tree.is_empty()&&self.tree.len()<=if matches!(self.kind.as_str(),"router"|"node"|"mobile-mcp"){30000}else{1024}&&self.tree.iter().all(|(p,d)|!p.as_os_str().is_empty()&&p.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&d.as_ref().is_none_or(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid installation manifest");
   Ok(())
  }
  pub fn binary(&self)->PathBuf{self.directory.join(&self.executable)}
- fn actual_tree(&self)->Result<ComponentTree>{if matches!(self.kind.as_str(),"router"|"node"){installed_tree_with_limit(&self.directory,30000,1024*1024*1024)}else{installed_tree(&self.directory)}}
+ fn actual_tree(&self)->Result<ComponentTree>{if matches!(self.kind.as_str(),"router"|"node"|"mobile-mcp"){installed_tree_with_limit(&self.directory,30000,1024*1024*1024)}else{installed_tree(&self.directory)}}
  pub fn intact(&self)->bool{self.validate().is_ok()&&self.actual_tree().is_ok_and(|actual|actual==self.tree)}
 }
 fn validate_native_name(name:&str)->Result<()>{
@@ -415,7 +417,7 @@ fn register_component(data:&Path,kind:&str,tag:&str,directory:&Path,relative:&Pa
  let component=InstalledComponent{kind:kind.into(),tag:tag.into(),directory:directory.to_owned(),executable:relative.to_owned(),tree};component.validate()?;
  let root=data.join("hybrid-installations");crate::platform::secure_private_directory(&root)?;
  let key=component.key()?;let bytes=serde_json::to_vec(&component)?;
- anyhow::ensure!(bytes.len()<=if matches!(kind,"router"|"node"){8*1024*1024}else{512*1024},"Installation manifest exceeds limit");
+ anyhow::ensure!(bytes.len()<=if matches!(kind,"router"|"node"|"mobile-mcp"){8*1024*1024}else{512*1024},"Installation manifest exceeds limit");
  if !root.join(format!("{key}.json")).exists(){anyhow::ensure!(fs::read_dir(&root)?.take(257).count()<256,"Too many managed installation records; remove unused versions first");}
  crate::config::atomic_write(&root.join(format!("{key}.json")),&bytes)
 }
@@ -522,6 +524,43 @@ async fn managed_node_official_archive_and_reuse(){
  let first=components(&data).unwrap();assert_eq!(first.len(),1);assert!(first[0].1.intact());
  assert_eq!(install_node(dir.path(),&data).await.unwrap(),node);
  let mut config=crate::config::Config::default();config.profiles=vec![crate::config::Profile{id:"node-fixture".into(),name:"Node".into(),mode:crate::config::LaunchMode::Direct,executable:node.to_string_lossy().into_owned(),..Default::default()}];
- let usage=component_usage(&data,&config).unwrap();assert_eq!(usage.len(),1);assert!(usage[0].bytes.unwrap()>1024*1024);assert_eq!(usage[0].references,vec!["node-fixture"]);assert!(remove_component(&data,&first[0].0,&config).is_err());config.profiles.clear();
+ let usage=component_usage(&data,&config).unwrap();assert_eq!(usage.len(),1);assert!(usage[0].bytes.unwrap()>1024*1024);assert_eq!(usage[0].references,vec!["node-fixture"]);assert!(remove_component(&data,&first[0].0,&config).is_err());
+ let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let port=listener.local_addr().unwrap().port();drop(listener);
+ let profile=crate::adapter::node_profile_with_adb(crate::config::Profile{id:"mobile-fixture".into(),name:"Mobile MCP".into(),..Default::default()},&node,port,false,false,false,None).await.unwrap();
+ let profile=crate::adapter::prepared_mobile_profile(profile,&data,None).await.unwrap();let script=PathBuf::from(&profile.args[0]);assert!(script.is_file());assert_eq!(profile.args[1],"--listen");
+ let reused=crate::adapter::prepared_mobile_profile(profile.clone(),&data,None).await.unwrap();assert_eq!(reused.args,profile.args);
+ let mut supervisor=crate::supervisor::Supervisor::new(profile.clone());let vault=crate::vault::DpapiVault::new(data.join("secrets"));supervisor.request_start();supervisor.tick(&crate::gate::Gate::Disabled,true,false,None,&vault).await;assert!(supervisor.pid().is_some());
+ let start=std::time::Instant::now();let tools=loop{if let Ok(tools)=crate::refresh_tools::probe(&profile,&data).await{break tools;}supervisor.tick(&crate::gate::Gate::Disabled,true,false,None,&vault).await;assert!(start.elapsed()<Duration::from_secs(30)&&supervisor.pid().is_some(),"Mobile MCP failed: {}",supervisor.detail);tokio::time::sleep(Duration::from_millis(200)).await;};
+ assert!(tools.keys().any(|name|name.contains("list_available_devices")||name.contains("list_devices")),"Mobile MCP tool inventory missing device enumeration");eprintln!("Verified {} Mobile MCP tools",tools.len());supervisor.stop().await;
+ config.profiles.push(profile);let rows=component_usage(&data,&config).unwrap();let mobile=rows.iter().find(|r|r.kind=="mobile-mcp").unwrap();assert_eq!(mobile.references,vec!["mobile-fixture"]);assert!(remove_component(&data,&mobile.key,&config).is_err());let key=mobile.key.clone();config.profiles.clear();remove_component(&data,&key,&config).unwrap();assert!(!script.exists());
  remove_component(&data,&first[0].0,&config).unwrap();assert!(!node.exists());assert!(components(&data).unwrap().is_empty());
+}
+
+/// Install the reviewed stock package in a private, versioned directory.
+/// Lifecycle scripts are disabled; start Node directly, not npx on every boot.
+pub async fn install_mobile_package(selected:&Path,data:&Path,node:&Path)->Result<PathBuf>{
+ anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing, writable installation directory");
+ verify_managed_binary(data,node)?;
+ crate::adapter::prerequisite_versions("mobile-mcp",node).await?;
+ let root=selected.join("TunnelDeck-mobile-mcp");crate::platform::secure_private_directory(&root)?;
+ for (_,row) in components(data)?{
+  if row.kind=="mobile-mcp"&&row.directory.parent()==Some(root.as_path())&&row.intact(){return Ok(row.binary());}
+ }
+ let scratch=tempfile::tempdir_in(&root)?;let stage=scratch.path().join("package");crate::platform::secure_private_directory(&stage)?;
+ let config=scratch.path().join("user.npmrc");let global=scratch.path().join("global.npmrc");crate::config::atomic_write(&config,b"")?;crate::config::atomic_write(&global,b"")?;
+ let npm=node.parent().context("Missing Node directory")?.join("node_modules/npm/bin/npm-cli.js");
+ anyhow::ensure!(crate::sessions::plain_file(&npm),"Node distribution lacks npm");
+ let mut cmd=tokio::process::Command::new(node);cmd.arg(crate::adapter::node_script_arg(&npm)).arg("--prefix").arg(&stage).arg("--cache").arg(scratch.path().join("cache")).arg("--userconfig").arg(&config).arg("--globalconfig").arg(&global).args(["--registry","https://registry.npmjs.org/","install","--save-exact","--ignore-scripts","--no-audit","--no-fund","--omit=dev","--no-bin-links","--package-lock",crate::adapter::MOBILE_PACKAGE]).current_dir(&stage);
+ cmd.env_clear();for key in ["SystemRoot","WINDIR","TEMP","TMP","USERPROFILE","HOME","APPDATA","LOCALAPPDATA","COMSPEC","PATH","PATHEXT","HOMEDRIVE","HOMEPATH"]{if let Some(value)=std::env::var_os(key){cmd.env(key,value);}}
+ let out=crate::tunnel::bounded_output(cmd,1024*1024,Duration::from_secs(300)).await?;
+ anyhow::ensure!(out.status.success(),"Mobile MCP package installation failed; check npm connectivity and disk space");
+ let package=stage.join("node_modules/@mobilenext/mobile-mcp/package.json");
+ anyhow::ensure!(crate::sessions::plain_file(&package)&&fs::metadata(&package)?.len()<1024*1024,"Missing Mobile MCP package metadata");
+ let meta:serde_json::Value=serde_json::from_slice(&fs::read(package)?)?;
+ anyhow::ensure!(meta["name"].as_str()==Some("@mobilenext/mobile-mcp")&&meta["version"].as_str()==Some(MOBILE_TAG),"Unexpected Mobile MCP package version");
+ let script=stage.join(MOBILE_SCRIPT);crate::adapter::verify_mobile_script(node,&script).await?;
+ let tree=installed_tree_with_limit(&stage,30000,1024*1024*1024)?;
+ let initial=root.join(MOBILE_TAG);let target=if fs::symlink_metadata(&initial).is_ok(){root.join(format!("{MOBILE_TAG}-repair-{}",uuid::Uuid::new_v4().simple()))}else{initial};
+ fs::rename(&stage,&target)?;register_component(data,"mobile-mcp",MOBILE_TAG,&target,Path::new(MOBILE_SCRIPT),tree)?;
+ Ok(target.join(MOBILE_SCRIPT))
 }

@@ -135,7 +135,7 @@ pub async fn node_profile_with_adb(mut p:Profile,node:&Path,port:u16,restart:boo
  let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(5)).await?;
  let version=semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('v')).context("Unrecognized Node.js version")?;
  if !output.status.success()||version.major<if android{22}else{20}{bail!("Node.js version is too old");}
- let mut cmd=tokio::process::Command::new(&node);cmd.arg(&npx).arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(5)).await?;if !output.status.success()||semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim()).is_err(){bail!("Unable to verify NPX");}
+ let mut cmd=tokio::process::Command::new(&node);cmd.arg("node_modules/npm/bin/npx-cli.js").arg("--version").current_dir(node.parent().context("Node.js directory missing")?);let output=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(8)).await?;if !output.status.success()||semver::Version::parse(String::from_utf8_lossy(&output.stdout).trim()).is_err(){bail!("Unable to verify NPX");}
  let endpoint=format!("http://127.0.0.1:{port}/mcp");
  // Rebuild the explicitly selected built-in launch profile. Replace its old environment and probe token, preserving dependencies.
  p.env.clear();p.secret_env.clear();p.probe_auth_secret.clear();p.endpoint=endpoint;p.mode=LaunchMode::Direct;p.browser_watch=false;p.executable=node.to_string_lossy().into_owned();
@@ -223,10 +223,36 @@ pub async fn prerequisite_versions(kind:&str,path:&Path)->Result<PrerequisiteVer
   result.uvx=Some(checked_version(&path,&["--version"]).await?);
  }else{
   if !path.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("node.exe")){bail!("Select node.exe");}
-  let npx=candidate(&path.parent().context("Node.js directory missing")?.join("node_modules/npm/bin/npx-cli.js")).context("NPX is missing")?;
+  let _npx=candidate(&path.parent().context("Node.js directory missing")?.join("node_modules/npm/bin/npx-cli.js")).context("NPX is missing")?;
   let version=checked_version(&path,&["--version"]).await?;
   let parsed=semver::Version::parse(version.trim_start_matches('v'))?;let minimum=if kind=="desktop-commander"{semver::Version::new(22,12,0)}else if kind=="android-us-all"{semver::Version::new(22,0,0)}else{semver::Version::new(20,0,0)};
   if parsed<minimum{bail!("Node.js version does not meet the adapter requirement");}
-  let npx=checked_version(&path,&[npx.to_str().context("NPX path is not Unicode")?,"--version"]).await?;semver::Version::parse(&npx)?;result.node=Some(version);result.npx=Some(npx);
+  let mut cmd=tokio::process::Command::new(&path);cmd.arg("node_modules/npm/bin/npx-cli.js").arg("--version").current_dir(path.parent().context("Node.js directory missing")?);let out=crate::tunnel::bounded_output(cmd,1024,std::time::Duration::from_secs(8)).await?;anyhow::ensure!(out.status.success(),"NPX version check failed");let npx=String::from_utf8_lossy(&out.stdout).trim().to_owned();semver::Version::parse(&npx)?;result.node=Some(version);result.npx=Some(npx);
  }Ok(result)
+}
+
+/// Node/npm on Windows can mishandle verbatim drive paths passed as JS arguments.
+/// Preserve other paths (including UNC and long paths) rather than changing identity.
+pub(crate) fn node_script_arg(path:&Path)->std::path::PathBuf{
+ #[cfg(windows)]if let Some(s)=path.to_str(){if let Some(rest)=s.strip_prefix(r"\\?\"){let b=rest.as_bytes();if b.len()<260&&b.len()>=3&&b[0].is_ascii_alphabetic()&&b[1]==b':'&&b[2]==b'\\'{return rest.into();}}}
+ path.to_owned()
+}
+/// Validate a user-selected stock or patched CLI without starting a device session.
+pub async fn verify_mobile_script(node:&Path,script:&Path)->Result<()>{
+ anyhow::ensure!(script.is_absolute()&&crate::sessions::plain_file(script)&&script.extension().is_some_and(|s|["js","mjs","cjs"].iter().any(|e|s.eq_ignore_ascii_case(e))),"Select an existing Mobile MCP JavaScript entry point");
+ let mut cmd=tokio::process::Command::new(node);cmd.arg(node_script_arg(script)).arg("--help").current_dir(script.parent().context("Missing script directory")?);
+ let output=crate::tunnel::bounded_output(cmd,256*1024,std::time::Duration::from_secs(30)).await?;
+ anyhow::ensure!(output.status.success()&&String::from_utf8_lossy(&output.stdout).contains("--listen"),"Selected Mobile MCP entry point does not support the reviewed HTTP CLI");
+ Ok(())
+}
+pub async fn prepared_mobile_profile(mut profile:Profile,root:&Path,script:Option<&Path>)->Result<Profile>{
+ let node=std::path::PathBuf::from(&profile.executable);
+ let script=match script{
+  Some(script)=>{crate::updates::verify_managed_binary(root,script)?;verify_mobile_script(&node,script).await?;script.canonicalize()?},
+  None=>{let install=root.parent().context("Missing workspace")?.join("runtimes");crate::platform::secure_private_directory(&install)?;crate::updates::install_mobile_package(&install,root,&node).await?}
+ };
+ let port=profile.endpoint_url()?.port().context("Missing Mobile MCP port")?;
+ profile.args=vec![node_script_arg(&script).to_string_lossy().into_owned(),"--listen".into(),format!("127.0.0.1:{port}")];
+ let state=root.parent().context("Missing workspace")?.join("runtime-state");crate::platform::secure_private_directory(&state)?;let cwd=state.join(&profile.id);crate::platform::secure_private_directory(&cwd)?;
+ profile.cwd=Some(cwd);profile.validate()?;Ok(profile)
 }
