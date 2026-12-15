@@ -938,4 +938,12 @@
   "catalog_category_desktop": "Рабочий стол",
   "catalog_hint_windows-mcp": "Управление интерактивным рабочим столом Windows. Явные разрешения и аутентифицированный туннель.",
   "catalog_install_windows-mcp": "Пошаговая настройка Windows MCP 0.9.1: имеющийся или проверенный portable uv, Python 3.14 и зависимости."
+,
+  "topology_aggregated_ui": "Объединённые маршруты",
+  "topology_direct_ui": "Прямые маршруты",
+  "topology_unlinked_sources_ui": "MCP без маршрута",
+  "topology_no_sources_ui": "Нет настроенных источников",
+  "catalog_macos_pending_ui": "Только macOS · интеграция ожидается",
+  "catalog_hint_peekaboo": "Рекомендуемый кандидат для macOS. Требуется проверка на Mac; установка на Windows недоступна.",
+  "catalog_install_peekaboo": "Только macOS. Управляемая установка в этом релизе недоступна."
 }

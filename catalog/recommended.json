@@ -233,6 +233,23 @@
       "command": "",
       "hint": "Interactive Windows desktop access. Explicit tools and authenticated tunnel; no automatic desktop actions.",
       "windows_download": ""
+    },
+    {
+      "id": "peekaboo",
+      "name": "Peekaboo",
+      "category": "Desktop",
+      "source": "https://github.com/openclaw/Peekaboo",
+      "install": "https://github.com/openclaw/Peekaboo/blob/main/docs/install.md",
+      "releases": "https://github.com/openclaw/Peekaboo/releases",
+      "windows": "macOS only. Not installable or runnable on Windows.",
+      "macos": "Recommended candidate; live Mac validation and guided integration pending.",
+      "linux": "macOS only.",
+      "prerequisites": [],
+      "endpoint": "",
+      "transport": "stdio",
+      "command": "",
+      "hint": "macOS only — recommended candidate; live validation pending. No managed installation.",
+      "windows_download": ""
     }
   ]
 }

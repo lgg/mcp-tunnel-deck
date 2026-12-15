@@ -938,4 +938,12 @@
   "catalog_category_desktop": "Desktop",
   "catalog_hint_windows-mcp": "Interactive Windows desktop access. Explicit tool grants and authenticated tunnel.",
   "catalog_install_windows-mcp": "Guided Windows MCP 0.9.1 setup; reuse or download verified portable uv, Python 3.14 and dependencies."
+,
+  "topology_aggregated_ui": "Aggregated routes",
+  "topology_direct_ui": "Direct routes",
+  "topology_unlinked_sources_ui": "Unlinked MCP sources",
+  "topology_no_sources_ui": "No configured source found",
+  "catalog_macos_pending_ui": "macOS only · integration pending",
+  "catalog_hint_peekaboo": "Recommended macOS candidate. Live validation pending; Windows installation unavailable.",
+  "catalog_install_peekaboo": "macOS only. Managed installation is not available in this release."
 }
