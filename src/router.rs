@@ -1,4 +1,4 @@
-//! Typed configuration for the pinned upstream MCP proxy. Never copy secrets or
+//! Typed configuration for the managed FastMCP router. Never copy secrets or
 //! arbitrary upstream configuration into a generated proxy file.
 use anyhow::{Context,Result};
 use serde::{Deserialize,Serialize};
@@ -6,19 +6,17 @@ use std::{collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},time::Duration};
 use sha2::{Digest,Sha256};
 use crate::{config::{Config,Profile,LaunchMode},discovery::{self,Origin},vault::SecretProvider};
 
-pub const REPO:&str="joshrotenberg/mcp-proxy";
-pub const TAG:&str="v0.10.1";
-pub const ASSET:&str="mcp-proxy-x86_64-pc-windows-msvc.zip";
-pub const ASSET_SHA256:&str="b2748a29586dc3fe49ed2f0ad67f4e64f3fd1782196b03ec7c493359d16ba4d0";
-pub const ASSET_SIZE:u64=11335168;
-pub const ASSET_ID:u64=834332381;
+pub const TAG:&str="4.2.9";
+pub const PYTHON_VERSION:&str="3.12.13";
+pub const PYTHON_RELATIVE:&str="runtime/cpython-3.12.13-windows-x86_64-none/python.exe";
+const GATEWAY:&str=include_str!("../router/fastmcp_gateway.py");
 pub const INGRESS_ENV:&str="TUNNELDECK_ROUTER_INGRESS_TOKEN";
 const SEPARATOR:&str="__";
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BinaryReceipt{pub path:PathBuf,pub sha256:String,pub tag:String}
 impl BinaryReceipt{
- pub fn validate(&self)->Result<()>{anyhow::ensure!(self.tag==TAG&&self.path.is_absolute()&&self.path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("mcp-proxy.exe"))&&self.sha256.len()==64&&self.sha256.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid pinned router receipt");Ok(())}
+ pub fn validate(&self)->Result<()>{anyhow::ensure!(self.tag==TAG&&self.path.is_absolute()&&self.path.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("python.exe"))&&self.sha256.len()==64&&self.sha256.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid pinned router receipt");Ok(())}
  pub fn register(&self,root:&Path)->Result<()>{self.verify()?;let dir=root.join("router-installations");crate::platform::secure_private_directory(&dir)?;crate::config::atomic_write(&dir.join(self.receipt_name()?),&serde_json::to_vec_pretty(self)?)?;Ok(())}
  fn receipt_name(&self)->Result<String>{Ok(format!("{:x}.json",Sha256::digest(serde_json::to_vec(self)?)))}
  pub fn verify_registered(&self,root:&Path)->Result<()>{self.verify()?;crate::updates::verify_managed_binary(root,&self.path)?;let file=root.join("router-installations").join(self.receipt_name()?);anyhow::ensure!(crate::sessions::plain_file(&file)&&std::fs::metadata(&file)?.len()<=65536,"Verified router installation receipt is missing");let receipt:Self=serde_json::from_slice(&std::fs::read(file)?)?;anyhow::ensure!(&receipt==self,"Router installation receipt mismatch");Ok(())}
@@ -134,21 +132,25 @@ fn write_immutable(root:&Path,extension:&str,bytes:&[u8])->Result<PathBuf>{
 fn read_token(vault:&dyn SecretProvider,reference:&str)->Result<zeroize::Zeroizing<String>>{
  let raw=vault.get(reference)?;let value=std::str::from_utf8(&raw)?;anyhow::ensure!(!value.is_empty()&&value.len()<=4096&&value.bytes().all(|b|b.is_ascii_graphic()),"Invalid router credential");Ok(zeroize::Zeroizing::new(value.to_owned()))
 }
-fn command(plan:&Plan,file:&Path)->tokio::process::Command{
- let mut cmd=tokio::process::Command::new(&plan.binary.path);cmd.arg("--config").arg(file).env_clear();for name in ["SystemRoot","WINDIR","TEMP","TMP"]{if let Some(value)=std::env::var_os(name){cmd.env(name,value);}}cmd
+pub(crate) fn python_command(python:&Path,code:&str)->Result<tokio::process::Command>{
+ let root=python.parent().and_then(Path::parent).and_then(Path::parent).context("Invalid FastMCP runtime layout")?;
+ let mut cmd=tokio::process::Command::new(python);cmd.args(["-I","-B","-c",code]).arg(root.join("packages")).env_clear();for name in ["SystemRoot","WINDIR","TEMP","TMP","USERPROFILE","LOCALAPPDATA","APPDATA"]{if let Some(value)=std::env::var_os(name){cmd.env(name,value);}}cmd.env("FASTMCP_CHECK_FOR_UPDATES","off");Ok(cmd)
+}
+fn command(plan:&Plan,file:&Path,script:&Path)->Result<tokio::process::Command>{
+ let mut cmd=python_command(&plan.binary.path,"import site,sys,runpy; site.addsitedir(sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1),run_name='__main__')")?;cmd.arg(script).arg("--config").arg(file);Ok(cmd)
 }
 pub async fn prepare(profile:&Profile,root:&Path,vault:&dyn SecretProvider)->Result<Profile>{
  let plan=profile.router.as_ref().context("Missing router plan")?;plan.validate_profile(profile)?;plan.binary.verify_registered(root)?;
  let scratch=tempfile::tempdir_in(root)?;let file=scratch.path().join("check.toml");crate::config::atomic_write(&file,plan.render()?.as_bytes())?;
- let mut cmd=command(plan,&file);cmd.arg("--check").env(INGRESS_ENV,read_token(vault,&plan.ingress_secret)?.as_str());
+ let script=write_immutable(root,"py",GATEWAY.as_bytes())?;let mut cmd=command(plan,&file,&script)?;cmd.arg("--check").env(INGRESS_ENV,read_token(vault,&plan.ingress_secret)?.as_str());
  for source in &plan.sources{if !source.secret_ref.is_empty(){let _=read_token(vault,&source.secret_ref)?;}cmd.env(env_key(&source.selection.namespace),crate::lan_forwarder::new_capability());}
- let output=crate::tunnel::bounded_output(cmd,32768,Duration::from_secs(8)).await?;
+ let output=crate::tunnel::bounded_output(cmd,32768,Duration::from_secs(30)).await?;
  anyhow::ensure!(output.status.success()&&String::from_utf8_lossy(&output.stdout).contains("Config OK"),"Pinned router rejected the generated configuration");
  let file=write_immutable(root,"json",&serde_json::to_vec_pretty(plan)?)?;
  let mut prepared=profile.clone();prepared.executable=std::env::current_exe()?.to_string_lossy().into_owned();prepared.args=vec!["--router".into(),file.to_string_lossy().into_owned()];prepared.secret_env.clear();Ok(prepared)
 }
 /// The existing supervisor owns this wrapper. Its job/process group owns the
-/// pinned proxy child; upstream source processes are never owned by the router.
+/// managed FastMCP child; upstream source processes are never owned by the router.
 pub async fn run(path:&Path,root:&Path)->Result<()>{
  anyhow::ensure!(path.is_absolute()&&crate::sessions::plain_file(path)&&std::fs::metadata(path)?.len()<=1024*1024,"Invalid router plan file");
  let bytes=std::fs::read(path)?;let hash=format!("{:x}.json",Sha256::digest(&bytes));anyhow::ensure!(path.file_name().and_then(|v|v.to_str())==Some(hash.as_str()),"Router plan integrity mismatch");
@@ -175,7 +177,7 @@ pub async fn run(path:&Path,root:&Path)->Result<()>{
   routes.insert(source.selection.namespace.clone(),guard.url().to_owned());caps.insert(env_key(&source.selection.namespace),token);guards.push(guard);
  }
  let scratch=tempfile::tempdir_in(root)?;let file=scratch.path().join("proxy.toml");crate::config::atomic_write(&file,plan.render_routes(Some(&routes),internal_port)?.as_bytes())?;
- let mut cmd=command(&plan,&file);cmd.env(INGRESS_ENV,internal.as_str()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+ let script=write_immutable(root,"py",GATEWAY.as_bytes())?;let mut cmd=command(&plan,&file,&script)?;cmd.env(INGRESS_ENV,internal.as_str()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
  for(key,token)in &caps{cmd.env(key,token.as_str());}
  let mut wrapped=crate::owned_process::command(cmd,true);drop(private);let mut child=crate::owned_process::OwnedChild::spawn(&mut wrapped).context("Unable to launch pinned MCP router")?;
  let ready=std::sync::atomic::AtomicBool::new(false);
@@ -214,7 +216,7 @@ async fn wait_owned_listener(child:&mut crate::owned_process::OwnedChild,port:u1
 }
 #[cfg(test)]mod tests{
  use super::*;
- fn binary()->BinaryReceipt{BinaryReceipt{path:std::env::temp_dir().join("mcp-proxy.exe"),sha256:"a".repeat(64),tag:TAG.into()}}
+ fn binary()->BinaryReceipt{BinaryReceipt{path:std::env::temp_dir().join("python.exe"),sha256:"a".repeat(64),tag:TAG.into()}}
  fn selection()->Selection{Selection{profile_id:"browser-neo".into(),namespace:"browser".into(),tools:BTreeSet::from(["read_page".into()]),allow_write:false}}
  fn plan()->Plan{Plan::build(&Config::default(),"router-one",binary(),9045,"router-ingress".into(),vec![selection()]).unwrap()}
  #[test]fn render_is_exact_and_fail_closed(){let p=plan();let text=p.render().unwrap();let parsed:toml::Value=toml::from_str(&text).unwrap();assert_eq!(parsed["proxy"]["listen"]["host"].as_str(),Some("127.0.0.1"));assert_eq!(parsed["proxy"]["separator"].as_str(),Some("__"));assert_eq!(parsed["auth"]["scoped_tokens"][0]["allow_tools"][0].as_str(),Some("browser__read_page"));assert_eq!(parsed["auth"]["scoped_tokens"][0]["token"].as_str(),Some("${TUNNELDECK_ROUTER_INGRESS_TOKEN}"));assert!(parsed["security"].get("admin_token").is_none());assert_eq!(parsed["backends"][0]["read_only_only"].as_bool(),Some(true));assert!(!text.contains("router-ingress"));assert!(parsed["backends"][0].get("retry").is_none());}

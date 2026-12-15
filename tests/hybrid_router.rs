@@ -41,11 +41,11 @@ async fn call(client:&RunningService<RoleClient,ClientInfo>,name:&str,text:&str)
 fn assert_echo(value:CallToolResult,expected:&str){assert_ne!(value.is_error,Some(true));assert_eq!(serde_json::to_value(value).unwrap().pointer("/content/0/text").and_then(Value::as_str),Some(expected));}
 fn selection(id:&str,ns:&str)->Selection{Selection{profile_id:id.into(),namespace:ns.into(),tools:BTreeSet::from(["echo".into()]),allow_write:false}}
 #[tokio::test(flavor="multi_thread",worker_threads=4)]
-async fn pinned_proxy_routes_real_stdio_and_http_with_exact_permissions(){
+async fn fastmcp_routes_real_stdio_and_http_with_exact_permissions(){
  let root=tempfile::tempdir().unwrap();let path=root.path();let vault=DpapiVault::new(path.join("secrets"));
  vault.put("fixture-ingress",AUTH.as_bytes()).unwrap();vault.put("fixture-http",UPSTREAM.as_bytes()).unwrap();vault.put("fixture-bridge",UPSTREAM.as_bytes()).unwrap();
  let install=path.join("router install — тест");std::fs::create_dir(&install).unwrap();
- let binary=updates::install_router(&install,path).await.expect("Mandatory pinned release download and checksum verification");binary.verify_registered(path).unwrap();
+ let binary=updates::install_router(&install,path).await.expect("Mandatory FastMCP installation and hash-locked package verification");binary.verify_registered(path).unwrap();
  let (http_a,a,_)=peer("docker-fixture").await;let (http_b,b,online)=peer("remote-fixture").await;let (http_c,c,initially_offline)=peer("offline-fixture").await;initially_offline.store(false,Ordering::Release);
  let bridge_port=port();let bridge_url=format!("http://127.0.0.1:{bridge_port}/mcp");
  let mut config=Config::default();config.profiles=vec![
@@ -60,7 +60,7 @@ async fn pinned_proxy_routes_real_stdio_and_http_with_exact_permissions(){
  let secrets=path.join("secrets");let bridge_task=Task(tokio::spawn(async move{bridge::run(settings,&secrets).await.unwrap()}));
  let direct=wait_connect(&bridge_url,UPSTREAM).await;
  assert_echo(call(&direct,"echo","direct").await.unwrap(),"native:direct");
- let prepared=router::prepare(&profile,path,&vault).await.expect("Actual mcp-proxy --check must accept generated config");
+ let prepared=router::prepare(&profile,path,&vault).await.expect("FastMCP --check must accept generated config");
  let plan_path=PathBuf::from(&prepared.args[1]);let owned_root=path.to_owned();
  let router_task=Task(tokio::spawn(async move{router::run(&plan_path,&owned_root).await.unwrap()}));
  let client=wait_connect(&url,AUTH).await;

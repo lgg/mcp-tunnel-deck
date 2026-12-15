@@ -728,7 +728,7 @@ async fn run(mut config:Config,root:PathBuf,mut rx:mpsc::UnboundedReceiver<Actio
 #[cfg(test)]#[test]fn hybrid_migration_checks_exact_routes_and_ip_rebuild_is_selective(){
  use crate::{config::Profile,router::{Plan,Selection,BinaryReceipt,TAG}};
  let mut c=Config::default();
- let binary=BinaryReceipt{path:std::env::temp_dir().join("mcp-proxy.exe"),sha256:"a".repeat(64),tag:TAG.into()};
+ let binary=BinaryReceipt{path:std::env::temp_dir().join("python.exe"),sha256:"a".repeat(64),tag:TAG.into()};
  let plan=Plan::build(&c,"router-test",binary,9045,"router-auth".into(),vec![Selection{profile_id:"browser-neo".into(),namespace:"browser".into(),tools:BTreeSet::from(["echo".into()]),allow_write:false}]).unwrap();
  c.profiles.push(plan.profile("router-test".into(),"Router".into()).unwrap());
  let mut old=tunnel::new_binding(&c,Some("browser-neo")).unwrap();old.id="old-tunnel".into();old.mode=LaunchMode::Direct;c.profiles.push(old);
