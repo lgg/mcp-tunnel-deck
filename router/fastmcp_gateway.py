@@ -6,6 +6,11 @@ credentials, and IP policy; this process enforces the reviewed tool surface.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import base64
+import secrets
+import time
+from collections import OrderedDict
 import importlib.metadata
 import os
 import re
@@ -13,7 +18,12 @@ import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastmcp import FastMCP
+from fastmcp import Client, FastMCP
+from fastmcp.exceptions import ResourceError, ToolError
+from fastmcp.resources import ResourceContent, ResourceResult
+from fastmcp.server.middleware import Middleware
+from mcp.types import BlobResourceContents, ResourceLink, TextResourceContents
+from pydantic import AnyUrl
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server import create_proxy
 from fastmcp.server.auth import StaticTokenVerifier
@@ -71,6 +81,101 @@ class ReviewedTools(Transform):
         return None
 
 
+# A successful, explicitly reviewed tool may return a resource link. Expose
+# only that exact resource, never the upstream resource catalogue or a caller-
+# supplied upstream URI. Opaque tickets keep different sources independent.
+class FileLinks(Middleware):
+    MAX_BYTES = 40 * 1024 * 1024
+    TTL = 600
+    MAX_TICKETS = 256
+    URI = "mcp-file://tunneldeck/"
+
+    def __init__(self):
+        self.sources = {}
+        self.tools = {}
+        self.tickets = OrderedDict()
+        self.read_slots = asyncio.Semaphore(2)
+
+    def prune(self):
+        now = time.monotonic()
+        while self.tickets and next(iter(self.tickets.values()))[2] <= now:
+            self.tickets.popitem(last=False)
+
+    async def on_call_tool(self, context, call_next):
+        result = await call_next(context)
+        source = self.tools.get(context.message.name)
+        if source is None or result.is_error:
+            return result
+        replacements = {}
+        content = []
+        self.prune()
+        for item in result.content:
+            if isinstance(item, ResourceLink):
+                original = str(item.uri)
+                # UI resources are not file artifacts and remain out of scope.
+                if original.startswith("ui://"):
+                    raise ToolError("MCP App resources are not enabled by this router")
+                if len(original) > 4096 or item.size is not None and not 0 <= item.size <= self.MAX_BYTES:
+                    raise ToolError("Resource exceeds the routed file limit")
+                ticket = secrets.token_hex(24)
+                replacement = self.URI + ticket
+                self.tickets[ticket] = (source, original, time.monotonic() + self.TTL)
+                while len(self.tickets) > self.MAX_TICKETS:
+                    self.tickets.popitem(last=False)
+                replacements[original] = replacement
+                item = item.model_copy(update={"uri": AnyUrl(replacement)})
+            content.append(item)
+        if not replacements:
+            return result
+        def rewrite(value):
+            if isinstance(value, str):
+                return replacements.get(value, value)
+            if isinstance(value, list):
+                return [rewrite(v) for v in value]
+            if isinstance(value, dict):
+                return {k: rewrite(v) for k, v in value.items()}
+            return value
+        return result.model_copy(update={
+            "content": content,
+            "structured_content": rewrite(result.structured_content),
+        })
+
+    async def read_ticket(self, ticket: str) -> ResourceResult:
+        self.prune()
+        row = self.tickets.get(ticket)
+        if row is None or not re.fullmatch(r"[a-f0-9]{48}", ticket):
+            raise ResourceError("Unknown or expired file link")
+        source, uri, _ = row
+        url, bearer = self.sources[source]
+        try:
+            async with self.read_slots:
+                # The upstream authorizes each resources/read again.
+                async with Client(StreamableHttpTransport(
+                    url, headers={"Authorization": "Bearer " + bearer}
+                )) as client:
+                    items = await client.read_resource(uri)
+                contents, total = [], 0
+                for item in items:
+                    if isinstance(item, BlobResourceContents):
+                        if len(item.blob) > ((self.MAX_BYTES + 2) // 3) * 4:
+                            raise ValueError("File too large")
+                        value = base64.b64decode(item.blob, validate=True)
+                        total += len(value)
+                    elif isinstance(item, TextResourceContents):
+                        value = item.text
+                        total += len(value.encode("utf-8"))
+                    else:
+                        raise ValueError("Unsupported resource content")
+                    if total > self.MAX_BYTES or len(contents) >= 16:
+                        raise ValueError("File too large")
+                    contents.append(ResourceContent(value, mime_type=item.mime_type, meta=item.meta))
+                if not contents:
+                    raise ValueError("Empty resource response")
+                return ResourceResult(contents, ttl_ms=0, cache_scope="private")
+        except Exception as exc:
+            raise ResourceError("File resource unavailable, expired, or too large") from exc
+
+
 def token(name):
     value = os.environ.get(name, "")
     if not value or len(value) > 4096 or not value.isascii() or not all(
@@ -124,6 +229,9 @@ def build(document):
         tokens={token(TOKEN_ENV): {"client_id": "tunneldeck", "scopes": []}}
     )
     server = FastMCP("TunnelDeck Router", auth=auth, mask_error_details=True)
+    file_links = FileLinks()
+    server.add_middleware(file_links)
+    server.resource(FileLinks.URI + "{ticket}", name="Routed file artifact")(file_links.read_ticket)
     for source in document["backends"]:
         name = source["name"]
         url = urlsplit(source["url"])
@@ -132,15 +240,18 @@ def build(document):
             or not url.port or url.username or url.password or url.query or url.fragment
         ):
             raise ValueError("Upstream must be a Rust loopback guard")
+        bearer = token("TUNNELDECK_ROUTER_" + name.upper() + "_TOKEN")
         transport = StreamableHttpTransport(
-            source["url"],
-            headers={"Authorization": "Bearer " + token("TUNNELDECK_ROUTER_" + name.upper() + "_TOKEN")},
+            source["url"], headers={"Authorization": "Bearer " + bearer},
         )
+        file_links.sources[name] = (source["url"], bearer)
         backend = create_proxy(ProxyClient(transport), mask_error_details=True)
         allowed = set(source["expose_tools"])
         backend.add_transform(ReviewedTools(allowed, source["read_only_only"]))
         # Explicit name mapping retains the reviewed namespace format.
-        server.mount(backend, tool_names={tool: name + "__" + tool for tool in allowed})
+        mapping = {tool: name + "__" + tool for tool in allowed}
+        file_links.tools.update({full: name for full in mapping.values()})
+        server.mount(backend, tool_names=mapping)
     return server
 
 

@@ -18,6 +18,10 @@ const UV_ASSET:&str="uv-x86_64-pc-windows-msvc.zip";
 const UV_SHA:&str="acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c";
 const UV_SIZE:u64=16060919;
 const UV_ID:u64=869648563;
+const NODE_TAG:&str="v22.24.0";
+const NODE_ASSET:&str="node-v22.24.0-win-x64.zip";
+// Reviewed from https://nodejs.org/dist/v22.24.0/SHASUMS256.txt.
+const NODE_SHA:&str="4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366";
 #[derive(Clone,Debug,serde::Serialize,Deserialize)]
 pub struct Release{pub tag_name:String,pub name:Option<String>,pub body:Option<String>,pub draft:bool,pub prerelease:bool,pub assets:Vec<Asset>}
 #[derive(Clone,Debug,serde::Serialize,Deserialize)]
@@ -81,12 +85,13 @@ async fn download_at(client:&reqwest::Client,api:&str,repo:&str,release:&Release
     if count!=asset.size||format!("{:x}",hash.finalize())!=expected.to_ascii_lowercase(){bail!("Release asset digest or size mismatch");}
     tmp.as_file().sync_all()?;let dest=directory.join(&asset.name);tmp.persist(&dest).map_err(|e|e.error)?;Ok(dest)
 }
-pub fn extract_verified(archive:&Path,destination:&Path)->Result<()>{
+pub fn extract_verified(archive:&Path,destination:&Path)->Result<()>{extract_verified_limit(archive,destination,512)}
+fn extract_verified_limit(archive:&Path,destination:&Path,max_entries:usize)->Result<()>{
     if destination.exists(){bail!("Destination already exists");}
     let parent=destination.parent().context("No extraction parent")?;fs::create_dir_all(parent)?;
     let staging=tempfile::tempdir_in(parent)?;
     let mut zip=zip::ZipArchive::new(fs::File::open(archive)?)?;
-    if zip.len()>512{bail!("Archive has too many entries");}
+    if zip.len()>max_entries{bail!("Archive has too many entries");}
     let mut total=0_u64;let mut seen=std::collections::BTreeSet::new();
     for i in 0..zip.len(){
         let mut file=zip.by_index(i)?;let rel=file.enclosed_name().context("Unsafe archive path")?;
@@ -348,7 +353,7 @@ pub struct InstalledComponent{pub kind:String,pub tag:String,pub directory:PathB
 impl InstalledComponent{
  fn key(&self)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(self)?)))}
  fn validate(&self)->Result<()>{
-  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"python.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),"uv"=>("TunnelDeck-uv",UV_TAG,"uvx.exe"),"native-zip"=>{
+  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"python.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),"uv"=>("TunnelDeck-uv",UV_TAG,"uvx.exe"),"node"=>("TunnelDeck-node",NODE_TAG,"node.exe"),"native-zip"=>{
    let tag=self.tag.as_str();anyhow::ensure!(tag.len()==88&&tag.starts_with("sha256-")&&tag.is_ascii()&&tag.as_bytes()[71]==b'-'&&tag[7..71].bytes().all(|b|b.is_ascii_hexdigit())&&tag[72..].bytes().all(|b|b.is_ascii_hexdigit()),"Invalid native archive identity");
    let exe=self.executable.file_name().and_then(|v|v.to_str()).context("Missing native executable name")?;validate_native_name(exe)?;("TunnelDeck-native",tag,exe)
   },_=>bail!("Unknown managed component")};
@@ -356,11 +361,11 @@ impl InstalledComponent{
   let name=self.directory.file_name().and_then(|s|s.to_str()).context("Invalid installation directory")?;
   anyhow::ensure!(name==tag||name.strip_prefix(format!("{tag}-repair-").as_str()).is_some_and(|s|s.len()==32&&s.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid version directory");
   anyhow::ensure!(self.executable.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case(exe))&&self.executable.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&self.tree.get(&self.executable).is_some_and(Option::is_some),"Invalid executable entry");
-  anyhow::ensure!(!self.tree.is_empty()&&self.tree.len()<=if self.kind=="router"{30000}else{1024}&&self.tree.iter().all(|(p,d)|!p.as_os_str().is_empty()&&p.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&d.as_ref().is_none_or(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid installation manifest");
+  anyhow::ensure!(!self.tree.is_empty()&&self.tree.len()<=if matches!(self.kind.as_str(),"router"|"node"){30000}else{1024}&&self.tree.iter().all(|(p,d)|!p.as_os_str().is_empty()&&p.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&d.as_ref().is_none_or(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid installation manifest");
   Ok(())
  }
  pub fn binary(&self)->PathBuf{self.directory.join(&self.executable)}
- fn actual_tree(&self)->Result<ComponentTree>{if self.kind=="router"{installed_tree_with_limit(&self.directory,30000,1024*1024*1024)}else{installed_tree(&self.directory)}}
+ fn actual_tree(&self)->Result<ComponentTree>{if matches!(self.kind.as_str(),"router"|"node"){installed_tree_with_limit(&self.directory,30000,1024*1024*1024)}else{installed_tree(&self.directory)}}
  pub fn intact(&self)->bool{self.validate().is_ok()&&self.actual_tree().is_ok_and(|actual|actual==self.tree)}
 }
 fn validate_native_name(name:&str)->Result<()>{
@@ -410,7 +415,7 @@ fn register_component(data:&Path,kind:&str,tag:&str,directory:&Path,relative:&Pa
  let component=InstalledComponent{kind:kind.into(),tag:tag.into(),directory:directory.to_owned(),executable:relative.to_owned(),tree};component.validate()?;
  let root=data.join("hybrid-installations");crate::platform::secure_private_directory(&root)?;
  let key=component.key()?;let bytes=serde_json::to_vec(&component)?;
- anyhow::ensure!(bytes.len()<=if kind=="router"{8*1024*1024}else{512*1024},"Installation manifest exceeds limit");
+ anyhow::ensure!(bytes.len()<=if matches!(kind,"router"|"node"){8*1024*1024}else{512*1024},"Installation manifest exceeds limit");
  if !root.join(format!("{key}.json")).exists(){anyhow::ensure!(fs::read_dir(&root)?.take(257).count()<256,"Too many managed installation records; remove unused versions first");}
  crate::config::atomic_write(&root.join(format!("{key}.json")),&bytes)
 }
@@ -424,20 +429,35 @@ pub fn components(data:&Path)->Result<Vec<(String,InstalledComponent)>>{
  }
  rows.sort_by(|a,b|a.1.directory.cmp(&b.1.directory));Ok(rows)
 }
+fn component_references(component:&InstalledComponent,data:&Path,config:&crate::config::Config)->Result<Vec<String>>{
+ let mut profiles=config.profiles.clone();profiles.extend(crate::hybrid_history::retained_profiles(data,config)?);
+ let binary=component.binary();let root=component.directory.canonicalize().ok();let mut refs=std::collections::BTreeSet::new();
+ let referenced=|path:&Path|!path.as_os_str().is_empty()&&(path==binary.as_path()||path.starts_with(&component.directory)||root.as_ref().is_some_and(|root|path.canonicalize().is_ok_and(|p|p.starts_with(root))));
+ for profile in profiles{
+  let direct=profile.router.as_ref().is_some_and(|r|referenced(&r.binary.path))||referenced(Path::new(&profile.executable))||profile.cwd.as_ref().is_some_and(|p|referenced(p))||profile.args.iter().any(|a|referenced(Path::new(a)))||profile.env.get("TUNNELDECK_ADAPTER_RUNTIME").is_some_and(|p|referenced(Path::new(p)))||profile.env.get("ADB_PATH").is_some_and(|p|referenced(Path::new(p)));
+  let bridged=if profile.id.starts_with("source-")&&profile.args.first().is_some_and(|s|s=="--bridge"){
+   if let crate::source_setup::SourceKind::Native{executable,cwd,args,..}=crate::source_setup::Draft::from_profile(&profile,data)?.source{referenced(&executable)||referenced(&cwd)||args.iter().any(|a|referenced(Path::new(a)))}else{false}
+  }else{false};
+  if direct||bridged{refs.insert(profile.id);}
+ }
+ Ok(refs.into_iter().collect())
+}
+#[derive(serde::Serialize)]
+pub struct ComponentUsage{pub key:String,pub kind:String,pub tag:String,pub directory:PathBuf,pub path:PathBuf,pub intact:bool,pub bytes:Option<u64>,pub references:Vec<String>}
+pub fn component_usage(data:&Path,config:&crate::config::Config)->Result<Vec<ComponentUsage>>{
+ let mut rows=Vec::new();let mut seen=std::collections::BTreeSet::new();
+ for(key,c)in components(data)?{
+  let identity=c.directory.canonicalize().unwrap_or_else(|_|c.directory.clone());anyhow::ensure!(seen.insert(identity),"Duplicate managed installation location");
+  let references=component_references(&c,data,config)?;
+  let tree=c.actual_tree().ok();let intact=tree.as_ref().is_some_and(|t|t==&c.tree);
+  let bytes=tree.as_ref().and_then(|t|t.iter().filter(|(_,d)|d.is_some()).try_fold(0u64,|sum,(p,_)|sum.checked_add(fs::metadata(c.directory.join(p)).ok()?.len())));
+  rows.push(ComponentUsage{key,path:c.binary(),kind:c.kind,tag:c.tag,directory:c.directory,intact,bytes,references});
+ }Ok(rows)
+}
 pub fn remove_component(data:&Path,key:&str,config:&crate::config::Config)->Result<()>{
  anyhow::ensure!(key.len()==64&&key.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid installation identity");
  let (_,component)=components(data)?.into_iter().find(|(id,_)|id==key).context("Installation no longer registered")?;
- let mut profiles=config.profiles.clone();profiles.extend(crate::hybrid_history::retained_profiles(data,config)?);
- let binary=component.binary();let root=component.directory.canonicalize()?;
- let referenced=|path:&Path|!path.as_os_str().is_empty()&&(path==binary.as_path()||path.starts_with(&component.directory)||path.canonicalize().is_ok_and(|p|p.starts_with(&root)));
- for profile in profiles{
-  if profile.router.as_ref().is_some_and(|r|referenced(&r.binary.path))||referenced(Path::new(&profile.executable))||profile.cwd.as_ref().is_some_and(|p|referenced(p)){bail!("Installation is referenced by a current or previous profile");}
-  if profile.id.starts_with("source-")&&profile.args.first().is_some_and(|s|s=="--bridge"){
-   if let crate::source_setup::SourceKind::Native{executable,cwd,args,..}=crate::source_setup::Draft::from_profile(&profile,data)?.source{
-    if referenced(&executable)||referenced(&cwd)||args.iter().any(|a|referenced(Path::new(a))){bail!("Installation is referenced by a current or previous source");}
-   }
-  }
- }
+ anyhow::ensure!(component_references(&component,data,config)?.is_empty(),"Installation is referenced by a current or previous profile");
  anyhow::ensure!(component.actual_tree()?==component.tree,"Installation contents changed; do not delete user or unknown files automatically");
  let parent=component.directory.parent().context("Installation parent missing")?;
  let trash=parent.join(format!(".removed-{}",uuid::Uuid::new_v4().simple()));
@@ -457,4 +477,51 @@ pub fn remove_component(data:&Path,key:&str,config:&crate::config::Config)->Resu
  let first=install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap();assert_eq!(install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap(),first);
  fs::write(first.with_file_name("helper.dll"),b"tampered").unwrap();assert!(verify_managed_binary(d.path(),&first).is_err());
  let repaired=install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap();assert_ne!(first,repaired);assert_eq!(fs::read(first.with_file_name("helper.dll")).unwrap(),b"tampered");verify_managed_binary(d.path(),&repaired).unwrap();
+}
+
+/// Official Windows x64 Node LTS portable archive. It is installed only in a
+/// private app-owned location, never added to global PATH or registered as MSI.
+pub async fn install_node(selected:&Path,data:&Path)->Result<PathBuf>{
+ anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing, writable installation directory");
+ let root=selected.join("TunnelDeck-node");crate::platform::secure_private_directory(&root)?;
+ for (_,row) in components(data)?{
+  if row.kind=="node"&&row.directory.parent()==Some(root.as_path())&&row.intact(){return Ok(row.binary());}
+ }
+ let scratch=tempfile::tempdir_in(&root)?;
+ let archive=scratch.path().join(NODE_ASSET);
+ let mut response=http()?.get(format!("https://nodejs.org/dist/{NODE_TAG}/{NODE_ASSET}")).send().await?.error_for_status()?;
+ anyhow::ensure!(!response.status().is_redirection(),"Unexpected Node release redirect");
+ let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&archive)?;
+ let mut hash=Sha256::new();let mut size=0u64;
+ while let Some(chunk)=response.chunk().await?{
+  size=size.checked_add(chunk.len() as u64).context("Node archive size overflow")?;anyhow::ensure!(size<=80*1024*1024,"Node archive too large");hash.update(&chunk);file.write_all(&chunk)?;
+ }
+ anyhow::ensure!(size>0&&format!("{:x}",hash.finalize())==NODE_SHA,"Node archive checksum mismatch");file.sync_all()?;drop(file);
+ let extracted=scratch.path().join("verified");extract_verified_limit(&archive,&extracted,30000)?;
+ let relative=PathBuf::from("node-v22.24.0-win-x64/node.exe");let node=extracted.join(&relative);
+ let npx=node.parent().context("Node directory missing")?.join("node_modules/npm/bin/npx-cli.js");
+ anyhow::ensure!(crate::sessions::plain_file(&node)&&crate::sessions::plain_file(&npx),"Node archive lacks Node or NPX");
+ let mut cmd=tokio::process::Command::new(&node);cmd.arg("--version");
+ let out=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;
+ anyhow::ensure!(out.status.success()&&String::from_utf8_lossy(&out.stdout).trim()==NODE_TAG,"Node version check failed");
+ let mut cmd=tokio::process::Command::new(&node);cmd.arg(&npx).arg("--version");
+ let out=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;
+ anyhow::ensure!(out.status.success()&&semver::Version::parse(String::from_utf8_lossy(&out.stdout).trim()).is_ok(),"NPX version check failed");
+ let tree=installed_tree_with_limit(&extracted,30000,1024*1024*1024)?;
+ let initial=root.join(NODE_TAG);
+ let target=if fs::symlink_metadata(&initial).is_ok(){root.join(format!("{NODE_TAG}-repair-{}",uuid::Uuid::new_v4().simple()))}else{initial};
+ fs::rename(&extracted,&target)?;register_component(data,"node",NODE_TAG,&target,&relative,tree)?;
+ Ok(target.join(relative))
+}
+#[cfg(all(test,windows,feature="test-fixtures"))]
+#[tokio::test]
+async fn managed_node_official_archive_and_reuse(){
+ let dir=tempfile::tempdir().unwrap();let data=dir.path().join("data");
+ crate::platform::secure_private_directory(&data).unwrap();
+ let node=install_node(dir.path(),&data).await.unwrap();
+ let first=components(&data).unwrap();assert_eq!(first.len(),1);assert!(first[0].1.intact());
+ assert_eq!(install_node(dir.path(),&data).await.unwrap(),node);
+ let mut config=crate::config::Config::default();config.profiles=vec![crate::config::Profile{id:"node-fixture".into(),name:"Node".into(),mode:crate::config::LaunchMode::Direct,executable:node.to_string_lossy().into_owned(),..Default::default()}];
+ let usage=component_usage(&data,&config).unwrap();assert_eq!(usage.len(),1);assert!(usage[0].bytes.unwrap()>1024*1024);assert_eq!(usage[0].references,vec!["node-fixture"]);assert!(remove_component(&data,&first[0].0,&config).is_err());config.profiles.clear();
+ remove_component(&data,&first[0].0,&config).unwrap();assert!(!node.exists());assert!(components(&data).unwrap().is_empty());
 }

@@ -59,6 +59,7 @@ async fn make_supervisors(config:&Config,portable:&Path,root:&Path,vault:&dyn Se
     for p in &config.profiles{
         let prepared=async{
             if p.router.is_some(){crate::router::prepare(p,root,vault).await}
+            else if p.tunnel.is_none()&&p.mode==LaunchMode::Direct&&!p.browser_watch&&Path::new(&p.executable).is_absolute(){crate::updates::verify_managed_binary(root,Path::new(&p.executable))?;tunnel::prepare(p,&config.tunnel_client,portable)}
             else if p.origin!=discovery::Origin::Local&&p.mode==LaunchMode::Direct{
                 let b=p.tunnel.as_ref().ok_or_else(||anyhow::anyhow!("LAN process management is not supported"))?;
                 let forward=crate::lan_forwarder::Forwarder::start(p,vault).await?;

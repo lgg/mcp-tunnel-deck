@@ -119,6 +119,9 @@ pub fn runtime_candidates()->RuntimeCandidates{
  let node=find_in_dirs(&dirs,&["node.exe"]);let npx=node.as_ref().and_then(|p|p.parent()).and_then(|p|candidate(&p.join("node_modules/npm/bin/npx-cli.js")));
  RuntimeCandidates{browser:find_in_dirs(&browsers,&["browseros.exe","browseros-neo.exe","browseros_neo.exe","browserclaw.exe"]),node,npx,adb:find_in_dirs(&dirs,&["adb.exe"]),client:find_in_dirs(&dirs,&["tunnel-client.exe"]),uvx:find_in_dirs(&dirs,&["uvx.exe"])}
 }
+pub fn runtime_candidates_with_managed(data:&Path)->Result<RuntimeCandidates>{
+ let mut c=runtime_candidates();for(_,r)in crate::updates::components(data)?{let path=r.binary();if !crate::sessions::plain_file(&path){continue;}match r.kind.as_str(){"node" if c.node.is_none()=>{c.npx=path.parent().and_then(|p|candidate(&p.join("node_modules/npm/bin/npx-cli.js")));if c.npx.is_some(){c.node=Some(path);}},"uv" if c.uvx.is_none()=>c.uvx=Some(path),_=>{}}}Ok(c)
+}
 /// Resolve a real Node/npm pair without invoking a shell or accepting arbitrary package arguments.
 pub async fn mobile_profile(p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool)->Result<Profile>{node_profile(p,node,port,restart,auto_start,false).await}
 pub async fn node_profile(p:Profile,node:&Path,port:u16,restart:bool,auto_start:bool,android:bool)->Result<Profile>{node_profile_with_adb(p,node,port,restart,auto_start,android,None).await}
@@ -163,7 +166,7 @@ pub fn browser_profile(mut p:Profile,exe:&Path,restart:bool,auto_start:bool)->Re
 pub fn stdio_settings(kind:&str,runtime:&Path,root:&Path,port:u16,allowed:std::collections::BTreeSet<String>,ip:crate::gate::IpPolicy)->Result<crate::bridge::Settings>{stdio_settings_with_adb(kind,runtime,root,port,allowed,ip,None)}
 pub fn stdio_settings_with_adb(kind:&str,runtime:&Path,root:&Path,port:u16,allowed:std::collections::BTreeSet<String>,ip:crate::gate::IpPolicy,adb_path:Option<&Path>)->Result<crate::bridge::Settings>{
  if !matches!(kind,"android-minhalvp"|"desktop-commander"){bail!("Unsupported stdio adapter");}
- let runtime=candidate(runtime).context("Select an installed absolute executable")?;
+ let runtime=candidate(runtime).context("Select an installed absolute executable")?;crate::updates::verify_managed_binary(root,&runtime)?;
  let mut env=BTreeMap::new();let mut preferred=vec![runtime.parent().context("Missing runtime directory")?.to_path_buf()];let args=if kind=="android-minhalvp"{
   if !runtime.file_name().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("uvx.exe")){bail!("Select uvx.exe");}
   let adb=resolve_adb(adb_path)?.context("Install Android platform-tools first")?;
