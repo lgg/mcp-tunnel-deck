@@ -1,6 +1,6 @@
 //! Tauri desktop boundary. All service/process ownership stays in the Rust controller.
 use anyhow::{anyhow,bail,Context,Result};
-use mcp_tunnel_deck::{config::{Config,Profile},controller::{Action,Controller,Snapshot},discovery,mcp_health,web_confirmation::Consumer,checkpoint::Checkpoint,runner,handoff_backend,sessions,tunnel,recommended,replace_app,i18n::Catalog,vault::{DpapiVault,SecretProvider}};
+use mcp_tunnel_deck::{config::{Config,Profile},controller::{Action,Snapshot},supervisor_ipc::Client as SupervisorClient,discovery,mcp_health,web_confirmation::Consumer,checkpoint::Checkpoint,runner,handoff_backend,sessions,tunnel,recommended,replace_app,i18n::Catalog,vault::{DpapiVault,SecretProvider}};
 use serde::{de::DeserializeOwned,Serialize};
 use serde_json::{json,Value};
 use std::{fs,path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,Ordering}},time::{Duration,Instant,SystemTime}};
@@ -13,18 +13,18 @@ struct SourceReview{revision:u64,draft_hash:String,review:String,settings:mcp_tu
 struct RouterInventoryReview{revision:u64,at:std::time::Instant,tools:std::collections::BTreeSet<String>}
 struct RouterReview{revision:u64,at:std::time::Instant,digest:String}
 struct Desktop{
- controller:Controller,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
+ controller:SupervisorClient,initial:Config,root:PathBuf,portable:PathBuf,_lock:fs::File,
  ready:AtomicU8,tray:AtomicBool,mini_passthrough:AtomicBool,quitting:AtomicBool,drafts:AtomicBool,onboarding_done:AtomicBool,
  transition:tokio::sync::Mutex<()>,tray_anchor:Mutex<Option<[i32;4]>>,preview:Mutex<Option<(String,String,handoff_backend::Settings,String)>>,
  save_inflight:Mutex<Option<(u64,String)>>,router_installing:AtomicBool,source_operation:AtomicBool,source_review:Mutex<Option<SourceReview>>,router_review:Mutex<Option<RouterReview>>,router_inventory:Mutex<std::collections::BTreeMap<String,RouterInventoryReview>>,
  autostart:bool,post_update:Option<String>,require_intent:bool,interrupted:bool,smoke:bool,relocated:bool,legacy_data:bool,
 }
 impl Desktop{
- fn snapshot(&self)->Result<Snapshot>{read_runtime_snapshot(&self.controller.snapshot)}
+ fn snapshot(&self)->Result<Snapshot>{let mut state=read_runtime_snapshot(&self.controller.snapshot)?;if !self.controller.online()&&!self.quitting.load(Ordering::Acquire){state.message="Background Supervisor unavailable; reopen TunnelDeck to reconnect".into();for e in &mut state.entries{e.reachable=None;e.tunnel_ready=None;e.pid=None;e.mcp_status=None;e.state=mcp_tunnel_deck::supervisor::State::Failed;}state.relay.alive=false;}Ok(state)}
  fn config(&self,s:&Snapshot)->Config{s.saved_config.clone().unwrap_or_else(||self.initial.clone())}
- fn send(&self,a:Action)->Result<Value>{if self.quitting.load(Ordering::Acquire){bail!("TunnelDeck is shutting down");}self.controller.tx.send(a).map_err(|_|anyhow!("Controller unavailable"))?;Ok(json!({"accepted":true}))}
+ fn send(&self,a:Action)->Result<Value>{if self.quitting.load(Ordering::Acquire){bail!("TunnelDeck is shutting down");}self.controller.send(a)?;Ok(json!({"accepted":true}))}
  fn applying(&self,s:&Snapshot)->bool{self.save_inflight.lock().map(|pending|pending.as_ref().is_some_and(|(revision,id)|*revision==s.config_revision&&s.apply_id!=*id)).unwrap_or(true)}
- fn editable(&self,s:&Snapshot)->Result<()>{if s.startup_pending||s.updates.busy||s.updates.exit_for_update||self.quitting.load(Ordering::Acquire){bail!("Configuration is locked during startup/update/shutdown");}Ok(())}
+ fn editable(&self,s:&Snapshot)->Result<()>{if !self.controller.online(){bail!("Background Supervisor unavailable");}if s.startup_pending||s.updates.busy||s.updates.exit_for_update||self.quitting.load(Ordering::Acquire){bail!("Configuration is locked during startup/update/shutdown");}Ok(())}
 }
 fn read_runtime_snapshot(snapshot:&Mutex<Snapshot>)->Result<Snapshot>{
  // The controller publishes an already constructed in-memory snapshot under this lock.
@@ -53,7 +53,7 @@ fn view(s:&Snapshot,c:&Config,full:bool)->Value{
  let remote:Vec<_>=s.remote_records.iter().map(|((url,secret),(status,at))|json!({"url":url,"secret":secret,"status":status.key(),"at":stamp(*at)})).collect();
  let info=|i:&discovery::ServerInfo|json!({"name":i.name,"version":i.version,"protocol":i.protocol_version,"capabilities":i.capabilities,"tools":i.tools,"resources":i.resources,"prompts":i.prompts,"transport":format!("{:?}",i.transport),"complete":i.metadata_complete});
  let release=|r:&mcp_tunnel_deck::updates::Release|json!({"tag":r.tag_name,"body":r.body});
- out["config"]=json!(c);out["message"]=json!(s.message);out["applyId"]=json!(s.apply_id);out["applyError"]=json!(s.apply_error);out["records"]=json!(records);out["pending"]=json!(pending);out["remote"]=json!(remote);out["remotePending"]=json!(s.remote_pending);out["webError"]=json!(s.web_confirmation_error);
+ out["config"]=json!(c);out["message"]=json!(s.message);out["applyId"]=json!(s.apply_id);out["applyError"]=json!(s.apply_error);out["records"]=json!(records);out["pending"]=json!(pending);out["remote"]=json!(remote);out["remotePending"]=json!(s.remote_pending);out["webError"]=json!(s.web_confirmation_error);out["refreshNotices"]=json!(s.refresh_notices);out["refreshError"]=json!(s.refresh_error);
  out["relay"]=json!({"enabled":s.relay.enabled,"desired":s.relay.desired,"alive":s.relay.alive,"paused":s.relay.paused,"jobs":s.relay.jobs,"error":s.relay.error});
  out["updates"]=json!({"client":s.updates.latest_client.as_ref().map(release),"app":s.updates.latest_app.as_ref().map(release),"version":s.updates.version,"message":s.updates.message,"clientMessage":s.updates.client_message,"busy":s.updates.busy,"staged":s.updates.staged,"stagedVersion":s.updates.staged_version});
  out["discovery"]=json!({"scanning":s.scanning,"done":s.scan_done,"total":s.scan_total,"cancelled":s.scan_cancelled,"found":s.found.iter().map(|f|json!({"origin":f.origin,"interface":f.interface,"endpoint":f.endpoint,"pid":f.pid,"process":f.process,"status":f.status.key(),"info":f.info.as_ref().map(info)})).collect::<Vec<_>>(),"inspector":s.inspector.as_ref().map(info),"endpoint":s.inspector_endpoint,"status":s.inspector_status.map(|p|p.key())});
@@ -95,7 +95,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  let session=||field::<String>(&p,"session");
  let store=sessions::SessionStore::new(&d.root);
  match op{
- "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});v["setupSuggested"]=json!(!d.onboarding_done.load(Ordering::Acquire)&&!d.autostart&&d.post_update.is_none());v["setupOutcome"]=json!(setup_outcome(&d.root));}v["smoke"]=json!(d.smoke);Ok(v)},
+ "snapshot"=>{let mut v=view(&s,&c,main);if main{v["storage"]=json!({"relocated":d.relocated,"legacyData":d.legacy_data,"dataPath":d.root.display().to_string()});v["setupSuggested"]=json!(!d.onboarding_done.load(Ordering::Acquire)&&!d.autostart&&d.post_update.is_none());v["setupOutcome"]=json!(setup_outcome(&d.root));}v["smoke"]=json!(d.smoke);v["supervisorOnline"]=json!(d.controller.online());Ok(v)},
  "catalog"=>{let locale=if c.locale=="system"{mcp_tunnel_deck::platform::system_locale()}else{c.locale};let catalog=Catalog::load_portable(&locale,&d.portable,&d.root).or_else(|_|Catalog::builtin("en"))?;Ok(json!({"strings":catalog.dictionary(),"locales":mcp_tunnel_deck::i18n::available_portable(&d.portable,&d.root),"system":mcp_tunnel_deck::platform::system_locale()}))},
  "start_all"=>d.send(Action::StartAll),"stop_all"=>d.send(Action::StopAll),"restart_all"=>d.send(Action::RestartAll),
  "start"=>d.send(Action::Start(id()?)),"stop"=>d.send(Action::Stop(id()?)),"stop_pair"=>{if !field::<bool>(&p,"confirmed")?{bail!("Confirm pair stop");}d.send(Action::StopPair(id()?))},"restart"=>{let id=id()?;if c.profiles.iter().any(|v|v.id==id&&v.browser_watch)&&p.get("confirmed").and_then(Value::as_bool)!=Some(true){bail!("Confirm BrowserOS restart (may close browser windows)");}d.send(Action::Restart(id))},
@@ -112,6 +112,7 @@ fn data(d:&Desktop,label:&str,op:&str,p:Value)->Result<Value>{
  "inspect_lan"=>{anyhow::ensure!(field::<bool>(&p,"confirmed")?,"Confirm authorized private LAN inspection");let interface=discovery::selected_interface(&field::<String>(&p,"interface")?)?;let endpoint=field::<String>(&p,"endpoint")?;discovery::lan_targets(&interface,&[endpoint.clone()])?;d.send(Action::InspectLan(interface,endpoint))},
  "inspect_saved"=>d.send(Action::InspectProfile(id()?)),"scan"=>{let scope=p.get("scope").map(|v|serde_json::from_value(v.clone())).transpose()?.unwrap_or_default();d.send(Action::ScanScope(scope))},"scan_cancel"=>d.send(Action::CancelScan),"inspect"=>{let endpoint=field::<String>(&p,"endpoint")?;discovery::validate_endpoint(&endpoint)?;d.send(Action::Inspect(endpoint))},
  "test_remote"=>{let profile:Profile=field(&p,"profile")?;let t=profile.tunnel.context("Missing tunnel")?;if t.provider.is_default(){bail!("OpenAI private routes do not support public HTTPS testing");}if !t.remote_probe_secret.is_empty()&&t.remote_probe_secret.eq_ignore_ascii_case(&profile.probe_auth_secret){bail!("Use separate origin and remote credentials");}discovery::validate_remote(&t.remote_url)?;d.send(Action::TestRemote(t.remote_url,t.remote_probe_secret))},
+ "acknowledge_tools"=>{d.editable(&s)?;d.send(Action::AcknowledgeTools(id()?,field(&p,"fingerprint")?))},
  "confirm_web"=>{d.editable(&s)?;let revision=field::<u64>(&p,"revision")?;anyhow::ensure!(revision==s.config_revision&&!d.applying(&s),"Configuration changed; review web confirmation again");d.send(Action::ConfirmWeb(id()?,field(&p,"consumer")?,field(&p,"confirmed")?,revision))},
  "generate_route"=>{d.editable(&s)?;let id=format!("lan-route-{}",uuid::Uuid::new_v4().simple());let token=zeroize::Zeroizing::new(mcp_tunnel_deck::lan_forwarder::new_capability());DpapiVault::new(d.root.join("secrets")).put(&id,token.as_bytes())?;Ok(json!(id))},
  "route_url"=>{let reference:String=field(&p,"reference")?;let port:u16=field(&p,"port")?;let token=DpapiVault::new(d.root.join("secrets")).get(&reference)?;val(mcp_tunnel_deck::lan_forwarder::route_url(port,std::str::from_utf8(&token)?)?)},
@@ -520,9 +521,10 @@ fn panel_near(app:&AppHandle,x:i32,top:i32,bottom:i32)->Result<()>{show_tray_pan
 fn begin_exit(app:&AppHandle,d:&Shared,for_update:bool){
  if !for_update&&(d.drafts.load(Ordering::Acquire)||d.snapshot().map(|s|s.updates.busy||s.updates.exit_for_update||d.applying(&s)).unwrap_or(true)){return;}
  if d.quitting.swap(true,Ordering::AcqRel){return;}
- let _=d.controller.tx.send(Action::Shutdown);
+ let stop=for_update||d.smoke||d.snapshot().map(|s|d.config(&s).stop_on_exit).unwrap_or(true);
+ if !stop{d.controller.detach();app.exit(0);return;}
  let app=app.clone();let d=d.clone();
- std::thread::spawn(move||{while !d.controller.stopped.load(Ordering::Acquire){std::thread::sleep(Duration::from_millis(50));}app.exit(0);});
+ std::thread::spawn(move||{match d.controller.stop(){Ok(())=>app.exit(0),Err(e)=>{let _=fs::write(d.root.join("supervisor-error.txt"),format!("Supervisor shutdown: {e:#}"));d.quitting.store(false,Ordering::Release);}}});
 }
 fn load_position(path:&Path)->Option<[i32;2]>{let bytes=fs::read(path).ok()?;if bytes.len()>1024{return None;}let p:[f64;2]=serde_json::from_slice(&bytes).ok()?;if p.iter().all(|n|n.is_finite()&&n.abs()<100000.){Some([p[0].round() as i32,p[1].round() as i32])}else{None}}
 fn install_events(w:&WebviewWindow,d:&Shared){
@@ -562,7 +564,7 @@ fn monitor(app:AppHandle,d:Shared){
       match plan{Ok(Some(p))=>{let _=d.send(Action::ResumeStartup(Some(p.profiles)));},Ok(None) if !d.require_intent=>{let _=d.send(Action::ResumeStartup(None));},_=>{}}
       resumed=true;
      }
-    }else if !d.interrupted{let _=d.send(Action::ResumeStartup(None));resumed=true;}
+    }else if !d.interrupted{if d.snapshot().is_ok_and(|s|s.startup_pending){let _=d.send(Action::ResumeStartup(None));}resumed=true;}
     if d.interrupted{resumed=true;}
    }
    if d.autostart&&!auto_hidden&&ready==7&&d.tray.load(Ordering::Acquire){auto_hidden=true;let _=hide_all(&app,&d);}
@@ -626,7 +628,7 @@ async fn smoke_cycle(app:&AppHandle,d:&Shared)->Result<()>{
 #[allow(clippy::too_many_arguments)]
 pub fn run(config:Config,root:PathBuf,portable:PathBuf,cache:PathBuf,lock:fs::File,autostart:bool,post_update:Option<String>,require_intent:bool,smoke:bool,relocated:bool,legacy_data:bool)->Result<()>{
  let interrupted=post_update.is_none()&&replace_app::interrupted(&root);
- let controller=Controller::launch_with_storage(config.clone(),root.clone(),true,!relocated)?;
+ let controller=SupervisorClient::connect_or_launch(root.clone())?;
  let onboarding_done=setup_completed(&root);
  let d=Arc::new(Desktop{controller,initial:config,root,portable,_lock:lock,ready:AtomicU8::new(0),tray:AtomicBool::new(false),mini_passthrough:AtomicBool::new(false),quitting:AtomicBool::new(false),drafts:AtomicBool::new(false),onboarding_done:AtomicBool::new(onboarding_done),transition:tokio::sync::Mutex::new(()),tray_anchor:Mutex::new(None),preview:Mutex::new(None),save_inflight:Mutex::new(None),router_installing:AtomicBool::new(false),source_operation:AtomicBool::new(false),source_review:Mutex::new(None),router_review:Mutex::new(None),router_inventory:Mutex::new(std::collections::BTreeMap::new()),autostart,post_update,require_intent,interrupted,smoke,relocated,legacy_data});
  let setup=d.clone();

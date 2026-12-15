@@ -20,9 +20,10 @@ fn main(){
   },
   Some("mcp-stdio")=>mcp_rpc::stdio(args.get(1).map(String::as_str).unwrap_or("native")),
   Some("sleep")=>std::thread::sleep(Duration::from_secs(30)),
-  Some("tree")|Some("tree-crash")=>{
+  Some("sleep-long")=>std::thread::sleep(Duration::from_secs(180)),
+  Some("tree")|Some("tree-crash")|Some("tree-long")=>{
    let marker=PathBuf::from(&args[1]);
-   let mut child=Command::new(env::current_exe().unwrap()).arg("sleep").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+   let mut child=Command::new(env::current_exe().unwrap()).arg(if args[0]=="tree-long"{"sleep-long"}else{"sleep"}).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
    atomic_marker(&marker,child.id().to_string().as_bytes());if args[0]=="tree-crash"{std::thread::sleep(Duration::from_millis(1500));std::process::exit(42);}let _=child.wait();
   },
   Some("argv")=>{

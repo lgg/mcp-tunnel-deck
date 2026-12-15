@@ -18,9 +18,9 @@ const UV_ASSET:&str="uv-x86_64-pc-windows-msvc.zip";
 const UV_SHA:&str="acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c";
 const UV_SIZE:u64=16060919;
 const UV_ID:u64=869648563;
-#[derive(Clone,Debug,Deserialize)]
+#[derive(Clone,Debug,serde::Serialize,Deserialize)]
 pub struct Release{pub tag_name:String,pub name:Option<String>,pub body:Option<String>,pub draft:bool,pub prerelease:bool,pub assets:Vec<Asset>}
-#[derive(Clone,Debug,Deserialize)]
+#[derive(Clone,Debug,serde::Serialize,Deserialize)]
 pub struct Asset{pub id:u64,pub name:String,pub size:u64,pub digest:Option<String>}
 pub fn parse_tag(tag:&str)->Result<semver::Version>{
     let version=semver::Version::parse(tag.strip_prefix('v').context("Expected v-prefixed release tag")?)?;

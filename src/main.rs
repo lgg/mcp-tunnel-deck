@@ -7,7 +7,7 @@ mod desktop;
 mod ui_io;
 fn main(){
  let args:Vec<_>=std::env::args_os().skip(1).collect();
- let headless=args.iter().any(|a|matches!(a.to_str(),Some("--smoke-gui"|"--self-check"|"--apply-update"|"--post-update"|"--bridge"|"--router"|"--codex-runner")));
+ let headless=args.iter().any(|a|matches!(a.to_str(),Some("--supervisor"|"--smoke-gui"|"--self-check"|"--apply-update"|"--post-update"|"--bridge"|"--router"|"--codex-runner")));
  if headless{replace_app::suppress_error_dialogs();}
  if let Err(error)=run(){
   let detail=format!("{error:#}").chars().take(3500).collect::<String>();
@@ -30,6 +30,12 @@ fn main(){
 }
 fn run()->anyhow::Result<()> {
     let args:Vec<_>=std::env::args_os().skip(1).collect();
+    if args.first().and_then(|s|s.to_str())==Some("--supervisor"){
+        anyhow::ensure!(args.len()==1||(args.len()==2&&args[1]=="--deferred"),"Invalid Supervisor startup arguments");
+        let exe=std::env::current_exe()?;let layout=platform::storage_for(exe.parent().context("Missing portable directory")?)?;
+        let root=layout.data();let _=ERROR_LOCATION.set(root.join("supervisor-error.txt"));
+        return mcp_tunnel_deck::supervisor_ipc::serve(root,args.len()==2,!layout.fallback);
+    }
     if args.first().and_then(|s|s.to_str())==Some("--self-check"){
         if let Some(tag)=args.get(1){anyhow::ensure!(tag==concat!("v",env!("CARGO_PKG_VERSION")),"Staged binary version does not match release");}
         Config::default().validate()?;
@@ -82,8 +88,10 @@ fn run()->anyhow::Result<()> {
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(&lock_path).context("Startup: open instance lock")?;
     fs2::FileExt::try_lock_exclusive(&lock).context("Startup: another instance is running or the lock cannot be acquired")?;
     if post_update.is_none()&&replace_app::helper_active(&root){anyhow::bail!("Startup: an update helper is still active; do not start a second instance");}
-    platform::secure_private_tree(&root).context("Startup: protect existing data (NTFS ownership, ACL and link checks)")?;
-    platform::secure_private_tree(&workspace.join("logs")).context("Startup: protect logs directory")?;
+    // A live Supervisor already owns this private data tree. Reopening UI must not
+    // rewrite ACLs on its active locks, runtime cache or files being installed.
+    if !mcp_tunnel_deck::supervisor_ipc::running(&root)?{platform::secure_private_tree(&root).context("Startup: protect existing data (NTFS ownership, ACL and link checks)")?;}
+    platform::secure_private_directory(&workspace.join("logs")).context("Startup: protect logs directory")?;
     replace_app::cleanup_helpers(&root);
     let config=Config::load(&root.join("config.json")).context("Startup: load and validate config.json")?;
     if require_intent{let nonce=post_update.as_deref().context("Startup: missing update nonce")?;anyhow::ensure!(replace_app::helper_active(&root)&&mcp_tunnel_deck::update_resume::Plan::read(&root,&config,nonce)?.is_some(),"Startup: approved update transaction is not active");}

@@ -91,6 +91,7 @@ pub struct Config {
     pub dark: bool,
     pub start_with_windows: bool,
     pub close_to_tray: bool,
+    pub stop_on_exit: bool,
     pub widget_always_on_top: bool,
     pub widget_controls_on_hover: bool,
     pub widget_show_title: bool,
@@ -107,7 +108,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { version: 1, mcp_checks: Default::default(), locale: "en".into(), dark: true, start_with_windows: false, close_to_tray: true, widget_always_on_top: true, widget_controls_on_hover: true, widget_show_title: true, widget_show_indicator: true, sidebar_collapsed: false, sidebar_hover_expand: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), provider_executables:BTreeMap::new(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
+        Self { version: 1, mcp_checks: Default::default(), locale: "en".into(), dark: true, start_with_windows: false, close_to_tray: true, stop_on_exit: false, widget_always_on_top: true, widget_controls_on_hover: true, widget_show_title: true, widget_show_indicator: true, sidebar_collapsed: false, sidebar_hover_expand: true, github_token_secret: "github-release-token".into(), ip: IpPolicy::default(), relay_enabled: false, tunnel_client: crate::tunnel::ClientSettings::default(), provider_executables:BTreeMap::new(), relay: crate::relay_config::RelayConfig::default(), profiles: vec![
             Profile { id: "browser-neo".into(), name: "BrowserOS Neo".into(), endpoint: "http://127.0.0.1:9010/mcp".into(), ..Profile::default() },
             Profile { id: "mobile-mcp".into(), name: "Mobile MCP".into(), endpoint: "http://127.0.0.1:9020/mcp".into(), ..Profile::default() },
         ] }

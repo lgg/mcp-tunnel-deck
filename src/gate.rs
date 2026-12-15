@@ -6,6 +6,8 @@ use std::{net::IpAddr, time::{Duration,Instant,SystemTime}};
 /// must not extend previously granted launch authority.
 #[derive(Clone,Copy,Debug)]
 pub(crate) struct ObservedAt{pub(crate) monotonic:Instant,pub(crate) wall:SystemTime}
+impl Serialize for ObservedAt{fn serialize<S:serde::Serializer>(&self,s:S)->std::result::Result<S::Ok,S::Error>{self.wall.serialize(s)}}
+impl<'de> Deserialize<'de> for ObservedAt{fn deserialize<D:serde::Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error>{let wall=SystemTime::deserialize(d)?;let monotonic=Instant::now().checked_sub(wall.elapsed().unwrap_or_default()).unwrap_or_else(Instant::now);Ok(Self{wall,monotonic})}}
 impl ObservedAt{
     pub(crate) fn now()->Self{Self{monotonic:Instant::now(),wall:SystemTime::now()}}
     pub(crate) fn fresh(self,limit:Duration)->bool{self.monotonic.elapsed()<=limit&&self.wall.elapsed().is_ok_and(|age|age<=limit)}
@@ -30,7 +32,7 @@ pub struct IpPolicy {
 impl Default for IpPolicy {
     fn default() -> Self { Self { enabled: false, allowed: vec![], lookup_url: "https://api64.ipify.org".into(), stop_on_mismatch: false } }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Gate { Disabled, Allowed(IpAddr), Mismatch(IpAddr), Unavailable }
 impl Gate {
     pub fn permits_start(&self) -> bool { matches!(self, Self::Disabled | Self::Allowed(_)) }
