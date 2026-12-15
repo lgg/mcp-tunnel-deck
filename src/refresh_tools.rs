@@ -173,3 +173,32 @@ async fn read_reply(mut response:reqwest::Response,id:u64)->Result<Value>{
  }
  anyhow::bail!("MCP inventory stream ended before its response")
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn http_inventory_preserves_raw_metadata_and_pagination(){
+ use axum::{Router,Json,extract::Path as AxumPath,http::StatusCode,response::{IntoResponse,Response},routing::post};
+ use serde_json::json;
+ use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+ let changed=Arc::new(AtomicBool::new(false));let change=changed.clone();
+ let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let port=listener.local_addr().unwrap().port();
+ let app=Router::new().route("/{transport}",post(move|AxumPath(transport):AxumPath<String>,Json(request):Json<Value>|{let change=change.clone();async move{
+  let Some(id)=request.get("id").cloned()else{return StatusCode::ACCEPTED.into_response();};
+  let result=match request.get("method").and_then(Value::as_str){
+   Some("initialize")=>json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}),
+   Some("tools/list") if request.pointer("/params/cursor").is_none()=>json!({"tools":[{"name":"import_file","inputSchema":{"type":"object"},"_meta":{"openai/fileParams":if change.load(Ordering::Acquire){vec!["new"]}else{vec!["file"]}}}],"nextCursor":"page2"}),
+   Some("tools/list")=>json!({"tools":[{"name":"export_file","inputSchema":{"type":"object"}}]}),
+   _=>return StatusCode::BAD_REQUEST.into_response(),
+  };
+  let reply=json!({"jsonrpc":"2.0","id":id,"result":result});
+  if transport=="events"{let response:Response=([("content-type","text/event-stream")],format!("data: {}\n\n",reply)).into_response();response}else{Json(reply).into_response()}
+ }}));
+ let task=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
+ let root=tempfile::tempdir().unwrap();
+ let p=Profile{endpoint:format!("http://127.0.0.1:{port}/json"),..Default::default()};
+ let original=probe(&p,root.path()).await.unwrap();assert_eq!(original.len(),2);
+ let mut sse=p.clone();sse.endpoint=format!("http://127.0.0.1:{port}/events");assert_eq!(probe(&sse,root.path()).await.unwrap(),original);
+ let mut store=Store::default();store.observe("endpoint",original);assert!(store.notices().is_empty());
+ changed.store(true,Ordering::Release);store.observe("endpoint",probe(&p,root.path()).await.unwrap());
+ let n=store.notices().pop().unwrap();assert_eq!((n.added,n.removed,n.changed),(0,0,1));task.abort();
+}
