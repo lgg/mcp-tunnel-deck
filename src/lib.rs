@@ -34,3 +34,7 @@ pub mod update_resume;
 pub(crate) mod owned_process;
 
 pub mod hybrid_history;
+
+pub mod supervisor_ipc;
+
+pub mod refresh_tools;

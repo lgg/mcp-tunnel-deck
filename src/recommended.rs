@@ -56,11 +56,11 @@ pub fn prerequisite_on_path(name:&str)->bool{
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn catalog_valid(){let c=bundled().unwrap();assert!(c.len()>=8);assert!(c.iter().any(|r|r.id=="docker-hub"&&r.endpoint.is_empty()));}#[test]fn rejects_paths(){assert!(!prerequisite_on_path("../bad"));}}
 
-#[derive(Clone,Debug,Default,serde::Serialize)]
+#[derive(Clone,Debug,Default,serde::Serialize,serde::Deserialize)]
 pub struct DockerInventory{pub profiles:Vec<DockerProfile>}
-#[derive(Clone,Debug,serde::Serialize)]
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
 pub struct DockerProfile{pub id:String,pub servers:Vec<DockerServer>}
-#[derive(Clone,Debug,serde::Serialize)]
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
 pub struct DockerServer{pub name:Option<String>,pub kind:String}
 impl DockerInventory{
  pub fn parse(bytes:&[u8])->Result<Self>{
@@ -120,7 +120,7 @@ pub(crate) async fn docker_inventory_for(exe:&std::path::Path,context:&str)->Res
  #[test]fn malformed_is_not_empty_success(){assert!(DockerInventory::parse(br#"{"unexpected":[]}"#).is_err());assert!(DockerInventory::parse(br#"[{"id":"dev","servers":null}]"#).is_err());}
 }
 
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
 pub struct DockerProbe{pub profile:String,pub server:String,pub tools:Vec<String>}
 /// Explicit opt-in local STDIO session. It may start Docker containers belonging to the selected profile.
 /// No tunnel, no arbitrary tool call, no automatic retry.

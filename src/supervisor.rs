@@ -5,7 +5,7 @@ use tokio::{io::{AsyncRead,AsyncReadExt},process::Command};
 use process_wrap::tokio::TokioCommandWrap;
 use crate::owned_process::OwnedChild;
 
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
 pub enum State{Observed,Stopped,WaitingForIp,WaitingForDependency,Running,Backoff,Failed}
 pub struct Supervisor{
     pub profile:Profile,pub state:State,pub desired:bool,pub failures:u32,pub detail:String,

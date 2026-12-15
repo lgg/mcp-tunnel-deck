@@ -221,7 +221,7 @@ impl Recipe{
  fn node_package(self)->Option<&'static str>{match self{Self::Screencast=>Some("@tmhs/screencast-mcp@0.71.1"),Self::ChromeDevtools=>Some("chrome-devtools-mcp@1.16.0"),Self::Playwright=>Some("@playwright/mcp@0.0.87"),_=>None}}
  pub async fn prepare(self,selected:Option<&Path>,directory:&Path,root:&Path,id:String,port:u16)->Result<Draft>{
   anyhow::ensure!(directory.is_absolute()&&crate::sessions::plain_directory(directory),"Choose an existing working directory");
-  let candidates=crate::adapter::runtime_candidates();
+  let candidates=crate::adapter::runtime_candidates_with_managed(root)?;
   let mut env=BTreeMap::new();
   let (executable,args)=match self{
    Self::Screenshot=>{
@@ -245,7 +245,7 @@ impl Recipe{
     (exe,args)
    },
    other=>{
-    let exe=selected.map(Path::to_owned).or(candidates.node).context("Install Node.js and select node.exe")?;
+    let exe=selected.map(Path::to_owned).or(candidates.node).context("Install Node.js and select node.exe")?;crate::updates::verify_managed_binary(root,&exe)?;
     anyhow::ensure!(exe.is_absolute()&&crate::sessions::plain_file(&exe)&&exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("node.exe")),"Select node.exe");
     let npx=exe.parent().context("Missing Node.js directory")?.join("node_modules").join("npm").join("bin").join("npx-cli.js");anyhow::ensure!(crate::sessions::plain_file(&npx),"npm/NPX missing beside Node.js");
     let mut cmd=tokio::process::Command::new(&exe);cmd.arg("--version");let output=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;

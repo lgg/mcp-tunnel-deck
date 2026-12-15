@@ -115,6 +115,7 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).open(data.join("instance.lock"))?;
     let start=Instant::now();
     loop{if fs2::FileExt::try_lock_exclusive(&lock).is_ok(){break;}if start.elapsed()>=Duration::from_secs(30){bail!("Existing app did not exit; update cancelled");}std::thread::sleep(Duration::from_millis(200));}
+    crate::supervisor_ipc::wait_stopped(&data,Duration::from_secs(30))?;
     let config=crate::config::Config::load(&data.join("config.json"))?;
     let plan=crate::update_resume::Plan::read(&data,&config,nonce)?.context("Missing approved update intent")?;
     if plan.target_digest!=expected{bail!("Staged digest does not match approved update");}
@@ -150,6 +151,7 @@ pub fn apply(root:&Path,staged:&Path,expected:&str,nonce:&str)->Result<()>{
     // Another instance may have started while waiting for the marker; never overwrite it.
     let rollback_lock=fs::OpenOptions::new().read(true).write(true).open(root.join("data/instance.lock"))?;
     fs2::FileExt::try_lock_exclusive(&rollback_lock).context("Cannot roll back while another instance is active")?;
+    crate::supervisor_ipc::wait_stopped(&data,Duration::from_secs(30))?;
     if crate::updates::digest_file(&current)?!=expected||crate::updates::digest_file(&backup)?!=old_digest{bail!("Rollback files changed; manual recovery required");}
     fs::copy(&current,&failed)?;
     let restore=root.join("TunnelDeck.rollback.tmp");

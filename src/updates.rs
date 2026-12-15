@@ -18,15 +18,21 @@ const UV_ASSET:&str="uv-x86_64-pc-windows-msvc.zip";
 const UV_SHA:&str="acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c";
 const UV_SIZE:u64=16060919;
 const UV_ID:u64=869648563;
-#[derive(Clone,Debug,Deserialize)]
+const MOBILE_TAG:&str="1.0.21";
+const MOBILE_SCRIPT:&str="node_modules/@mobilenext/mobile-mcp/lib/index.js";
+const NODE_TAG:&str="v22.24.0";
+const NODE_ASSET:&str="node-v22.24.0-win-x64.zip";
+// Reviewed from https://nodejs.org/dist/v22.24.0/SHASUMS256.txt.
+const NODE_SHA:&str="4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366";
+#[derive(Clone,Debug,serde::Serialize,Deserialize)]
 pub struct Release{pub tag_name:String,pub name:Option<String>,pub body:Option<String>,pub draft:bool,pub prerelease:bool,pub assets:Vec<Asset>}
-#[derive(Clone,Debug,Deserialize)]
+#[derive(Clone,Debug,serde::Serialize,Deserialize)]
 pub struct Asset{pub id:u64,pub name:String,pub size:u64,pub digest:Option<String>}
 pub fn parse_tag(tag:&str)->Result<semver::Version>{
     let version=semver::Version::parse(tag.strip_prefix('v').context("Expected v-prefixed release tag")?)?;
     if !version.pre.is_empty()||!version.build.is_empty()||format!("v{version}")!=tag{bail!("Only stable canonical release tags are accepted");}Ok(version)
 }
-fn allowed_repo(repo:&str)->Result<()>{if !matches!(repo,CLIENT_REPO|APP_REPO|crate::router::REPO|SCREENSHOT_REPO|UV_REPO){bail!("Untrusted release repository");}Ok(())}
+fn allowed_repo(repo:&str)->Result<()>{if !matches!(repo,CLIENT_REPO|APP_REPO|SCREENSHOT_REPO|UV_REPO){bail!("Untrusted release repository");}Ok(())}
 fn http()->Result<reqwest::Client>{Ok(reqwest::Client::builder().user_agent("MCP-TunnelDeck").timeout(Duration::from_secs(90)).redirect(reqwest::redirect::Policy::none()).build()?)}
 pub async fn latest(repo:&str,token:Option<&str>)->Result<Release>{
     latest_at(&http()?,API,repo,token).await
@@ -43,14 +49,13 @@ async fn latest_at(client:&reqwest::Client,api:&str,repo:&str,token:Option<&str>
 impl Release{
     pub fn asset(&self,repo:&str)->Result<&Asset>{
         allowed_repo(repo)?;
-        let expected=if repo==crate::router::REPO{anyhow::ensure!(self.tag_name==crate::router::TAG,"Only the reviewed router pin is supported");crate::router::ASSET.to_owned()}else if repo==SCREENSHOT_REPO{anyhow::ensure!(self.tag_name==SCREENSHOT_TAG,"Only the reviewed screenshot pin is supported");SCREENSHOT_ASSET.to_owned()}else if repo==UV_REPO{anyhow::ensure!(self.tag_name==UV_TAG,"Only the reviewed uv pin is supported");UV_ASSET.to_owned()}else if repo==CLIENT_REPO{format!("tunnel-client-{}-windows-amd64.zip",self.tag_name)}else{format!("TunnelDeck-{}-windows-x64.zip",self.tag_name)};
+        let expected=if repo==SCREENSHOT_REPO{anyhow::ensure!(self.tag_name==SCREENSHOT_TAG,"Only the reviewed screenshot pin is supported");SCREENSHOT_ASSET.to_owned()}else if repo==UV_REPO{anyhow::ensure!(self.tag_name==UV_TAG,"Only the reviewed uv pin is supported");UV_ASSET.to_owned()}else if repo==CLIENT_REPO{format!("tunnel-client-{}-windows-amd64.zip",self.tag_name)}else{format!("TunnelDeck-{}-windows-x64.zip",self.tag_name)};
         let mut matches=self.assets.iter().filter(|a|a.name==expected);let first=matches.next().context("Windows x64 release asset not found")?;if matches.next().is_some(){bail!("Ambiguous Windows x64 release asset");}Ok(first)
     }
 }
 pub fn verified_asset<'a>(release:&'a Release,repo:&str)->Result<&'a str>{
     let asset=release.asset(repo)?;let expected=asset.digest.as_deref().and_then(|s|s.strip_prefix("sha256:")).context("Release has no SHA-256 asset digest; use manual download")?;
     if expected.len()!=64||!expected.bytes().all(|b|b.is_ascii_hexdigit())||asset.size==0||asset.size>200*1024*1024{bail!("Invalid release asset metadata");}
-    if repo==crate::router::REPO{anyhow::ensure!(asset.size==crate::router::ASSET_SIZE&&asset.id==crate::router::ASSET_ID&&expected.eq_ignore_ascii_case(crate::router::ASSET_SHA256),"Router release does not match the reviewed pin");}
     if repo==SCREENSHOT_REPO{anyhow::ensure!(asset.size==SCREENSHOT_SIZE&&asset.id==SCREENSHOT_ID&&expected.eq_ignore_ascii_case(SCREENSHOT_SHA),"Screenshot release does not match the reviewed pin");}
     if repo==UV_REPO{anyhow::ensure!(asset.size==UV_SIZE&&asset.id==UV_ID&&expected.eq_ignore_ascii_case(UV_SHA),"uv release does not match the reviewed pin");}
     Ok(expected)
@@ -82,12 +87,13 @@ async fn download_at(client:&reqwest::Client,api:&str,repo:&str,release:&Release
     if count!=asset.size||format!("{:x}",hash.finalize())!=expected.to_ascii_lowercase(){bail!("Release asset digest or size mismatch");}
     tmp.as_file().sync_all()?;let dest=directory.join(&asset.name);tmp.persist(&dest).map_err(|e|e.error)?;Ok(dest)
 }
-pub fn extract_verified(archive:&Path,destination:&Path)->Result<()>{
+pub fn extract_verified(archive:&Path,destination:&Path)->Result<()>{extract_verified_limit(archive,destination,512)}
+fn extract_verified_limit(archive:&Path,destination:&Path,max_entries:usize)->Result<()>{
     if destination.exists(){bail!("Destination already exists");}
     let parent=destination.parent().context("No extraction parent")?;fs::create_dir_all(parent)?;
     let staging=tempfile::tempdir_in(parent)?;
     let mut zip=zip::ZipArchive::new(fs::File::open(archive)?)?;
-    if zip.len()>512{bail!("Archive has too many entries");}
+    if zip.len()>max_entries{bail!("Archive has too many entries");}
     let mut total=0_u64;let mut seen=std::collections::BTreeSet::new();
     for i in 0..zip.len(){
         let mut file=zip.by_index(i)?;let rel=file.enclosed_name().context("Unsafe archive path")?;
@@ -108,14 +114,15 @@ pub fn extract_verified(archive:&Path,destination:&Path)->Result<()>{
 }
 // Compare every directory and regular file, including DLLs and auxiliary files. Never execute
 // a pre-existing, unverified installation or overwrite a version with different contents.
-fn installed_tree(root:&Path)->Result<std::collections::BTreeMap<PathBuf,Option<String>>>{
+fn installed_tree(root:&Path)->Result<std::collections::BTreeMap<PathBuf,Option<String>>>{installed_tree_with_limit(root,1024,500*1024*1024)}
+fn installed_tree_with_limit(root:&Path,max_files:usize,max_bytes:u64)->Result<std::collections::BTreeMap<PathBuf,Option<String>>>{
  let mut files=std::collections::BTreeMap::new();let mut stack=vec![(root.to_path_buf(),0usize)];let mut bytes=0u64;
  while let Some((dir,depth))=stack.pop(){
   if depth>16||!crate::sessions::plain_directory(&dir){bail!("Unsafe client directory");}
   for entry in fs::read_dir(&dir)?{let path=entry?.path();let relative=path.strip_prefix(root)?.to_path_buf();
-   if files.len()>=1024{bail!("Too many installed client entries");}
+   if files.len()>=max_files{bail!("Too many installed client entries");}
    if crate::sessions::plain_directory(&path){files.insert(relative,None);stack.push((path,depth+1));}
-   else if crate::sessions::plain_file(&path){bytes=bytes.checked_add(fs::metadata(&path)?.len()).context("Client size overflow")?;if bytes>500*1024*1024{bail!("Installed client too large");}files.insert(relative,Some(digest_file(&path)?));}
+   else if crate::sessions::plain_file(&path){bytes=bytes.checked_add(fs::metadata(&path)?.len()).context("Client size overflow")?;if bytes>max_bytes{bail!("Installed client too large");}files.insert(relative,Some(digest_file(&path)?));}
    else{bail!("Unsafe installed client entry");}
   }
  }Ok(files)
@@ -256,23 +263,46 @@ pub async fn public_provider_release(kind:&str)->Result<String>{
 }
 
 
-/// Install only the reviewed binary archive, in a private version directory.
+/// Install FastMCP and a pinned private Python runtime. Wheels are hash-locked;
+// no global Python, PATH change, package scripts or unreviewed source builds.
 pub async fn install_router(selected:&Path,data:&Path)->Result<crate::router::BinaryReceipt>{
  use crate::router::{self,BinaryReceipt};
  anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing, writable installation directory");
  let root=selected.join("TunnelDeck-router");crate::platform::secure_private_directory(&root)?;
- let downloads=data.join("router-downloads");crate::platform::secure_private_directory(&downloads)?;
- let release=Release{tag_name:router::TAG.into(),name:None,body:None,draft:false,prerelease:false,assets:vec![Asset{id:router::ASSET_ID,name:router::ASSET.into(),size:router::ASSET_SIZE,digest:Some(format!("sha256:{}",router::ASSET_SHA256))}]};
- let archive=download(router::REPO,&release,None,&downloads).await?;
- let root_copy=root.clone();let data=data.to_owned();
- tokio::task::spawn_blocking(move||{
-  let scratch=tempfile::tempdir_in(&root_copy)?;let extracted=scratch.path().join("verified");extract_verified(&archive,&extracted)?;
-  let executable=crate::tunnel::find_binary(&extracted,"mcp-proxy.exe")?;let relative=executable.strip_prefix(&extracted)?.to_owned();let digest=digest_file(&executable)?;
-  let tree=installed_tree(&extracted)?;let target=place_verified(&root_copy,router::TAG,&extracted,&tree)?;
-  let receipt=BinaryReceipt{path:target.join(&relative),sha256:digest,tag:router::TAG.into()};
-  register_component(&data,"router",router::TAG,&target,&relative,tree)?;
-  receipt.register(&data)?;Ok(receipt)
- }).await?
+ for (_,row) in components(data)?{
+  if row.kind=="router"&&row.directory.parent()==Some(root.as_path())&&row.intact(){
+   let path=row.binary();let receipt=BinaryReceipt{sha256:digest_file(&path)?,path,tag:router::TAG.into()};receipt.register(data)?;return Ok(receipt);
+  }
+ }
+ let uvx=install_uv(selected,data).await?;let uv=uvx.with_file_name("uv.exe");verify_managed_binary(data,&uvx)?;
+ let scratch=tempfile::tempdir_in(&root)?;let stage=scratch.path().join("install");crate::platform::secure_private_directory(&stage)?;
+ let runtime=stage.join("runtime");let packages=stage.join("packages");let cache=scratch.path().join("cache");
+ let lock=scratch.path().join("requirements.lock");crate::config::atomic_write(&lock,include_bytes!("../router/requirements.lock"))?;
+ let uv_command=||{let mut cmd=tokio::process::Command::new(&uv);cmd.env_clear();for key in ["SystemRoot","WINDIR","TEMP","TMP","USERPROFILE","LOCALAPPDATA","APPDATA"]{if let Some(v)=std::env::var_os(key){cmd.env(key,v);}}cmd.env("UV_PYTHON_INSTALL_DIR",&runtime).env("UV_CACHE_DIR",&cache).env("UV_NO_PROGRESS","1").env("UV_NO_MODIFY_PATH","1").arg("--no-config");cmd};
+ let mut cmd=uv_command();cmd.args(["python","install",router::PYTHON_VERSION,"--no-bin"]);
+ let out=crate::tunnel::bounded_output(cmd,256*1024,Duration::from_secs(300)).await?;anyhow::ensure!(out.status.success(),"Private Python installation failed");
+ // uv creates a minor-version junction even with --no-bin. The exact runtime
+ // is used directly, so remove only the known junction before recording the tree.
+ let alias=runtime.join("cpython-3.12-windows-x86_64-none");
+ if fs::symlink_metadata(&alias).is_ok(){anyhow::ensure!(!crate::sessions::plain_directory(&alias),"Unexpected Python alias directory");fs::remove_dir(&alias)?;}
+ let python=stage.join(router::PYTHON_RELATIVE);anyhow::ensure!(crate::sessions::plain_file(&python),"Pinned Python executable missing");
+ let mut cmd=uv_command();cmd.args(["pip","sync"]).arg(&lock).arg("--target").arg(&packages).arg("--python").arg(&python).args(["--require-hashes","--only-binary",":all:","--link-mode","copy","--quiet"]);
+ let out=crate::tunnel::bounded_output(cmd,256*1024,Duration::from_secs(300)).await?;anyhow::ensure!(out.status.success(),"FastMCP hash-locked dependency installation failed");
+ let relative=PathBuf::from(router::PYTHON_RELATIVE);
+ let initial=root.join(router::TAG);let target=if fs::symlink_metadata(&initial).is_ok(){root.join(format!("{}-repair-{}",router::TAG,uuid::Uuid::new_v4().simple()))}else{initial};
+ // The managed CPython is relocatable; use its actual interpreter rather than
+ // a venv shim so Windows listener ownership is bound to the real process PID.
+ fs::rename(&stage,&target)?;
+ let result:Result<BinaryReceipt>=async{
+  let path=target.join(&relative);let cmd=router::python_command(&path,"import site,sys; site.addsitedir(sys.argv[1]); import importlib.metadata as m; from fastmcp import FastMCP,Client; from fastmcp.server import create_proxy; print(m.version('fastmcp'))")?;
+  let out=crate::tunnel::bounded_output(cmd,32768,Duration::from_secs(30)).await?;
+  anyhow::ensure!(out.status.success()&&String::from_utf8_lossy(&out.stdout).trim()==router::TAG,"FastMCP version/import check failed (status {}): {} {}",out.status,String::from_utf8_lossy(&out.stdout).chars().take(400).collect::<String>(),String::from_utf8_lossy(&out.stderr).chars().take(1800).collect::<String>());
+  let tree=installed_tree_with_limit(&target,30000,1024*1024*1024)?;let receipt=BinaryReceipt{sha256:digest_file(&path)?,path,tag:router::TAG.into()};
+  register_component(data,"router",router::TAG,&target,&relative,tree)?;receipt.register(data)?;Ok(receipt)
+ }.await;
+ // Preserve any failed tree for inspection; never recursively delete an
+ // unverified directory after it has left our private staging directory.
+ result
 }
 
 pub async fn install_screenshot(selected:&Path,data:&Path)->Result<PathBuf>{
@@ -325,7 +355,7 @@ pub struct InstalledComponent{pub kind:String,pub tag:String,pub directory:PathB
 impl InstalledComponent{
  fn key(&self)->Result<String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(self)?)))}
  fn validate(&self)->Result<()>{
-  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"mcp-proxy.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),"uv"=>("TunnelDeck-uv",UV_TAG,"uvx.exe"),"native-zip"=>{
+  let (prefix,tag,exe)=match self.kind.as_str(){"router"=>("TunnelDeck-router",crate::router::TAG,"python.exe"),"screenshot"=>("TunnelDeck-screenshot",SCREENSHOT_TAG,"screenshot-mcp.exe"),"uv"=>("TunnelDeck-uv",UV_TAG,"uvx.exe"),"node"=>("TunnelDeck-node",NODE_TAG,"node.exe"),"mobile-mcp"=>("TunnelDeck-mobile-mcp",MOBILE_TAG,"index.js"),"native-zip"=>{
    let tag=self.tag.as_str();anyhow::ensure!(tag.len()==88&&tag.starts_with("sha256-")&&tag.is_ascii()&&tag.as_bytes()[71]==b'-'&&tag[7..71].bytes().all(|b|b.is_ascii_hexdigit())&&tag[72..].bytes().all(|b|b.is_ascii_hexdigit()),"Invalid native archive identity");
    let exe=self.executable.file_name().and_then(|v|v.to_str()).context("Missing native executable name")?;validate_native_name(exe)?;("TunnelDeck-native",tag,exe)
   },_=>bail!("Unknown managed component")};
@@ -333,11 +363,12 @@ impl InstalledComponent{
   let name=self.directory.file_name().and_then(|s|s.to_str()).context("Invalid installation directory")?;
   anyhow::ensure!(name==tag||name.strip_prefix(format!("{tag}-repair-").as_str()).is_some_and(|s|s.len()==32&&s.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid version directory");
   anyhow::ensure!(self.executable.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case(exe))&&self.executable.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&self.tree.get(&self.executable).is_some_and(Option::is_some),"Invalid executable entry");
-  anyhow::ensure!(!self.tree.is_empty()&&self.tree.len()<=1024&&self.tree.iter().all(|(p,d)|!p.as_os_str().is_empty()&&p.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&d.as_ref().is_none_or(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid installation manifest");
+  anyhow::ensure!(!self.tree.is_empty()&&self.tree.len()<=if matches!(self.kind.as_str(),"router"|"node"|"mobile-mcp"){30000}else{1024}&&self.tree.iter().all(|(p,d)|!p.as_os_str().is_empty()&&p.components().all(|c|matches!(c,std::path::Component::Normal(_)))&&d.as_ref().is_none_or(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))),"Invalid installation manifest");
   Ok(())
  }
  pub fn binary(&self)->PathBuf{self.directory.join(&self.executable)}
- pub fn intact(&self)->bool{self.validate().is_ok()&&installed_tree(&self.directory).is_ok_and(|actual|actual==self.tree)}
+ fn actual_tree(&self)->Result<ComponentTree>{if matches!(self.kind.as_str(),"router"|"node"|"mobile-mcp"){installed_tree_with_limit(&self.directory,30000,1024*1024*1024)}else{installed_tree(&self.directory)}}
+ pub fn intact(&self)->bool{self.validate().is_ok()&&self.actual_tree().is_ok_and(|actual|actual==self.tree)}
 }
 fn validate_native_name(name:&str)->Result<()>{
  anyhow::ensure!(name.len()>4&&name.len()<=128&&name.to_ascii_lowercase().ends_with(".exe")&&name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'|b' '))&&!name.starts_with('.')&&!name.starts_with(' '),"Enter the exact executable filename, without a path");Ok(())
@@ -386,7 +417,7 @@ fn register_component(data:&Path,kind:&str,tag:&str,directory:&Path,relative:&Pa
  let component=InstalledComponent{kind:kind.into(),tag:tag.into(),directory:directory.to_owned(),executable:relative.to_owned(),tree};component.validate()?;
  let root=data.join("hybrid-installations");crate::platform::secure_private_directory(&root)?;
  let key=component.key()?;let bytes=serde_json::to_vec(&component)?;
- anyhow::ensure!(bytes.len()<=512*1024,"Installation manifest exceeds limit");
+ anyhow::ensure!(bytes.len()<=if matches!(kind,"router"|"node"|"mobile-mcp"){8*1024*1024}else{512*1024},"Installation manifest exceeds limit");
  if !root.join(format!("{key}.json")).exists(){anyhow::ensure!(fs::read_dir(&root)?.take(257).count()<256,"Too many managed installation records; remove unused versions first");}
  crate::config::atomic_write(&root.join(format!("{key}.json")),&bytes)
 }
@@ -395,26 +426,41 @@ pub fn components(data:&Path)->Result<Vec<(String,InstalledComponent)>>{
  match fs::symlink_metadata(&root){Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(vec![]),Err(e)=>return Err(e.into()),Ok(_)=>{}}
  anyhow::ensure!(crate::sessions::plain_directory(&root),"Unsafe installation registry");
  let mut rows=Vec::new();
- for entry in fs::read_dir(root)?.take(257){let path=entry?.path();anyhow::ensure!(rows.len()<256&&crate::sessions::plain_file(&path)&&fs::metadata(&path)?.len()<=512*1024,"Invalid installation registry entry");
+ for entry in fs::read_dir(root)?.take(257){let path=entry?.path();anyhow::ensure!(rows.len()<256&&crate::sessions::plain_file(&path)&&fs::metadata(&path)?.len()<=8*1024*1024,"Invalid installation registry entry");
   let row:InstalledComponent=serde_json::from_slice(&fs::read(&path)?)?;row.validate()?;let key=row.key()?;anyhow::ensure!(path.file_name().and_then(|s|s.to_str())==Some(format!("{key}.json").as_str()),"Installation manifest integrity mismatch");rows.push((key,row));
  }
  rows.sort_by(|a,b|a.1.directory.cmp(&b.1.directory));Ok(rows)
 }
+fn component_references(component:&InstalledComponent,data:&Path,config:&crate::config::Config)->Result<Vec<String>>{
+ let mut profiles=config.profiles.clone();profiles.extend(crate::hybrid_history::retained_profiles(data,config)?);
+ let binary=component.binary();let root=component.directory.canonicalize().ok();let mut refs=std::collections::BTreeSet::new();
+ let referenced=|path:&Path|!path.as_os_str().is_empty()&&(path==binary.as_path()||path.starts_with(&component.directory)||root.as_ref().is_some_and(|root|path.canonicalize().is_ok_and(|p|p.starts_with(root))));
+ for profile in profiles{
+  let direct=profile.router.as_ref().is_some_and(|r|referenced(&r.binary.path))||referenced(Path::new(&profile.executable))||profile.cwd.as_ref().is_some_and(|p|referenced(p))||profile.args.iter().any(|a|referenced(Path::new(a)))||profile.env.get("TUNNELDECK_ADAPTER_RUNTIME").is_some_and(|p|referenced(Path::new(p)))||profile.env.get("ADB_PATH").is_some_and(|p|referenced(Path::new(p)));
+  let bridged=if profile.id.starts_with("source-")&&profile.args.first().is_some_and(|s|s=="--bridge"){
+   if let crate::source_setup::SourceKind::Native{executable,cwd,args,..}=crate::source_setup::Draft::from_profile(&profile,data)?.source{referenced(&executable)||referenced(&cwd)||args.iter().any(|a|referenced(Path::new(a)))}else{false}
+  }else{false};
+  if direct||bridged{refs.insert(profile.id);}
+ }
+ Ok(refs.into_iter().collect())
+}
+#[derive(serde::Serialize)]
+pub struct ComponentUsage{pub key:String,pub kind:String,pub tag:String,pub directory:PathBuf,pub path:PathBuf,pub intact:bool,pub bytes:Option<u64>,pub references:Vec<String>}
+pub fn component_usage(data:&Path,config:&crate::config::Config)->Result<Vec<ComponentUsage>>{
+ let mut rows=Vec::new();let mut seen=std::collections::BTreeSet::new();
+ for(key,c)in components(data)?{
+  let identity=c.directory.canonicalize().unwrap_or_else(|_|c.directory.clone());anyhow::ensure!(seen.insert(identity),"Duplicate managed installation location");
+  let references=component_references(&c,data,config)?;
+  let tree=c.actual_tree().ok();let intact=tree.as_ref().is_some_and(|t|t==&c.tree);
+  let bytes=tree.as_ref().and_then(|t|t.iter().filter(|(_,d)|d.is_some()).try_fold(0u64,|sum,(p,_)|sum.checked_add(fs::metadata(c.directory.join(p)).ok()?.len())));
+  rows.push(ComponentUsage{key,path:c.binary(),kind:c.kind,tag:c.tag,directory:c.directory,intact,bytes,references});
+ }Ok(rows)
+}
 pub fn remove_component(data:&Path,key:&str,config:&crate::config::Config)->Result<()>{
  anyhow::ensure!(key.len()==64&&key.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid installation identity");
  let (_,component)=components(data)?.into_iter().find(|(id,_)|id==key).context("Installation no longer registered")?;
- let mut profiles=config.profiles.clone();profiles.extend(crate::hybrid_history::retained_profiles(data,config)?);
- let binary=component.binary();let root=component.directory.canonicalize()?;
- let referenced=|path:&Path|!path.as_os_str().is_empty()&&(path==binary.as_path()||path.starts_with(&component.directory)||path.canonicalize().is_ok_and(|p|p.starts_with(&root)));
- for profile in profiles{
-  if profile.router.as_ref().is_some_and(|r|referenced(&r.binary.path))||referenced(Path::new(&profile.executable))||profile.cwd.as_ref().is_some_and(|p|referenced(p)){bail!("Installation is referenced by a current or previous profile");}
-  if profile.id.starts_with("source-")&&profile.args.first().is_some_and(|s|s=="--bridge"){
-   if let crate::source_setup::SourceKind::Native{executable,cwd,args,..}=crate::source_setup::Draft::from_profile(&profile,data)?.source{
-    if referenced(&executable)||referenced(&cwd)||args.iter().any(|a|referenced(Path::new(a))){bail!("Installation is referenced by a current or previous source");}
-   }
-  }
- }
- anyhow::ensure!(installed_tree(&component.directory)?==component.tree,"Installation contents changed; do not delete user or unknown files automatically");
+ anyhow::ensure!(component_references(&component,data,config)?.is_empty(),"Installation is referenced by a current or previous profile");
+ anyhow::ensure!(component.actual_tree()?==component.tree,"Installation contents changed; do not delete user or unknown files automatically");
  let parent=component.directory.parent().context("Installation parent missing")?;
  let trash=parent.join(format!(".removed-{}",uuid::Uuid::new_v4().simple()));
  fs::rename(&component.directory,&trash)?;
@@ -433,4 +479,88 @@ pub fn remove_component(data:&Path,key:&str,config:&crate::config::Config)->Resu
  let first=install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap();assert_eq!(install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap(),first);
  fs::write(first.with_file_name("helper.dll"),b"tampered").unwrap();assert!(verify_managed_binary(d.path(),&first).is_err());
  let repaired=install_native_zip(d.path(),&archive,&hash,"server.exe",d.path()).unwrap();assert_ne!(first,repaired);assert_eq!(fs::read(first.with_file_name("helper.dll")).unwrap(),b"tampered");verify_managed_binary(d.path(),&repaired).unwrap();
+}
+
+/// Official Windows x64 Node LTS portable archive. It is installed only in a
+/// private app-owned location, never added to global PATH or registered as MSI.
+pub async fn install_node(selected:&Path,data:&Path)->Result<PathBuf>{
+ anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing, writable installation directory");
+ let root=selected.join("TunnelDeck-node");crate::platform::secure_private_directory(&root)?;
+ for (_,row) in components(data)?{
+  if row.kind=="node"&&row.directory.parent()==Some(root.as_path())&&row.intact(){return Ok(row.binary());}
+ }
+ let scratch=tempfile::tempdir_in(&root)?;
+ let archive=scratch.path().join(NODE_ASSET);
+ let mut response=http()?.get(format!("https://nodejs.org/dist/{NODE_TAG}/{NODE_ASSET}")).send().await?.error_for_status()?;
+ anyhow::ensure!(!response.status().is_redirection(),"Unexpected Node release redirect");
+ let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&archive)?;
+ let mut hash=Sha256::new();let mut size=0u64;
+ while let Some(chunk)=response.chunk().await?{
+  size=size.checked_add(chunk.len() as u64).context("Node archive size overflow")?;anyhow::ensure!(size<=80*1024*1024,"Node archive too large");hash.update(&chunk);file.write_all(&chunk)?;
+ }
+ anyhow::ensure!(size>0&&format!("{:x}",hash.finalize())==NODE_SHA,"Node archive checksum mismatch");file.sync_all()?;drop(file);
+ let extracted=scratch.path().join("verified");extract_verified_limit(&archive,&extracted,30000)?;
+ let relative=PathBuf::from("node-v22.24.0-win-x64/node.exe");let node=extracted.join(&relative);
+ let npx=node.parent().context("Node directory missing")?.join("node_modules/npm/bin/npx-cli.js");
+ anyhow::ensure!(crate::sessions::plain_file(&node)&&crate::sessions::plain_file(&npx),"Node archive lacks Node or NPX");
+ let mut cmd=tokio::process::Command::new(&node);cmd.arg("--version");
+ let out=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;
+ anyhow::ensure!(out.status.success()&&String::from_utf8_lossy(&out.stdout).trim()==NODE_TAG,"Node version check failed");
+ let mut cmd=tokio::process::Command::new(&node);cmd.arg(&npx).arg("--version");
+ let out=crate::tunnel::bounded_output(cmd,1024,Duration::from_secs(8)).await?;
+ anyhow::ensure!(out.status.success()&&semver::Version::parse(String::from_utf8_lossy(&out.stdout).trim()).is_ok(),"NPX version check failed");
+ let tree=installed_tree_with_limit(&extracted,30000,1024*1024*1024)?;
+ let initial=root.join(NODE_TAG);
+ let target=if fs::symlink_metadata(&initial).is_ok(){root.join(format!("{NODE_TAG}-repair-{}",uuid::Uuid::new_v4().simple()))}else{initial};
+ fs::rename(&extracted,&target)?;register_component(data,"node",NODE_TAG,&target,&relative,tree)?;
+ Ok(target.join(relative))
+}
+#[cfg(all(test,windows,feature="test-fixtures"))]
+#[tokio::test]
+async fn managed_node_official_archive_and_reuse(){
+ let dir=tempfile::tempdir().unwrap();let data=dir.path().join("data");
+ crate::platform::secure_private_directory(&data).unwrap();
+ let node=install_node(dir.path(),&data).await.unwrap();
+ let first=components(&data).unwrap();assert_eq!(first.len(),1);assert!(first[0].1.intact());
+ assert_eq!(install_node(dir.path(),&data).await.unwrap(),node);
+ let mut config=crate::config::Config::default();config.profiles=vec![crate::config::Profile{id:"node-fixture".into(),name:"Node".into(),mode:crate::config::LaunchMode::Direct,executable:node.to_string_lossy().into_owned(),..Default::default()}];
+ let usage=component_usage(&data,&config).unwrap();assert_eq!(usage.len(),1);assert!(usage[0].bytes.unwrap()>1024*1024);assert_eq!(usage[0].references,vec!["node-fixture"]);assert!(remove_component(&data,&first[0].0,&config).is_err());
+ let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let port=listener.local_addr().unwrap().port();drop(listener);
+ let profile=crate::adapter::node_profile_with_adb(crate::config::Profile{id:"mobile-fixture".into(),name:"Mobile MCP".into(),..Default::default()},&node,port,false,false,false,None).await.unwrap();
+ let profile=crate::adapter::prepared_mobile_profile(profile,&data,None).await.unwrap();let script=PathBuf::from(&profile.args[0]);assert!(script.is_file());assert_eq!(profile.args[1],"--listen");
+ let reused=crate::adapter::prepared_mobile_profile(profile.clone(),&data,None).await.unwrap();assert_eq!(reused.args,profile.args);
+ let mut supervisor=crate::supervisor::Supervisor::new(profile.clone());let vault=crate::vault::DpapiVault::new(data.join("secrets"));supervisor.request_start();supervisor.tick(&crate::gate::Gate::Disabled,true,false,None,&vault).await;assert!(supervisor.pid().is_some());
+ let start=std::time::Instant::now();let tools=loop{if let Ok(tools)=crate::refresh_tools::probe(&profile,&data).await{break tools;}supervisor.tick(&crate::gate::Gate::Disabled,true,false,None,&vault).await;assert!(start.elapsed()<Duration::from_secs(30)&&supervisor.pid().is_some(),"Mobile MCP failed: {}",supervisor.detail);tokio::time::sleep(Duration::from_millis(200)).await;};
+ assert!(tools.keys().any(|name|name.contains("list_available_devices")||name.contains("list_devices")),"Mobile MCP tool inventory missing device enumeration");eprintln!("Verified {} Mobile MCP tools",tools.len());supervisor.stop().await;
+ config.profiles.push(profile);let rows=component_usage(&data,&config).unwrap();let mobile=rows.iter().find(|r|r.kind=="mobile-mcp").unwrap();assert_eq!(mobile.references,vec!["mobile-fixture"]);assert!(remove_component(&data,&mobile.key,&config).is_err());let key=mobile.key.clone();config.profiles.clear();remove_component(&data,&key,&config).unwrap();assert!(!script.exists());
+ remove_component(&data,&first[0].0,&config).unwrap();assert!(!node.exists());assert!(components(&data).unwrap().is_empty());
+}
+
+/// Install the reviewed stock package in a private, versioned directory.
+/// Lifecycle scripts are disabled; start Node directly, not npx on every boot.
+pub async fn install_mobile_package(selected:&Path,data:&Path,node:&Path)->Result<PathBuf>{
+ anyhow::ensure!(selected.is_absolute()&&crate::sessions::plain_directory(selected),"Select an existing, writable installation directory");
+ verify_managed_binary(data,node)?;
+ crate::adapter::prerequisite_versions("mobile-mcp",node).await?;
+ let root=selected.join("TunnelDeck-mobile-mcp");crate::platform::secure_private_directory(&root)?;
+ for (_,row) in components(data)?{
+  if row.kind=="mobile-mcp"&&row.directory.parent()==Some(root.as_path())&&row.intact(){return Ok(row.binary());}
+ }
+ let scratch=tempfile::tempdir_in(&root)?;let stage=scratch.path().join("package");crate::platform::secure_private_directory(&stage)?;
+ let config=scratch.path().join("user.npmrc");let global=scratch.path().join("global.npmrc");crate::config::atomic_write(&config,b"")?;crate::config::atomic_write(&global,b"")?;
+ let npm=node.parent().context("Missing Node directory")?.join("node_modules/npm/bin/npm-cli.js");
+ anyhow::ensure!(crate::sessions::plain_file(&npm),"Node distribution lacks npm");
+ let mut cmd=tokio::process::Command::new(node);cmd.arg(crate::adapter::node_script_arg(&npm)).arg("--prefix").arg(&stage).arg("--cache").arg(scratch.path().join("cache")).arg("--userconfig").arg(&config).arg("--globalconfig").arg(&global).args(["--registry","https://registry.npmjs.org/","install","--save-exact","--ignore-scripts","--no-audit","--no-fund","--omit=dev","--no-bin-links","--package-lock",crate::adapter::MOBILE_PACKAGE]).current_dir(&stage);
+ cmd.env_clear();for key in ["SystemRoot","WINDIR","TEMP","TMP","USERPROFILE","HOME","APPDATA","LOCALAPPDATA","COMSPEC","PATH","PATHEXT","HOMEDRIVE","HOMEPATH"]{if let Some(value)=std::env::var_os(key){cmd.env(key,value);}}
+ let out=crate::tunnel::bounded_output(cmd,1024*1024,Duration::from_secs(300)).await?;
+ anyhow::ensure!(out.status.success(),"Mobile MCP package installation failed; check npm connectivity and disk space");
+ let package=stage.join("node_modules/@mobilenext/mobile-mcp/package.json");
+ anyhow::ensure!(crate::sessions::plain_file(&package)&&fs::metadata(&package)?.len()<1024*1024,"Missing Mobile MCP package metadata");
+ let meta:serde_json::Value=serde_json::from_slice(&fs::read(package)?)?;
+ anyhow::ensure!(meta["name"].as_str()==Some("@mobilenext/mobile-mcp")&&meta["version"].as_str()==Some(MOBILE_TAG),"Unexpected Mobile MCP package version");
+ let script=stage.join(MOBILE_SCRIPT);crate::adapter::verify_mobile_script(node,&script).await?;
+ let tree=installed_tree_with_limit(&stage,30000,1024*1024*1024)?;
+ let initial=root.join(MOBILE_TAG);let target=if fs::symlink_metadata(&initial).is_ok(){root.join(format!("{MOBILE_TAG}-repair-{}",uuid::Uuid::new_v4().simple()))}else{initial};
+ fs::rename(&stage,&target)?;register_component(data,"mobile-mcp",MOBILE_TAG,&target,Path::new(MOBILE_SCRIPT),tree)?;
+ Ok(target.join(MOBILE_SCRIPT))
 }

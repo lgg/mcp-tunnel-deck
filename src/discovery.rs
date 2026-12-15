@@ -61,9 +61,9 @@ pub(crate) async fn open_legacy_sse(origin:reqwest::Url,http:reqwest::Client,tok
  let transport=SseClientTransport::start_with_client(LocalSse{http,origin,token},SseClientConfig{sse_endpoint:input.into(),retry_policy:std::sync::Arc::new(rmcp::transport::common::client_side_sse::FixedInterval{max_times:Some(1),duration:Duration::from_secs(1)}),..Default::default()}).await.map_err(|_|anyhow::anyhow!("SSE endpoint connection failed"))?;
  ClientInfo::default().serve(transport).await.map_err(|_|anyhow::anyhow!("Legacy SSE initialize failed"))
 }
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 pub enum TransportKind{Http,Sse}
-#[derive(Debug,Clone)]
+#[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct ServerInfo{pub name:String,pub version:String,pub protocol_version:String,pub capabilities:Value,pub tools:Vec<String>,pub resources:Vec<String>,pub prompts:Vec<String>,pub transport:TransportKind,pub metadata_complete:bool}
 pub async fn probe(input:&str)->Result<ServerInfo>{connect(input,false,None).await}
 pub async fn inspect(input:&str)->Result<ServerInfo>{connect(input,true,None).await}
@@ -111,10 +111,10 @@ async fn connect_client(origin:reqwest::Url,metadata:bool,token:Option<&str>,htt
 #[derive(Clone,Debug,Deserialize,Serialize)]
 #[serde(rename_all="PascalCase")]
 pub struct Listener{pub local_address:String,pub local_port:u16,pub owning_process:u32,#[serde(default)]pub process_name:String}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub enum ProbeStatus{Reachable,AuthRequired,AuthFailed,NonMcp,Unsupported,Unknown,Unreachable,Timeout}
 impl ProbeStatus{pub fn key(self)->&'static str{match self{Self::Reachable=>"reachable",Self::AuthRequired=>"probe_auth_required",Self::AuthFailed=>"probe_auth_failed",Self::NonMcp=>"probe_non_mcp",Self::Unsupported=>"probe_unsupported",Self::Unknown=>"probe_unknown",Self::Unreachable=>"unreachable",Self::Timeout=>"probe_timeout"}}}
-#[derive(Clone,Debug)]pub struct Found{pub origin:Origin,pub interface:String,pub endpoint:String,pub pid:Option<u32>,pub process:String,pub info:Option<ServerInfo>,pub status:ProbeStatus}
+#[derive(Clone,Debug,Serialize,Deserialize)]pub struct Found{pub origin:Origin,pub interface:String,pub endpoint:String,pub pid:Option<u32>,pub process:String,pub info:Option<ServerInfo>,pub status:ProbeStatus}
 /// An unsuccessful MCP handshake is not evidence that an endpoint is offline.
 /// Use a bounded, bounded protocol diagnostic using the same explicitly selected credential only after failed initialization.
 pub async fn diagnose(input:&str)->ProbeStatus{
@@ -263,7 +263,7 @@ pub async fn listeners()->Result<Vec<Listener>>{tokio::task::spawn_blocking(||na
 pub(crate) async fn owns_loopback_listener(port:u16,pid:u32)->Result<bool>{Ok(!tokio::task::spawn_blocking(move||native_listeners(Some((port,pid)))).await??.is_empty())}
 #[cfg(not(windows))]
 pub async fn listeners()->Result<Vec<Listener>>{Ok(vec![])}
-#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 pub struct LanInterface{pub id:String,pub name:String,pub address:IpAddr,pub prefix:u8}
 fn private_address(ip:IpAddr)->bool{match ip{IpAddr::V4(v)=>v.is_private(),IpAddr::V6(v)=>v.segments()[0]&0xfe00==0xfc00}}
 impl LanInterface{
@@ -346,7 +346,7 @@ fn candidates(explicit:Vec<String>,listeners:Vec<Listener>)->Vec<Candidate>{
     }
     order.into_iter().filter_map(|url|map.remove(&url).map(|meta|(url,meta))).collect()
 }
-#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,serde::Deserialize)]
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
 #[serde(rename_all="snake_case")]
 pub enum ScanScope{#[default]All,Ipv4,Ipv6}
 impl ScanScope{fn accepts(self,endpoint:&str)->bool{validate_endpoint(endpoint).ok().is_some_and(|u|match self{Self::All=>true,Self::Ipv4=>u.host_str().is_some_and(|h|h.parse::<std::net::Ipv4Addr>().is_ok()),Self::Ipv6=>u.host_str().is_some_and(|h|h.trim_matches(['[',']']).parse::<std::net::Ipv6Addr>().is_ok())})}}

@@ -153,3 +153,17 @@ console.log("Glass listbox dismissal listeners registered and safe with no activ
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(choicePopupPosition({left:600,top:40,bottom:76,width:250},660,520))',env)),{width:250,maxHeight:300,left:402,top:81,bottom:null});
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(choicePopupPosition({left:12,top:440,bottom:476,width:120},640,520))',env)),{width:160,maxHeight:300,left:12,top:null,bottom:85});
 assert.equal(vm.runInContext('choicePopupPosition({left:12,top:530,bottom:560,width:120},640,520)',env),null);
+
+const mixedTopology=JSON.parse(vm.runInContext('JSON.stringify(topologyGroups([{id:"a"},{id:"b"},{id:"c"},{id:"r",router:{sources:[{selection:{profile_id:"a"}},{selection:{profile_id:"b"}}]}},{id:"t1",tunnel:{},depends_on:["r"]},{id:"t2",tunnel:{},depends_on:["a"]},{id:"t3",tunnel:{},depends_on:["missing"]}]))',env));
+assert.deepEqual(mixedTopology.aggregated.map(r=>[r.router.id,r.sources.map(p=>p.id),r.tunnels.map(p=>p.id)]),[["r",["a","b"],["t1"]]]);
+assert.deepEqual(mixedTopology.direct.map(r=>[r.local.id,r.tunnels.map(p=>p.id)]),[["a",["t2"]]]);
+assert.deepEqual(mixedTopology.unlinkedSources.map(p=>p.id),["c"]);
+assert.deepEqual(mixedTopology.unlinkedTunnels.map(p=>p.id),["t3"]);
+const peekaboo=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"../catalog/recommended.json"),"utf8")).entries.find(r=>r.id==="peekaboo");
+assert.ok(peekaboo&&peekaboo.command===""&&peekaboo.endpoint===""&&peekaboo.windows_download==="");
+console.log("Mixed direct/aggregated topology and macOS candidate assertions passed");
+
+assert.ok(vm.runInContext('Object.keys(pages).includes("wizard")',env));
+for(const key of ["wizard","wizard_add_ui","wizard_edit_ui","wizard_repair_ui","wizard_remove_ui","welcome_resume_ui","welcome_incomplete_ui"])assert.ok(en[key]&&ru[key],key);
+
+assert.equal(vm.runInContext('(()=>{setupIds=[];base={profiles:[]};return onboardingReady()})()',env),false);

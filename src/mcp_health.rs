@@ -42,7 +42,7 @@ impl Policy {
     pub fn stale_after(&self)->Duration { self.period().unwrap_or(Duration::from_secs(86400)).saturating_add(Duration::from_secs(300)) }
 }
 /// URL normalization plus origin and credential reference; never includes token values.
-#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 pub struct Key {pub endpoint:String,pub origin:Origin,pub secret_ref:String}
 impl Key {
     pub fn of(p:&Profile)->Option<Self>{
@@ -52,7 +52,7 @@ impl Key {
         Some(Self{endpoint:url.to_string(),origin:p.origin,secret_ref:reference.to_ascii_lowercase()})
     }
 }
-#[derive(Clone,Debug)]
+#[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Record{pub status:ProbeStatus,at:ObservedAt,pub last_success:Option<SystemTime>,invalidated:bool}
 impl Record {
     pub fn age(&self)->Duration {self.at.wall.elapsed().unwrap_or(Duration::MAX).max(self.at.monotonic.elapsed())}

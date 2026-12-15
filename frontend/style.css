@@ -342,3 +342,5 @@ details::details-content{min-width:0;max-width:100%}
 .mini .head.no-brand .mini-brand{display:none}
 .mini .head .mini-help{flex:1 1 0}
 .tray .rows{min-width:0}
+
+.topology-route,.topology-heading{display:grid;grid-template-columns:minmax(0,1fr) 18px minmax(0,1fr) 18px minmax(0,1fr);gap:8px;align-items:center;min-width:0}.topology-heading b:nth-child(2){grid-column:3}.topology-heading b:nth-child(3){grid-column:5}.topology-route>.stack{min-width:0}.topology-heading{text-align:center;color:var(--muted);font-size:12px}@media(max-width:1100px){.topology-heading{display:none}.topology-route{grid-template-columns:minmax(0,1fr);gap:8px}.topology-route>.connection-arrow{transform:rotate(90deg)}}

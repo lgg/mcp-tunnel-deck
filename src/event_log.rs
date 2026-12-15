@@ -2,7 +2,7 @@
 use anyhow::Result;
 use serde::Serialize;
 use std::{collections::VecDeque,fs,io::Write,path::{Path,PathBuf}};
-#[derive(Clone,Debug,Serialize)]pub struct Event{pub at:i64,pub profile:String,pub state:String,pub pid:Option<u32>}
+#[derive(Clone,Debug,Serialize,serde::Deserialize)]pub struct Event{pub at:i64,pub profile:String,pub state:String,pub pid:Option<u32>}
 pub struct EventLog{root:PathBuf,events:VecDeque<Event>}
 impl EventLog{
     pub fn new(root:&Path)->Self{Self{root:root.to_path_buf(),events:VecDeque::new()}}

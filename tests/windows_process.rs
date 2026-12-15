@@ -106,3 +106,32 @@ async fn start_tree(mode:&str,dir:&Path)->(Supervisor,ProcessHandle,ProcessHandl
  let mut p=direct(vec![],d.path());p.executable=a.to_string_lossy().into_owned();p.browser_watch=true;let mut s=Supervisor::new(p);s.request_start();s.tick(&Gate::Disabled,true,false,None,&FixtureVault).await;
  assert_eq!(s.runtime_pid(),Some(pid));s.stop().await;assert!(first.try_wait().unwrap().is_none());mcp_tunnel_deck::platform::stop_browser(&a).unwrap();assert!(tokio::time::timeout(Duration::from_secs(4),first.wait()).await.unwrap().is_ok());assert!(second.try_wait().unwrap().is_none());second.kill().await.unwrap();
 }
+
+#[test]
+fn independent_supervisor_survives_client_detach_and_reconnect(){
+ use mcp_tunnel_deck::{config::Config,controller::Action,supervisor_ipc::{self,Client}};
+ use std::{process::{Command,Child,Stdio},time::Instant,thread};
+ struct Owned(Child);
+ impl Drop for Owned{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+ fn wait(mut predicate:impl FnMut()->bool){let start=Instant::now();while !predicate(){assert!(start.elapsed()<Duration::from_secs(30),"Supervisor condition timed out");thread::sleep(Duration::from_millis(100));}}
+ let dir=tempfile::tempdir().unwrap();let root=dir.path().join("data");
+ mcp_tunnel_deck::platform::secure_private_directory(&root).unwrap();
+ let app=dir.path().join("TunnelDeck.exe");std::fs::copy(env!("CARGO_BIN_EXE_mcp-tunnel-deck"),&app).unwrap();
+ let marker=dir.path().join("owned-child.pid");
+ let mut config=Config::default();config.profiles=vec![direct(vec!["tree-long".into(),marker.to_string_lossy().into_owned()],dir.path())];config.profiles[0].auto_start=true;config.save(&root.join("config.json")).unwrap();
+ let mut cmd=Command::new(&app);cmd.arg("--supervisor").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+ use std::os::windows::process::CommandExt;cmd.creation_flags(0x08000000);
+ let mut supervisor=Owned(cmd.spawn().unwrap());let supervisor_pid=supervisor.0.id();
+ wait(||supervisor_ipc::running(&root).unwrap_or(false)&&root.join("supervisor-endpoint.json").is_file()); eprintln!("fixture: descriptor ready");
+ let first=Client::connect_or_launch(root.clone()).unwrap(); eprintln!("fixture: attached first client");
+ wait(||first.snapshot.lock().unwrap().entries.iter().any(|e|e.id=="fixture"&&e.state==State::Running&&e.pid.is_some())&&marker.is_file());
+ eprintln!("fixture: managed process ready"); let parent_pid=first.snapshot.lock().unwrap().entries[0].pid.unwrap();
+ let child_pid=std::fs::read_to_string(&marker).unwrap().parse().unwrap();
+ let parent=ProcessHandle::open(parent_pid);let child=ProcessHandle::open(child_pid);
+ drop(first);thread::sleep(Duration::from_secs(1));
+ assert!(supervisor.0.try_wait().unwrap().is_none());assert_eq!(parent.wait(0),258);assert_eq!(child.wait(0),258);
+ eprintln!("fixture: detached first client"); let second=Client::connect_or_launch(root.clone()).unwrap(); eprintln!("fixture: attached second client");assert_eq!(supervisor.0.id(),supervisor_pid);
+ wait(||second.snapshot.lock().unwrap().entries.iter().any(|e|e.pid==Some(parent_pid)));
+ eprintln!("fixture: same PID after reconnect"); second.send(Action::StopAll).unwrap();assert_eq!(parent.wait(10000),0);assert_eq!(child.wait(10000),0);
+ eprintln!("fixture: children stopped"); second.stop().unwrap();eprintln!("fixture: supervisor stopped");wait(||supervisor.0.try_wait().unwrap().is_some());assert!(!supervisor_ipc::running(&root).unwrap());
+}
