@@ -162,3 +162,8 @@ assert.deepEqual(mixedTopology.unlinkedTunnels.map(p=>p.id),["t3"]);
 const peekaboo=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"../catalog/recommended.json"),"utf8")).entries.find(r=>r.id==="peekaboo");
 assert.ok(peekaboo&&peekaboo.command===""&&peekaboo.endpoint===""&&peekaboo.windows_download==="");
 console.log("Mixed direct/aggregated topology and macOS candidate assertions passed");
+
+assert.ok(vm.runInContext('Object.keys(pages).includes("wizard")',env));
+for(const key of ["wizard","wizard_add_ui","wizard_edit_ui","wizard_repair_ui","wizard_remove_ui","welcome_resume_ui","welcome_incomplete_ui"])assert.ok(en[key]&&ru[key],key);
+
+assert.equal(vm.runInContext('(()=>{setupIds=[];base={profiles:[]};return onboardingReady()})()',env),false);

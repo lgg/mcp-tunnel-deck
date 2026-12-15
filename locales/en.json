@@ -946,4 +946,19 @@
   "catalog_macos_pending_ui": "macOS only · integration pending",
   "catalog_hint_peekaboo": "Recommended macOS candidate. Live validation pending; Windows installation unavailable.",
   "catalog_install_peekaboo": "macOS only. Managed installation is not available in this release."
+,
+  "wizard": "Wizard",
+  "wizard_add_ui": "Add",
+  "wizard_edit_ui": "Edit",
+  "wizard_repair_ui": "Repair",
+  "wizard_remove_ui": "Remove",
+  "wizard_advanced_hint_ui": "Expert controls remain available for individual connections.",
+  "wizard_add_hint_ui": "Choose an MCP or resume the current setup. Browse the catalog for more capabilities.",
+  "wizard_remove_registration_ui": "Remove connection",
+  "wizard_remove_registration_hint_ui": "Remove the connection registration only. Shared dependencies and installed files are not deleted.",
+  "welcome_resume_ui": "Open or resume Welcome",
+  "welcome_resume_hint_ui": "Continue the existing guided setup without resetting your connections.",
+  "welcome_incomplete_ui": "To complete onboarding, verify at least one selected local MCP. Use Skip if you want to finish later. Cloud access is confirmed separately."
+,
+  "wizard_repair_diagnostic_ui": "Run the existing health diagnostics. Managed reinstall and rollback are separate operations."
 }
